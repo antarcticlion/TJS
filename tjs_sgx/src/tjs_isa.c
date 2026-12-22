@@ -130,9 +130,10 @@ static const TjsIsaEntry g_isa_table[] = {
 
     /* Cat ++ TLA Ext */
     { "TLA.NEG",  2, OP2_TLA_UNARY, 0x08u, TJS_OPD_NONE },
-    { "TLA.DETN", 2, OP2_TLA_UNARY, 0x02u, TJS_OPD_NONE },
-    { "TLA.DETP", 2, OP2_TLA_UNARY, 0x01u, TJS_OPD_NONE },
     { "TLA.CONS", 2, OP2_TLA_BIN,   0x00u, TJS_OPD_NONE },
+    { "TLA.ADD3", 2, OP2_TLA_BIN,   0x01u, TJS_OPD_NONE }, /* ISA v0.6 */
+    { "TLA.DETP", 2, OP2_TLA_BIN,   0x05u, TJS_OPD_NONE }, /* ISA v0.6: ( a w -- r ); 56 01 is retired */
+    { "TLA.DETN", 2, OP2_TLA_BIN,   0x06u, TJS_OPD_NONE }, /* ISA v0.6: ( a w -- r ); 56 02 is retired */
 };
 
 static const size_t g_isa_count = sizeof(g_isa_table) / sizeof(g_isa_table[0]);
@@ -156,8 +157,12 @@ const TjsIsaEntry *tjs_isa_find_by_code(uint8_t len, uint8_t b0, uint8_t b1) {
     return NULL;
 }
 
-bool tjs_isa_is_orth_mem(uint8_t b0) {
-    return (b0 == OP2_MEM_L || b0 == OP2_MEM_D || b0 == OP2_MEM_B);
+static bool b1_has_nan_trit(uint8_t b1) {
+    return (b1 & (uint8_t)(b1 >> 1) & 0x15u) != 0u;
+}
+
+bool tjs_isa_is_orth_mem(uint8_t b0, uint8_t b1) {
+    return (b0 == OP2_MEM_L || b0 == OP2_MEM_D || b0 == OP2_MEM_B) && !b1_has_nan_trit(b1);
 }
 
 void tjs_isa_encode_orth_mem(char space, uint8_t op_t, uint8_t mode_t, uint8_t mod_t,
@@ -176,8 +181,8 @@ void tjs_isa_decode_orth_mem(uint8_t b0, uint8_t b1,
     if (out_mod_t)  *out_mod_t  = (uint8_t)(b1 & 0x03u);
 }
 
-bool tjs_isa_is_orth_shift(uint8_t b0) {
-    return (b0 == OP2_SHIFT);
+bool tjs_isa_is_orth_shift(uint8_t b0, uint8_t b1) {
+    return b0 == OP2_SHIFT && !b1_has_nan_trit(b1) && (b1 & 0x03u) != TJS_TRIT_ZERO;
 }
 
 void tjs_isa_encode_orth_shift(uint8_t unit_t, uint8_t src_t, uint8_t dir_t,

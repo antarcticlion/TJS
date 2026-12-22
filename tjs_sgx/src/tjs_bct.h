@@ -51,7 +51,8 @@ typedef enum {
     TJS_ERR_EOF,
     TJS_ERR_ILLEGAL,
     TJS_ERR_NAN,
-    TJS_ERR_CANCELED
+    TJS_ERR_CANCELED,
+    TJS_ERR_VERSION     /* .tjs was built for another ISA version */
 } TjsStatus;
 
 /*
@@ -128,18 +129,22 @@ TjsStatus tjs_int_gcd(TjsInt *out, const TjsInt *a, const TjsInt *b);
 TjsStatus tjs_int_shl_trits(TjsInt *out, const TjsInt *a, uint32_t k);
 void      tjs_int_shr_trits(TjsInt *out, const TjsInt *a, uint32_t k);
 
-/* TLA (Ternary Logic Algebra) - Bochvar NaN propagation provisional model */
+/* TLA (Ternary Logic Algebra) - strict Bochvar NaN propagation, THY-001 */
 typedef enum {
     TLA_OP_NEG = 0,
     TLA_OP_MIN,
     TLA_OP_MAX,
     TLA_OP_MUL,
     TLA_OP_CONS,
+    TLA_OP_ADD3,   /* carry-less mod-3 add per trit: (Z/3)^n, ISA v0.6 */
     TLA_OP_DETP,
     TLA_OP_DETN
 } TlaOp;
 
 TjsStatus tjs_int_tla_unary(TjsInt *out, const TjsInt *a, TlaOp op);
+/* Determinization over an explicit width w (ISA v0.6): every 0 trit in positions 0..w-1 becomes +1 (DETP)
+ * or -1 (DETN). TJS_ERR_DOMAIN if w < TRIT.LEN(a); TJS_ERR_OVERFLOW if w exceeds the bignum capacity. */
+TjsStatus tjs_int_tla_det(TjsInt *out, const TjsInt *a, uint32_t w, TlaOp op);
 TjsStatus tjs_int_tla_binary(TjsInt *out, const TjsInt *a, const TjsInt *b, TlaOp op);
 
 /* Formatting & parsing (no 64-bit truncation; full 48+ trit precision) */

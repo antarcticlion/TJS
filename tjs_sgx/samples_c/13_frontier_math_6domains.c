@@ -74,7 +74,7 @@ int routh_sign(ugr a1) {
     return ugr_sgn(c1);
 }
 
-/* [20] Belnap FOUR Bilattice ops on 2-bit integers {0,1,2,3} */
+/* [20] Belnap FOUR Bilattice ops on 2-bit integers {0,1,2,3} (plain bit operations, not TLA.*) */
 int b4_t_meet(int a, int b) { return ((a & 2) | (b & 2)) | ((a & 1) & (b & 1)); }
 int b4_t_join(int a, int b) { return ((a & 2) & (b & 2)) | ((a & 1) | (b & 1)); }
 int b4_k_meet(int a, int b) { return a & b; }

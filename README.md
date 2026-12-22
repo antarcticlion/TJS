@@ -15,10 +15,10 @@
 | `docs/TJS_Math50_Test_Report.pdf` | **1.0** | 同・試験書の PDF 版（`docs/build_pdf.sh` で再ビルド可能） |
 | `docs/test_records/` | 2026-12-23 | 上記試験の実行ログ |
 | `docs/TJS_TN20K_Register_Map.md` | v0.1 | Tang Nano 20K デュアルコア SMP Wishbone B4 アドレスマップ・IRQ/DREQ・全レジスタ仕様 |
-| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-042` 全反映済） |
+| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-043` 全反映済） |
 | `trackers/TJS_02_Theory_Tracker.csv` | v1.0 凍結 | 理論仕様管理表（`THY-001`〜`THY-013` 全 13 項目凍結済） |
 | `trackers/TJS_03_SGTCC_C99_Tracker.csv` | v0.3 | `sgtcc` C99 拡張コンパイラ管理表（`C99-001`〜`C99-011`、`W32<->BCT` 対応済） |
-| `tjs_sgx/` | **v0.9** | **sgnano 向け完全 SW 基盤＋純 BCT ISA v0.5（`W32.FROM.BCT`/`BCT.FROM.W32`）**（`tjsvm`/`tjsas`/`tjsdis`/`sgtcc`、テスト 260/260、ASM 6本、C99 18本） |
+| `tjs_sgx/` | **v0.9** | **sgnano 向け完全 SW 基盤＋純 BCT ISA v0.6（`TLA.ADD3`、幅つき `TLA.DETP`/`DETN`、版の検査）**（`tjsvm`/`tjsas`/`tjsdis`/`sgtcc`、テスト 289/289、ASM 6本、C99 18本） |
 | `tjs_beatos/` | **v0.2** | **`TJSBEATOS` SMP RTOS カーネル＋MCULINK クライアント**（56/56 PASS＋TN20K HAL 警告ゼロ確認） |
 | `tjs_tn20k_soc/` | **v0.8** | **Tang Nano 20K デュアルコア 3t TJS SMP SoC＋高速 C99 実機エミュレータ（`sim/tn20k_sim.c`）＋対話型デュアルコアシェル（`firmware/tjssh_tn20k/`）**（`tjs_core_3t_wb` v0.7・`tb_tjs_tn20k_soc` Test 1..12・`tjsbeatos_tn20k.tjs`・`tjs_tn20k_swd.cfg`・`tjs_pack_qspi.py`・Gowin `build_tn20k.tcl`） |
 | `tjs_rp2350_mculink/` | **v0.2** | **RP2350B 22ピン MCULINK PIO ドライバ＆スタンドアロンブリッジファームウェア**（`main_rp2350_bridge.c` UF2 対応：USB-CDC＋64KB RAMDisk `TJSF`＋RTC＋GPIO_EX＋`mculink_8b.pio`） |

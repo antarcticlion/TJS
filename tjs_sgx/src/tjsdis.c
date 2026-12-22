@@ -103,7 +103,7 @@ static void prescan_targets(SymMap *sm, const uint8_t *code, size_t code_size, u
         uint8_t op_len = 0, b0 = 0, b1 = 0;
         if (tjs_sr_read_op(&sr, &op_len, &b0, &b1) != TJS_OK) break;
 
-        if (op_len == 2 && tjs_isa_is_orth_mem(b0)) {
+        if (op_len == 2 && tjs_isa_is_orth_mem(b0, b1)) {
             uint8_t op_t = 0, mode_t = 0, mod_t = 0;
             tjs_isa_decode_orth_mem(b0, b1, NULL, &op_t, &mode_t, &mod_t);
             if (mode_t == TJS_TRIT_ZERO || mode_t == TJS_TRIT_POS) {
@@ -112,7 +112,7 @@ static void prescan_targets(SymMap *sm, const uint8_t *code, size_t code_size, u
             }
             continue;
         }
-        if (op_len == 2 && tjs_isa_is_orth_shift(b0)) {
+        if (op_len == 2 && tjs_isa_is_orth_shift(b0, b1)) {
             uint8_t u_t = 0, s_t = 0, d_t = 0;
             tjs_isa_decode_orth_shift(b1, &u_t, &s_t, &d_t);
             if (s_t == TJS_TRIT_POS) {
@@ -261,7 +261,7 @@ static void disassemble_code(const uint8_t *code, size_t code_size, const SymMap
         char asm_text[512];
         char comment[350] = {0};
 
-        if (op_len == 2 && tjs_isa_is_orth_mem(b0)) {
+        if (op_len == 2 && tjs_isa_is_orth_mem(b0, b1)) {
             char sp = 'D';
             uint8_t op_t = 0, mode_t = 0, mod_t = 0;
             tjs_isa_decode_orth_mem(b0, b1, &sp, &op_t, &mode_t, &mod_t);
@@ -283,7 +283,7 @@ static void disassemble_code(const uint8_t *code, size_t code_size, const SymMap
                     snprintf(asm_text, sizeof(asm_text), "%-10s [TOS%+lld]", mnem, (long long)imm);
                 }
             }
-        } else if (op_len == 2 && tjs_isa_is_orth_shift(b0)) {
+        } else if (op_len == 2 && tjs_isa_is_orth_shift(b0, b1)) {
             uint8_t u_t = 0, s_t = 0, d_t = 0;
             tjs_isa_decode_orth_shift(b1, &u_t, &s_t, &d_t);
             const char *dir_s = (d_t == TJS_TRIT_NEG) ? "SHL" : "SHR";
@@ -396,8 +396,13 @@ static int tjsdis_app_main(int argc, char **argv) {
     }
 
     TjsHeader hdr;
-    if (tjs_header_decode(blob, &hdr) != TJS_OK) {
-        tjs_io_eprintf("error: invalid .tjs header in '%s'\n", path);
+    TjsStatus hst = tjs_header_decode(blob, &hdr);
+    if (hst != TJS_OK) {
+        if (hst == TJS_ERR_VERSION)
+            tjs_io_eprintf("tjsdis: '%s' was built for ISA v%u.%u, but this tool needs v%u.%u; rebuild it\n",
+                           path, hdr.isa_major, hdr.isa_minor, TJS_ISA_MAJOR, TJS_ISA_MINOR);
+        else
+            tjs_io_eprintf("error: invalid .tjs header in '%s'\n", path);
         free(blob);
         return 1;
     }

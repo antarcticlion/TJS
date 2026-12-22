@@ -123,8 +123,8 @@ void tjs_header_init_default(TjsHeader *hdr) {
     memset(hdr, 0, sizeof(*hdr));
     memcpy(hdr->magic, "TJS0", 4);
     hdr->header_size = TJS_HEADER_SIZE;
-    hdr->isa_major   = 0;
-    hdr->isa_minor   = 1;
+    hdr->isa_major   = TJS_ISA_MAJOR;
+    hdr->isa_minor   = TJS_ISA_MINOR;
     hdr->code_off    = TJS_HEADER_SIZE;
     hdr->default_lim = TJS_LONG_SNACK_BYTES;
     hdr->default_pol = (int16_t)TJS_POL_TRAP;
@@ -197,6 +197,7 @@ TjsStatus tjs_header_decode(const uint8_t in256[TJS_HEADER_SIZE], TjsHeader *out
     memcpy(out_hdr->prog_name, in256 + 0x58, 32);
     memcpy(out_hdr->author_meta, in256 + 0x78, 32);
     memcpy(out_hdr->ext_reserved, in256 + 0x98, 104);
+    if (out_hdr->isa_major != TJS_ISA_MAJOR || out_hdr->isa_minor != TJS_ISA_MINOR) return TJS_ERR_VERSION;
     return TJS_OK;
 }
 
@@ -556,6 +557,9 @@ static TjsStatus vm_commit_ugr_result(TjsVm *vm, TjsUgr *res, uint32_t fault_pc,
     return TJS_OK;
 }
 
+/* Any larger count behaves the same (beyond the bignum capacity) and must not wrap in 32 bits. */
+#define VM_MAX_TRIT_COUNT ((int64_t)TJS_BIGNUM_MAX_BYTES * 3 + 1)
+
 static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
                                 TjsStreamReader *sr, uint32_t fault_pc) {
     /* Orthogonal Memory Access: Cat 0+ (0+- L-Mem, 0+0 D-Mem, 0++ B-Mem) */
@@ -563,6 +567,8 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
         uint8_t op_t   = (uint8_t)((b1 >> 4) & 0x03u); /* -:STORE, 0:LEA, +:LOAD */
         uint8_t mode_t = (uint8_t)((b1 >> 2) & 0x03u); /* -:ind[TOS], 0:imm, +:[TOS+imm] */
         uint8_t mod_t  = (uint8_t)(b1 & 0x03u);        /* -:signed/raw, 0:std, +:postinc */
+        if (op_t == TJS_TRIT_NAN || mode_t == TJS_TRIT_NAN || mod_t == TJS_TRIT_NAN)
+            return vm_raise_trap(vm, TJS_TRAP_ILLEGAL, fault_pc);
 
         int64_t imm = 0;
         if (mode_t == TJS_TRIT_ZERO || mode_t == TJS_TRIT_POS) {
@@ -639,6 +645,8 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
         uint8_t unit_t = (uint8_t)((b1 >> 4) & 0x03u); /* -:1t, 0:3t, +:6t */
         uint8_t src_t  = (uint8_t)((b1 >> 2) & 0x03u); /* -:1, 0:TOS, +:imm */
         uint8_t dir_t  = (uint8_t)(b1 & 0x03u);        /* -:SHL, +:SHR */
+        if (unit_t == TJS_TRIT_NAN || src_t == TJS_TRIT_NAN || dir_t == TJS_TRIT_NAN || dir_t == TJS_TRIT_ZERO)
+            return vm_raise_trap(vm, TJS_TRAP_ILLEGAL, fault_pc);
         uint32_t unit_mul = (unit_t == TJS_TRIT_NEG) ? 1u : (unit_t == TJS_TRIT_ZERO ? 3u : 6u);
         int64_t k = 1;
         if (src_t == TJS_TRIT_POS) {
@@ -648,9 +656,10 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
         if (src_t == TJS_TRIT_ZERO) {
             TjsUgr ku;
             if (tjs_vm_pop_ugr(vm, &ku) != TJS_OK) return vm_raise_trap(vm, TJS_TRAP_STACK, fault_pc);
-            if (!tjs_int_to_i64(&ku.nr, &k)) return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
+            if (!tjs_ugr_is_int(&ku) || !tjs_int_to_i64(&ku.nr, &k)) return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
         }
         if (k < 0) return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
+        if (k > VM_MAX_TRIT_COUNT) k = VM_MAX_TRIT_COUNT;
         uint32_t saved_sp = vm->sp;
         TjsUgr a;
         if (tjs_vm_pop_ugr(vm, &a) != TJS_OK) return vm_raise_trap(vm, TJS_TRAP_STACK, fault_pc);
@@ -663,10 +672,8 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
         if (dir_t == TJS_TRIT_NEG) {
             if (tjs_int_shl_trits(&res.nr, &a.nr, shift_trits) != TJS_OK)
                 return vm_raise_trap(vm, TJS_TRAP_DIGIT_LIMIT, fault_pc);
-        } else if (dir_t == TJS_TRIT_POS) {
-            tjs_int_shr_trits(&res.nr, &a.nr, shift_trits);
         } else {
-            return vm_raise_trap(vm, TJS_TRAP_ILLEGAL, fault_pc);
+            tjs_int_shr_trits(&res.nr, &a.nr, shift_trits);
         }
         return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp);
     }
@@ -914,7 +921,9 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
                 if (tjs_vm_pop_ugr(vm, &ku) != TJS_OK || tjs_vm_pop_ugr(vm, &a) != TJS_OK)
                     return vm_raise_trap(vm, TJS_TRAP_STACK, fault_pc);
                 int64_t k = 0;
-                if (!tjs_int_to_i64(&ku.nr, &k) || k < 0) return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
+                if (!tjs_ugr_is_int(&ku) || !tjs_int_to_i64(&ku.nr, &k) || k < 0)
+                    return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
+                if (k > VM_MAX_TRIT_COUNT) k = VM_MAX_TRIT_COUNT;
                 if (tjs_ugr_round_t(&res, &a, (uint32_t)k) != TJS_OK) return vm_raise_trap(vm, TJS_TRAP_ILLEGAL, fault_pc);
                 return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp);
             }
@@ -931,14 +940,14 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
 
         case OP2_TLA_UNARY: {
             vm->pc = (uint32_t)sr->pos;
+            if (b1 != 0x08u) break; /* only TLA.NEG; 56 01 / 56 02 (implicit-width DETP/DETN) were retired in v0.6 */
             uint32_t saved_sp = vm->sp;
             TjsUgr a, res;
             if (tjs_vm_pop_ugr(vm, &a) != TJS_OK) return vm_raise_trap(vm, TJS_TRAP_STACK, fault_pc);
             if (a.is_err) { tjs_ugr_err(&res); return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp); }
             if (!tjs_ugr_is_int(&a)) return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
-            TlaOp op = (b1 == 0x08u) ? TLA_OP_NEG : (b1 == 0x01u ? TLA_OP_DETP : TLA_OP_DETN);
             tjs_ugr_zero(&res);
-            TjsStatus tst = tjs_int_tla_unary(&res.nr, &a.nr, op);
+            TjsStatus tst = tjs_int_tla_unary(&res.nr, &a.nr, TLA_OP_NEG);
             if (tst == TJS_ERR_NAN) { tjs_ugr_err(&res); return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp); }
             if (tst != TJS_OK) return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
             return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp);
@@ -946,7 +955,7 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
 
         case OP2_TLA_BIN: {
             vm->pc = (uint32_t)sr->pos;
-            if (b1 == 0x00u) { /* TLA.CONS (Frozen v1.0 THY-001 Bochvar) */
+            if (b1 == 0x00u || b1 == 0x01u) { /* TLA.CONS, TLA.ADD3 (THY-001 Bochvar) */
                 uint32_t saved_sp = vm->sp;
                 TjsUgr b, a, res;
                 if (tjs_vm_pop_ugr(vm, &b) != TJS_OK || tjs_vm_pop_ugr(vm, &a) != TJS_OK)
@@ -955,8 +964,25 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
                 if (!tjs_ugr_is_int(&a) || !tjs_ugr_is_int(&b))
                     return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
                 tjs_ugr_zero(&res);
-                TjsStatus tst = tjs_int_tla_binary(&res.nr, &a.nr, &b.nr, TLA_OP_CONS);
+                TjsStatus tst = tjs_int_tla_binary(&res.nr, &a.nr, &b.nr, b1 == 0x00u ? TLA_OP_CONS : TLA_OP_ADD3);
                 if (tst == TJS_ERR_NAN) { tjs_ugr_err(&res); return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp); }
+                if (tst != TJS_OK) return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
+                return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp);
+            }
+            if (b1 == 0x05u || b1 == 0x06u) { /* TLA.DETP / TLA.DETN: ( a w -- r ), width w >= TRIT.LEN(a) */
+                uint32_t saved_sp = vm->sp;
+                TjsUgr wu, a, res;
+                if (tjs_vm_pop_ugr(vm, &wu) != TJS_OK || tjs_vm_pop_ugr(vm, &a) != TJS_OK)
+                    return vm_raise_trap(vm, TJS_TRAP_STACK, fault_pc);
+                if (a.is_err || wu.is_err) { tjs_ugr_err(&res); return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp); }
+                int64_t w = 0;
+                if (!tjs_ugr_is_int(&a) || !tjs_ugr_is_int(&wu) || !tjs_int_to_i64(&wu.nr, &w) || w < 0)
+                    return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
+                if (w > VM_MAX_TRIT_COUNT) w = VM_MAX_TRIT_COUNT;
+                tjs_ugr_zero(&res);
+                TjsStatus tst = tjs_int_tla_det(&res.nr, &a.nr, (uint32_t)w, b1 == 0x05u ? TLA_OP_DETP : TLA_OP_DETN);
+                if (tst == TJS_ERR_NAN) { tjs_ugr_err(&res); return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp); }
+                if (tst == TJS_ERR_OVERFLOW) { vm->sp = saved_sp; return vm_raise_trap(vm, TJS_TRAP_DIGIT_LIMIT, fault_pc); }
                 if (tst != TJS_OK) return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
                 return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp);
             }

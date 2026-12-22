@@ -83,7 +83,8 @@ int main(void) {
     int tb = 0t+++000;
     check_eq("tla_min",  tla_min(ta, tb),  0t+0-00-);
     check_eq("tla_cons", tla_cons(ta, tb), 0t+00000);
-    check_eq("tla_detp", tla_detp(ta),     0t++-++-);
+    check_eq("tla_detp", tla_detp(ta, 6),  0t++-++-);
+    check_eq("tla_add3", tla_add3(ta, tb), 0t-+0+0-);
 
     /* 5. Exact Gaussian rational & compile-time folding */
     ugr z = (1q/3 + 1qi/7) / (2q/5 - 3qi/11);

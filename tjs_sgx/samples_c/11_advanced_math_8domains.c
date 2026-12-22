@@ -76,14 +76,14 @@ int main(void) {
 
     /* [1] Set Theory: Rough Set Lower/Upper Approx & Cantor C_3 Membership */
     int A = 0t+++000---;
-    int loA = tla_detn(A);
-    int upA = tla_detp(A);
+    int loA = tla_detn(A, 9);
+    int upA = tla_detp(A, 9);
     int bnd = tla_min(upA, tla_neg(loA));
     check("[1] Rough Set Lower/Upper/Boundary", loA == 0t+++------ && upA == 0t++++++--- && bnd == 0t---+++---);
 
     int c3_cnt = 0;
     for (int n = -13; n <= 13; n++) {
-        if (ugr_trit_len(n) == 3 && tla_detp(n) == n && tla_detn(n) == n) c3_cnt++;
+        if (ugr_trit_len(n) == 3 && tla_detp(n, 3) == n && tla_detn(n, 3) == n) c3_cnt++;
     }
     check("[1] Cantor C_3 surviving intervals == 8", c3_cnt == 8);
 

@@ -24,7 +24,7 @@ int main(void) {
     check_true("THY-001 tla_min(-1, ERR) is ERR", ugr_is_err(tla_min(-1, e)) == T_TRUE);
     check_true("THY-001 tla_max(+1, ERR) is ERR", ugr_is_err(tla_max(1,  e)) == T_TRUE);
     check_true("THY-001 tla_mul(0, ERR)  is ERR", ugr_is_err(tla_mul(0,  e)) == T_TRUE);
-    check_true("THY-001 tla_detp(ERR)    is ERR", ugr_is_err(tla_detp(e))    == T_TRUE);
+    check_true("THY-001 tla_detp(ERR)    is ERR", ugr_is_err(tla_detp(e, 1))    == T_TRUE);
 
     int caught_err = 0;
     branch3 (tla_cons(1, e)) {
@@ -35,10 +35,11 @@ int main(void) {
     }
     check_true("THY-001 branch3 err: caught Bochvar ERR", caught_err == 99);
 
-    /* THY-002: Effective trit length DETP / DETN */
-    check_true("THY-002 tla_detp(0) == +1",      tla_detp(0) == 1);
-    check_true("THY-002 tla_detn(0) == -1",      tla_detn(0) == -1);
-    check_true("THY-002 tla_detp(0t+0-0)==++-+ ", tla_detp(0t+0-0) == 0t++-+);
+    /* THY-002: DETP / DETN over an explicit width */
+    check_true("THY-002 tla_detp(0,1) == +1",    tla_detp(0, 1) == 1);
+    check_true("THY-002 tla_detn(0,1) == -1",    tla_detn(0, 1) == -1);
+    check_true("THY-002 tla_detp(0t+0-0,4)==++-+", tla_detp(0t+0-0, 4) == 0t++-+);
+    check_true("THY-002 tla_detp(0t0+-,3)==++-",  tla_detp(0t0+-, 3) == 0t++-);
 
     /* THY-005: O(1) Reversible Explicit-Width Balanced Ternary Rotate (even when MSB becomes 0!) */
     int v = 0t+000-0; /* width=6: rotating left by 1 pushes MSB '+' to LSB and exposes '0' at MSB! */

@@ -7,17 +7,24 @@ Phase 4 として **C99 トレナリ拡張コンパイラ `sgtcc` v0.1** と、V
 
 | バイナリ | FLAGS | STACK | 役割 |
 | :--- | :---: | :---: | :--- |
-| **`tjsvm.sgx`** | `9` (`ESC_KEY \| FULL_TEXT`) | 32 KB | TJS 仮想マシン（ISA v0.4: `IDIV`/`IREM` 追加、標準 I/O・80×30 画面 I/O 切替、REPL、`--test` 260件（Theory v1.0 適合 Test 11 含む）） |
+| **`tjsvm.sgx`** | `9` (`ESC_KEY \| FULL_TEXT`) | 32 KB | TJS 仮想マシン（ISA v0.6、標準 I/O・80×30 画面 I/O 切替、REPL、`--test` 289件） |
 | **`tjsas.sgx`** | `4` (`WAIT_KEY`) | 32 KB | 多パス固定点緩和アセンブラ（`.tja` → 256B ヘッダ＋CRC-32 付き `.tjs`） |
 | **`tjsdis.sgx`** | `4` (`WAIT_KEY`) | 32 KB | 単一 BCT ストリーム・リーダ逆アセンブラ（通常注釈出力＆`--emit-tja` 往復出力） |
 | **`sgtcc.sgx`** | `4` (`WAIT_KEY`) | 32 KB | **C99＋トレナリ／UGR 拡張コンパイラ**（`.c` → `.tja` アセンブリ出力） |
+
+## ISA v0.6 での変更
+
+- **`TLA.ADD3`（`54 01`）**：桁ごとの桁上げなし mod 3 加算。減算は `TLA.NEG` と組み合わせる。C では `tla_add3(a, b)`。
+- **`TLA.DETP`（`54 05`）・`TLA.DETN`（`54 06`）**：`( a w -- r )`。下位 `w` トリットの範囲にある 0 をすべて +1（DETN は −1）にする。`w` が `TRIT.LEN(a)` より小さい・負・整数以外なら `TRAP_DOMAIN`。旧番号 `56 01`・`56 02` は `TRAP_ILLEGAL`。
+- **回数のオペランド**：`SHL`・`SHR`・`ROUND.T` の回数が整数でなければ `TRAP_DOMAIN`。
+- **版の検査**：ヘッダの版が v0.6 でない `.tjs` は読み込まない。ソースから作り直すこと。
 
 ## `sgtcc` v0.1 の主な言語仕様
 
 - **型システム**：`void`, `int`/`long`/`short`/`bool`, `trit`/`_Trit`, `ugr`/`_Ugr`/`float`/`double`/`double _Complex`, `char`/`unsigned char`, 固定幅整数（`int8_t`〜`uint64_t`：明示的な2進マスク＆2の補数ラップ実装）、1次元配列＆ポインタ（`char*`→B-Mem、`T*`→D-Mem）
 - **リテラル＆定数畳み込み**：10進・16進(`0x`)・2進(`0b`)・**3進(`0t+0-`)**・厳密小数(`0.1`→`1/10`)・厳密有理サフィックス(`1q/3`)・虚数サフィックス(`2qi/23`, `-1i`)。コンパイル時に UGR 定数畳み込みを実施。
 - **制御構造＆演算**：`if/else`, `while`, `do-while`, `for`（C99 初期化宣言対応）, `break/continue`, `return`, **3値比較 `<=>`**（`CMP` 直結）, **3方向分岐 `branch3 (e) { neg: ... zero: ... pos: ... err: ... }`**（`BR3` 直結）, C99 切り捨て除算(`IDIV`/`IREM`), 2進ビット演算(`& | ^ ~ << >>`)
-- **TLA／UGR／システム組み込み関数**：`tla_min/max/mul/cons/detp/detn/neg`, `ugr_re/im/num/den/conj/norm2/inv/abs/sgn/pack/gcd/round_n/round_t/round_q`, `tjs_shl_t/shr_t`, `tjs_set_limit/policy/trap_handler`, `tjs_puts/putc/put_ugr/cls/locate/time_ms`
+- **TLA／UGR／システム組み込み関数**：`tla_min/max/mul/cons/add3/neg`, `tla_detp(a, w)`/`tla_detn(a, w)`（幅 `w` トリット）, `ugr_re/im/num/den/conj/norm2/inv/abs/sgn/pack/gcd/round_n/round_t/round_q`, `tjs_shl_t/shr_t`, `tjs_set_limit/policy/trap_handler`, `tjs_puts/putc/put_ugr/cls/locate/time_ms`
 - **純 C99 A案トラップハンドラ**：`__trap void on_trap(int code) { ... }` で `RET.TRAP` 復帰関数を C のまま記述可能
 - **プラグマ**：`#pragma tjs name("...")` / `limit(N)` / `policy(trap|round_fast|round_best|bignum)` / `screen(0|1)`
 

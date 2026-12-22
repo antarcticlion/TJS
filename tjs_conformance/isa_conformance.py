@@ -98,8 +98,8 @@ _ops("共通", """HALT=2A NOP=28 RET=22 BR3=20 CALL=21 LIT.N1=26 LIT.0=24 LIT.P1
  LEAVE=602A ENTER=6029 IS.ERR=6102 IS.ZERO=6100 IS.INT=6101 IS.REAL=6106 TRIT.LEN=6104 BYTE.LEN=6105
  LIT.I=6601 LIT.NI=6602 LIT.ERR=662A DUP2=4A08 DROP2=4A0A NIP=4A22 TUCK=4A21 DEPTH=4A14 CONJ=5A02 INV=5A00
  NORM2=5A01 ABS=5A06 SGN=5A04 RE=5829 IM=5821 NUM=5825 DEN=5809 UNPACK=5802 PACK=5801 ROUND.T=5902
- ROUND.N=5900 ROUND.Q=5901 DIVMOD=5104 GCD=5105 IDIV=5106 IREM=5102 TLA.NEG=5608 TLA.DETN=5602 TLA.DETP=5601
- TLA.CONS=5400""")
+ ROUND.N=5900 ROUND.Q=5901 DIVMOD=5104 GCD=5105 IDIV=5106 IREM=5102 TLA.NEG=5608
+ TLA.CONS=5400 TLA.ADD3=5401 TLA.DETP=5405 TLA.DETN=5406""")
 _ops("TN20K専用", """IRQ.DIS=6A04 IRQ.EN=6A05 CTX.GET.EPC=6A10 CTX.GET.SP=6A11 CTX.GET.CAUSE=6A12 CTX.GET.ARG=6A14
  CTX.SET.EPC=6A20 CTX.SET.SP=6A21 CTX.SET.RET=6A22 W32.ADD=6901 W32.SUB=6902 W32.AND=6904 W32.OR=6905
  W32.SHL8=6906 W32.XOR=6908 W32.SHL=6909 W32.SHR=690A W32.FROM.BCT=6910 BCT.FROM.W32=6911 LIT.W32=6604
@@ -164,9 +164,12 @@ def tritwise(f, *xs):
     n = max(len(t) for t in ts)
     return u(from_trits([f(*c) for c in zip(*[t + [0]*(n-len(t)) for t in ts])]))
 def det(s):
-    def f(a):
-        need_int(a)
-        return u(from_trits([t or s for t in (trits(int(a.re)) or [0])]))
+    def f(a, w):                                # 幅 w の範囲にある 0 トリットをすべて s にする
+        need_int(a, w)
+        ts = trits(int(a.re))
+        if w.re < len(ts):
+            raise Trap("DOMAIN")
+        return u(from_trits([t or s for t in ts + [0] * (int(w.re) - len(ts))]))
     return f
 def idiv(a, b):
     need_int(a, b)
@@ -206,6 +209,7 @@ ORACLE = {
     "TLA.MIN": lambda a, b: tritwise(min, a, b), "TLA.MAX": lambda a, b: tritwise(max, a, b),
     "TLA.MUL": lambda a, b: tritwise(lambda x, y: -x*y, a, b),
     "TLA.CONS": lambda a, b: tritwise(lambda x, y: x if x == y else 0, a, b),
+    "TLA.ADD3": lambda a, b: tritwise(lambda x, y: (x + y + 1) % 3 - 1, a, b),
     "TLA.NEG": lambda a: tritwise(lambda x: -x, a), "TLA.DETP": det(1), "TLA.DETN": det(-1),
     "TRIT.LEN": lambda a: u(len(trits(int(a.re)))), "BYTE.LEN": lambda a: u(len(bct_ugr(a))),
     "IS.INT": lambda a: u(1 if a.im == 0 and a.re.denominator == 1 else -1),
@@ -317,7 +321,7 @@ def build_cases():
     for op in ("NEG", "CONJ", "INV", "NORM2", "ABS", "SGN", "RE", "IM", "NUM", "DEN", "UNPACK", "ROUND.N"):
         for n, x in (("0", z(0)), ("100", A), ("-345", B), ("-22/7", z(F(-22, 7))), ("1/3+i/7", C), ("2-3i", z(2, -3))):
             op_case(f"{op} {n}", op, [x])
-    for op in ("NEG", "CONJ", "INV", "NORM2", "TLA.NEG", "TLA.DETP", "TLA.DETN"):
+    for op in ("NEG", "CONJ", "INV", "NORM2", "TLA.NEG"):
         add(f"{op} ERR", S(ERR) + I(op), [ERR], ops=[op])
     op_case("PACK 100,20,21", "PACK", [A, z(20), z(21)])
     op_case("PACK 100,20,-21 (符号反転)", "PACK", [A, z(20), z(-21)])
@@ -342,16 +346,29 @@ def build_cases():
     for a_, b_ in ((1071, 462), (-1071, 462), (0, 5), (5, 0), (3**20, 3**15), (1, 1)):
         op_case(f"GCD {a_},{b_}", "GCD", [z(a_), z(b_)])
     # --- TLA
-    for op in ("TLA.MIN", "TLA.MAX", "TLA.MUL", "TLA.CONS"):
+    for op in ("TLA.MIN", "TLA.MAX", "TLA.MUL", "TLA.CONS", "TLA.ADD3"):
         for n, (x, y) in {"100,-345": (A, B), "0,-1": (z(0), z(-1)), "1594322 同士": (z(1594322),)*2,
                           "3^30+5,-3^29": (z(3**30+5), z(-3**29)), "1/3,2": (z(F(1, 3)), z(2)),
                           "3i,2": (z(0, 3), z(2))}.items():
             op_case(f"{op} {n}", op, [x, y])
         for n, x, y in (("ERR,7", ERR, z(7)), ("7,ERR", z(7), ERR), ("ERR,1/3", ERR, z(F(1, 3)))):
             add(f"{op} {n}", S(x) + S(y) + I(op), [ERR], ops=[op])
-    for op in ("TLA.NEG", "TLA.DETP", "TLA.DETN"):
-        for x in (0, 1, -1, 100, -345, 1594322, -(3**30), F(1, 3)):
-            op_case(f"{op} {x}", op, [z(x)])
+    for x in (0, 1, -1, 100, -345, 1594322, -(3**30), F(1, 3)):
+        op_case(f"TLA.NEG {x}", "TLA.NEG", [z(x)])
+    for op in ("TLA.DETP", "TLA.DETN"):
+        # 幅が有効トリット長と等しい・長い（上位の 0 も確定化）・短い（DOMAIN）・桁の上限を超える
+        for x, w in ((0, 0), (0, 1), (0, 7), (1, 1), (-1, 3), (2, 3), (100, 5), (100, 12), (-345, 7), (-345, 48),
+                     (1594322, 14), (-(3**30), 31), (100, 4), (100, 0), (100, -1), (100, 49), (F(1, 3), 5), (100, F(16, 3))):
+            op_case(f"{op} {x},{w}", op, [z(x), z(w)])
+        for n, x, y in (("ERR,7", ERR, z(7)), ("7,ERR", z(7), ERR)):
+            add(f"{op} {n}", S(x) + S(y) + I(op), [ERR], ops=[op])
+    # --- 回数・幅を渡すオペランドは整数だけを受け取る。32bit を超える回数も折り返さない
+    for op in ("SHL.T", "SHR.T", "SHL.M", "SHR.Y", "ROUND.T"):
+        for n, k in (("1/3", F(1, 3)), ("-1", -1)):
+            add(f"{op} 回数 {n}", S(A) + S(z(k)) + I(op), trap="DOMAIN", ops=[op])
+    for op, x, t_, r_ in (("SHL.T", 100, "DIGIT_LIMIT", None), ("SHL.M", 100, "DIGIT_LIMIT", None), ("SHL.T", 0, "NONE", [z(0)]),
+                          ("SHR.T", 100, "NONE", [z(0)]), ("SHR.Y", 100, "NONE", [z(0)])):
+        add(f"{op} {x} 回数 2^32", S(z(x)) + S(z(2**32)) + I(op), r_, t_, ops=[op])
     # --- シフト
     for op in [o for o in ORTH if o.startswith("SH")]:
         if op.endswith("1"):
@@ -480,7 +497,7 @@ def build_cases():
                         i += 1
                     except ValueError:
                         pass
-        for op in ("GCD", "IDIV", "IREM", "DIVMOD", "TLA.MIN", "TLA.MAX", "TLA.MUL", "TLA.CONS", "CMP"):
+        for op in ("GCD", "IDIV", "IREM", "DIVMOD", "TLA.MIN", "TLA.MAX", "TLA.MUL", "TLA.CONS", "TLA.ADD3", "CMP"):
             i = 0
             while i < 8:
                 try:
@@ -490,7 +507,9 @@ def build_cases():
                     pass
         for op in ("TLA.NEG", "TLA.DETP", "TLA.DETN"):
             for i in range(8):
-                op_case(f"乱数 {op}/{size} #{i}", op, [z(ri(t))], group=f"{op} 乱数・{size}")
+                x = ri(t)
+                w = [] if op == "TLA.NEG" else [z(len(trits(x)) + rng.randint(0, 5))]
+                op_case(f"乱数 {op}/{size} #{i}", op, [z(x)] + w, group=f"{op} 乱数・{size}")
         for i in range(8):
             for op, a in (("ROUND.T", rng.randint(0, 20)), ("ROUND.Q", rng.randint(1, 5000))):
                 op_case(f"乱数 {op}/{size} #{i}", op, [z(F(ri(t), nz(t//2) * 2 + 1)), z(a)], group=f"{op} 乱数・{size}")

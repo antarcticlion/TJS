@@ -12,7 +12,7 @@
  * [19] Control Theory & Signal Processing: Exact Routh-Hurwitz Stability at Marginal Boundary (+/-10^-18 vs double)
  *                                          & Exact IIR Filter Frequency Response H(e^{j*pi/2}) = H(i) in Q(i)
  * [20] Category Theory & Bilattices      : Exact 8x8 Yang-Baxter Equation R12(u-v)R13(u)R23(v) == R23(v)R13(u)R12(u-v)
- *                                          over Q(i) & Belnap-Fitting 4-Valued Bilattice FOUR on TJS 2-bit Trits
+ *                                          over Q(i) & Belnap-Fitting 4-Valued Bilattice FOUR on 2-bit codes
  */
 #include "tjs_bct.h"
 #include "tjs_ugr.h"
@@ -587,15 +587,16 @@ static void mat8_mul(TjsUgr C[8][8], TjsUgr A[8][8], TjsUgr B[8][8]) {
     }
 }
 
-/* Belnap-Fitting 4-Valued Bilattice FOUR on TJS 2-bit trits:
- *   00 = None (0), 01 = True (+1), 10 = False (-1), 11 = Both/Conflict (NaN/ERR)
+/* Belnap-Fitting 4-Valued Bilattice FOUR on plain 2-bit codes (its own bit operations, NOT the TLA.*
+ * instructions: TLA.* is strict Bochvar, where any NaN operand gives NaN and absorption fails):
+ *   00 = None (0), 01 = True (+1), 10 = False (-1), 11 = Both/Conflict
  *   Knowledge meet (CONS): a & b (bitwise AND of 2-bit dual-rail!)
  *   Knowledge join (MERGE): a | b (bitwise OR  of 2-bit dual-rail!)
  *   Truth meet: {a[1]|b[1], a[0]&b[0]}  (wait: {hi = neg, lo = pos})
  *   Truth join: {a[1]&b[1], a[0]|b[0]} */
 static uint8_t b4_t_meet(uint8_t a, uint8_t b) { return (uint8_t)(((a & 2u) | (b & 2u)) | ((a & 1u) & (b & 1u))); }
 static uint8_t b4_t_join(uint8_t a, uint8_t b) { return (uint8_t)(((a & 2u) & (b & 2u)) | ((a & 1u) | (b & 1u))); }
-static uint8_t b4_k_meet(uint8_t a, uint8_t b) { return (uint8_t)(a & b); } /* Exact TLA.CONS! */
+static uint8_t b4_k_meet(uint8_t a, uint8_t b) { return (uint8_t)(a & b); } /* differs from TLA.CONS when an operand is 11 */
 static uint8_t b4_k_join(uint8_t a, uint8_t b) { return (uint8_t)(a | b); } /* Knowledge merge! */
 static uint8_t b4_neg(uint8_t a)               { return (uint8_t)(((a & 1u) << 1) | ((a & 2u) >> 1)); }
 
@@ -625,7 +626,7 @@ static void test_20_category_bilattice(void) {
     printf("    Non-zero entries in (LHS - RHS) across 64 complex entries: %d (EXACT BRAID RELATION!)\n", yb_diffs);
     CHECK(yb_diffs == 0, "8x8 Yang-Baxter Equation R12(u-v)R13(u)R23(v) == R23(v)R13(u)R12(u-v) EXACT");
 
-    /* 20b. Exhaustive Verification of Belnap-Fitting 4-Valued Bilattice FOUR Axioms on TJS 2-bit Trits:
+    /* 20b. Exhaustive Verification of Belnap-Fitting 4-Valued Bilattice FOUR Axioms on 2-bit codes:
      *   All 4^3 = 64 triples satisfy ALL 12 distributive laws + De Morgan duality! */
     int dist_ok = 1, dm_ok = 1;
     for (uint8_t a = 0; a < 4; a++) {
@@ -635,16 +636,16 @@ static void test_20_category_bilattice(void) {
             if (b4_neg(b4_k_meet(a, b)) != b4_k_meet(b4_neg(a), b4_neg(b))) dm_ok = 0;
             if (b4_neg(b4_k_join(a, b)) != b4_k_join(b4_neg(a), b4_neg(b))) dm_ok = 0;
             for (uint8_t c = 0; c < 4; c++) {
-                /* Cross-distributivity between Truth lattice and Knowledge lattice (TLA.CONS)! */
+                /* Cross-distributivity between Truth lattice and Knowledge lattice! */
                 if (b4_t_meet(a, b4_k_join(b, c)) != b4_k_join(b4_t_meet(a, b), b4_t_meet(a, c))) dist_ok = 0;
                 if (b4_k_meet(a, b4_t_join(b, c)) != b4_t_join(b4_k_meet(a, b), b4_k_meet(a, c))) dist_ok = 0;
             }
         }
     }
-    printf("  Belnap-Fitting 4-Valued Bilattice FOUR on TJS Dual-Rail Trits {00,01,10,11}:\n");
+    printf("  Belnap-Fitting 4-Valued Bilattice FOUR on 2-bit codes {00,01,10,11} (bit operations, not TLA.*):\n");
     printf("    All 64 triples cross-distributive=%s, De Morgan & k-isotone negation=%s\n",
            dist_ok ? "EXACT" : "FAIL", dm_ok ? "EXACT" : "FAIL");
-    CHECK(dist_ok == 1 && dm_ok == 1, "TJS 2-bit trits form exact distributive Bilattice FOUR");
+    CHECK(dist_ok == 1 && dm_ok == 1, "2-bit codes with bitwise operations form exact distributive Bilattice FOUR");
 }
 
 int main(void) {

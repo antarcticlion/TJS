@@ -13,7 +13,7 @@ s_dmq:  .ascii "\nGaussian DIVMOD(7+3i, 2+i) q  = "
 s_dmr:  .ascii ", r = "
 s_min:  .ascii "\nTLA.MIN (+0-+0-, +++000)      = "
 s_cons: .ascii "\nTLA.CONS(+0-+0-, +++000)      = "
-s_detp: .ascii "\nTLA.DETP(+0-+0-)              = "
+s_detp: .ascii "\nTLA.DETP(+0-+0-, 6)           = "
 nl:     .ascii "\n"
 
 .code
@@ -64,11 +64,12 @@ main:
     LIT.S FMT_TRENARY
     SYS SYS_PUT_UGR
 
-    ; 5. TLA.DETP (optimistic determination)
+    ; 5. TLA.DETP (optimistic determination over 6 trits)
     LIT.S s_detp
     LIT.S s_detp.len
     SYS SYS_PUTS
     LOAD.D [t_a]
+    LIT.S 6
     TLA.DETP
     LIT.S FMT_TRENARY
     SYS SYS_PUT_UGR

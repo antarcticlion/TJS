@@ -804,7 +804,7 @@ void tjs_int_shr_trits(TjsInt *out, const TjsInt *a, uint32_t k) {
     *out = res;
 }
 
-/* ---- TLA (Provisional Bochvar NaN propagation, see THY-001/002) ---- */
+/* ---- TLA (strict Bochvar NaN propagation, THY-001) ---- */
 
 static uint8_t tla_trit_binary(uint8_t ta, uint8_t tb, TlaOp op) {
     if (ta == TJS_TRIT_NAN || tb == TJS_TRIT_NAN) return TJS_TRIT_NAN;
@@ -815,24 +815,29 @@ static uint8_t tla_trit_binary(uint8_t ta, uint8_t tb, TlaOp op) {
         case TLA_OP_MAX:  return i_to_trit(a > b ? a : b);
         case TLA_OP_MUL:  return i_to_trit(-(a * b));
         case TLA_OP_CONS: return (a == b) ? ta : TJS_TRIT_ZERO;
+        case TLA_OP_ADD3: { int s = a + b; return i_to_trit(s > 1 ? s - 3 : (s < -1 ? s + 3 : s)); }
         default:          return TJS_TRIT_NAN;
     }
 }
 
 TjsStatus tjs_int_tla_unary(TjsInt *out, const TjsInt *a, TlaOp op) {
     if (a->is_nan) return TJS_ERR_NAN;
-    if (op == TLA_OP_NEG) {
-        tjs_int_neg(out, a);
-        return TJS_OK;
-    }
-    /* DETP / DETN (Frozen v1.0 THY-001/THY-002): Bochvar strict NaN + effective trit length L */
+    if (op != TLA_OP_NEG) return TJS_ERR_ILLEGAL;
+    tjs_int_neg(out, a);
+    return TJS_OK;
+}
+
+/* DETP / DETN (ISA v0.6, THY-002): the width is an operand because normalization drops the leading 0 trits. */
+TjsStatus tjs_int_tla_det(TjsInt *out, const TjsInt *a, uint32_t w, TlaOp op) {
+    if (op != TLA_OP_DETP && op != TLA_OP_DETN) return TJS_ERR_ILLEGAL;
+    if (a->is_nan) return TJS_ERR_NAN;
+    if (w < tjs_int_trit_len(a)) return TJS_ERR_DOMAIN;
+    if (w > TJS_BIGNUM_MAX_BYTES * 3u) return TJS_ERR_OVERFLOW;
     TjsInt res;
     memset(&res, 0, sizeof(res));
-    uint32_t tlen = tjs_int_trit_len(a);
-    if (tlen == 0) tlen = 1;
-    res.len = (uint16_t)((tlen + 2u) / 3u);
+    res.len = (w > 0) ? (uint16_t)((w + 2u) / 3u) : 1u;
     uint8_t fill = (op == TLA_OP_DETP) ? TJS_TRIT_POS : TJS_TRIT_NEG;
-    for (uint32_t i = 0; i < tlen; i++) {
+    for (uint32_t i = 0; i < w; i++) {
         uint8_t tr = get_trit_at(a, i);
         if (tr == TJS_TRIT_NAN) {
             out->is_nan = 1;
@@ -840,8 +845,7 @@ TjsStatus tjs_int_tla_unary(TjsInt *out, const TjsInt *a, TlaOp op) {
             out->bytes[0] = 0;
             return TJS_ERR_NAN;
         }
-        if (tr == TJS_TRIT_ZERO) tr = fill;
-        set_trit_at(&res, i, tr);
+        set_trit_at(&res, i, tr == TJS_TRIT_ZERO ? fill : tr);
     }
     tjs_int_normalize(&res);
     *out = res;

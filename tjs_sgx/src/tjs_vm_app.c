@@ -135,7 +135,7 @@ static int run_tests(void) {
         tjs_int_to_trenary_str(&r, buf, sizeof(buf));
         CHECK(strcmp(buf, "+00000") == 0, "TLA.CONS");
 
-        tjs_int_tla_unary(&r, &a, TLA_OP_DETP);
+        tjs_int_tla_det(&r, &a, 6, TLA_OP_DETP);
         tjs_int_to_trenary_str(&r, buf, sizeof(buf));
         CHECK(strcmp(buf, "++-++-") == 0, "TLA.DETP");
     }
@@ -430,8 +430,8 @@ static int run_tests(void) {
         CHECK(tjs_int_tla_binary(&t_out, &raw_nan, &v_pos,  TLA_OP_MAX)  == TJS_ERR_NAN, "THY-001 Bochvar MAX(+1, NaN)=NaN");
         CHECK(tjs_int_tla_binary(&t_out, &raw_nan, &v_zero, TLA_OP_MUL)  == TJS_ERR_NAN, "THY-001 Bochvar MUL(0, NaN)=NaN");
         CHECK(tjs_int_tla_binary(&t_out, &raw_nan, &v_pos,  TLA_OP_CONS) == TJS_ERR_NAN, "THY-001 Bochvar CONS(+1, NaN)=NaN");
-        CHECK(tjs_int_tla_unary(&t_out,  &raw_nan, TLA_OP_DETP)          == TJS_ERR_NAN, "THY-001 Bochvar DETP(NaN)=NaN");
-        CHECK(tjs_int_tla_unary(&t_out,  &raw_nan, TLA_OP_DETN)          == TJS_ERR_NAN, "THY-001 Bochvar DETN(NaN)=NaN");
+        CHECK(tjs_int_tla_det(&t_out, &raw_nan, 3, TLA_OP_DETP)          == TJS_ERR_NAN, "THY-001 Bochvar DETP(NaN)=NaN");
+        CHECK(tjs_int_tla_det(&t_out, &raw_nan, 3, TLA_OP_DETN)          == TJS_ERR_NAN, "THY-001 Bochvar DETN(NaN)=NaN");
 
         /* THY-001 VM-level LIT.ERR propagation through TLA.MIN/MAX/MUL/CONS/DETP/DETN/SHL.T */
         {
@@ -439,7 +439,7 @@ static int run_tests(void) {
             cb_u8(&cb, OP_LIT_N1);
             cb_u8(&cb, OP2_LIT_EXT); cb_u8(&cb, 0x2Au); /* LIT.ERR */
             cb_u8(&cb, OP_TLA_MIN);
-            cb_u8(&cb, OP2_TLA_UNARY); cb_u8(&cb, 0x01u); /* TLA.DETP */
+            cb_u8(&cb, OP_LIT_P1); cb_u8(&cb, OP2_TLA_BIN); cb_u8(&cb, 0x05u); /* TLA.DETP, w = 1 */
             cb_u8(&cb, OP_LIT_0);
             cb_u8(&cb, OP_TLA_MUL);
             cb_u8(&cb, OP2_FLOW_PRED); cb_u8(&cb, 0x02u); /* IS.ERR -> +1 */
@@ -455,17 +455,25 @@ static int run_tests(void) {
             tjs_vm_free(vm); free(vm);
         }
 
-        /* THY-002: DETP/DETN on 0 (1 trit) and effective trit length L */
+        /* THY-002 (v1.1): DETP/DETN over an explicit width, including 0 trits above the leading nonzero trit */
         {
             TjsInt z0, dp, dn, w, wdp;
             int64_t iv = 0;
             tjs_int_zero(&z0);
-            CHECK(tjs_int_tla_unary(&dp, &z0, TLA_OP_DETP) == TJS_OK && tjs_int_to_i64(&dp, &iv) && iv == 1, "THY-002 DETP(0)=+1");
-            CHECK(tjs_int_tla_unary(&dn, &z0, TLA_OP_DETN) == TJS_OK && tjs_int_to_i64(&dn, &iv) && iv == -1, "THY-002 DETN(0)=-1");
+            CHECK(tjs_int_tla_det(&dp, &z0, 1, TLA_OP_DETP) == TJS_OK && tjs_int_to_i64(&dp, &iv) && iv == 1, "THY-002 DETP(0,1)=+1");
+            CHECK(tjs_int_tla_det(&dn, &z0, 1, TLA_OP_DETN) == TJS_OK && tjs_int_to_i64(&dn, &iv) && iv == -1, "THY-002 DETN(0,1)=-1");
             tjs_int_from_trenary_str(&w, "0t+0-0");
-            CHECK(tjs_int_tla_unary(&wdp, &w, TLA_OP_DETP) == TJS_OK, "THY-002 DETP(0t+0-0)");
+            CHECK(tjs_int_tla_det(&wdp, &w, 4, TLA_OP_DETP) == TJS_OK, "THY-002 DETP(0t+0-0,4)");
             char tb[32]; tjs_int_to_trenary_str(&wdp, tb, sizeof(tb));
-            CHECK(strcmp(tb, "++-+") == 0, "THY-002 DETP(0t+0-0)==0t++-+ (L=4)");
+            CHECK(strcmp(tb, "++-+") == 0, "THY-002 DETP(0t+0-0,4)==0t++-+");
+            tjs_int_from_trenary_str(&w, "0t0+-"); /* leading 0 (unknown) is dropped by normalization */
+            tjs_int_tla_det(&wdp, &w, 3, TLA_OP_DETP); tjs_int_to_trenary_str(&wdp, tb, sizeof(tb));
+            CHECK(strcmp(tb, "++-") == 0, "THY-002 DETP(0t0+-,3)==0t++-");
+            tjs_int_tla_det(&wdp, &w, 3, TLA_OP_DETN); tjs_int_to_trenary_str(&wdp, tb, sizeof(tb));
+            CHECK(strcmp(tb, "-+-") == 0, "THY-002 DETN(0t0+-,3)==0t-+-");
+            CHECK(tjs_int_tla_det(&wdp, &w, 1, TLA_OP_DETP) == TJS_ERR_DOMAIN, "THY-002 DETP rejects w < TRIT.LEN");
+            CHECK(tjs_int_tla_det(&wdp, &z0, 0, TLA_OP_DETP) == TJS_OK && tjs_int_is_zero(&wdp), "THY-002 DETP(0,0)==0");
+            CHECK(tjs_int_tla_det(&wdp, &w, TJS_BIGNUM_MAX_BYTES * 3u + 1u, TLA_OP_DETP) == TJS_ERR_OVERFLOW, "THY-002 DETP width capacity");
         }
 
         /* THY-003 & THY-004 & THY-007: Domain traps for non-int TLA/SHIFT and complex CMP */
@@ -523,6 +531,65 @@ static int run_tests(void) {
             tjs_ugr_encode_stream(&pk, sbuf, sizeof(sbuf), &slen);
             CHECK(slen == 1 && sbuf[0] == 0x00u, "THY-009 zero canonical 1B 0x00");
         }
+    }
+
+    tjs_io_printf("[Test 12] ISA v0.6: ADD3, absorption law, rounding budget, version check\n");
+    {
+        TjsInt t[3], r, s, nan1;
+        for (int i = 0; i < 3; i++) tjs_int_from_i64(&t[i], i - 1);
+        memset(&nan1, 0, sizeof(nan1)); nan1.len = 1; nan1.bytes[0] = TJS_TRIT_NAN;
+        int64_t rv = 0;
+        int add_ok = 1, inv_ok = 1, assoc_ok = 1, absorb_ok = 1, absorb_nan = 0;
+        for (int i = 0; i < 3; i++) {
+            TjsInt n; tjs_int_tla_unary(&n, &t[i], TLA_OP_NEG);
+            tjs_int_tla_binary(&r, &t[i], &n, TLA_OP_ADD3);
+            if (!tjs_int_is_zero(&r)) inv_ok = 0;
+            for (int j = 0; j < 3; j++) {
+                static const int want[3][3] = { { 1, -1, 0 }, { -1, 0, 1 }, { 0, 1, -1 } };
+                tjs_int_tla_binary(&r, &t[i], &t[j], TLA_OP_ADD3); tjs_int_to_i64(&r, &rv);
+                if (rv != want[i][j]) add_ok = 0;
+                for (int k = 0; k < 3; k++) {
+                    TjsInt u, w;
+                    tjs_int_tla_binary(&u, &r, &t[k], TLA_OP_ADD3);
+                    tjs_int_tla_binary(&s, &t[j], &t[k], TLA_OP_ADD3);
+                    tjs_int_tla_binary(&w, &t[i], &s, TLA_OP_ADD3);
+                    if (tjs_int_cmp(&u, &w) != 0) assoc_ok = 0;
+                }
+                tjs_int_tla_binary(&r, &t[i], &t[j], TLA_OP_MAX); tjs_int_tla_binary(&s, &t[i], &r, TLA_OP_MIN);
+                if (tjs_int_cmp(&s, &t[i]) != 0) absorb_ok = 0;
+                tjs_int_tla_binary(&r, &t[i], &t[j], TLA_OP_MIN); tjs_int_tla_binary(&s, &t[i], &r, TLA_OP_MAX);
+                if (tjs_int_cmp(&s, &t[i]) != 0) absorb_ok = 0;
+            }
+            if (tjs_int_tla_binary(&r, &t[i], &nan1, TLA_OP_MAX) == TJS_ERR_NAN &&
+                tjs_int_tla_binary(&r, &t[i], &nan1, TLA_OP_MIN) == TJS_ERR_NAN) absorb_nan++;
+        }
+        CHECK(add_ok,   "TLA.ADD3 table (mod 3, 9 pairs)");
+        CHECK(assoc_ok, "TLA.ADD3 associative (27 triples)");
+        CHECK(inv_ok,   "TLA.ADD3 inverse is TLA.NEG");
+        CHECK(absorb_ok, "absorption MIN(a,MAX(a,b))==a==MAX(a,MIN(a,b)) on {-1,0,+1}");
+        /* a op NaN is NaN for every a, so absorption fails at b = NaN: TLA.* is Bochvar, not a lattice such as FOUR */
+        CHECK(absorb_nan == 3, "absorption does not hold at NaN (Bochvar, not a lattice)");
+
+        /* THY-008: with B bytes per component, k = 3B-1 is the largest ROUND.T setting whose denominator 3^k fits,
+         * and (3^(3B)-1)/2 is the largest ROUND.Q bound that fits. */
+        for (uint32_t B = 1; B <= 16; B += 5) {
+            TjsInt one, d; tjs_int_from_i64(&one, 1);
+            tjs_int_shl_trits(&d, &one, 3u * B - 1u); CHECK(d.len == B,      "THY-008 3^(3B-1) fits B bytes");
+            tjs_int_shl_trits(&d, &one, 3u * B);      CHECK(d.len == B + 1u, "THY-008 3^(3B) needs B+1 bytes");
+            TjsInt q; tjs_int_sub(&d, &d, &one); tjs_int_from_i64(&r, 2);
+            tjs_int_divmod_trunc(&d, &r, &q, NULL);
+            CHECK(q.len == B, "THY-008 (3^(3B)-1)/2 fits B bytes");
+            tjs_int_add(&q, &q, &one); CHECK(q.len == B + 1u, "THY-008 (3^(3B)-1)/2 + 1 needs B+1 bytes");
+        }
+
+        TjsHeader h, h2; uint8_t raw[TJS_HEADER_SIZE];
+        tjs_header_init_default(&h);
+        tjs_header_encode(&h, raw);
+        CHECK(tjs_header_decode(raw, &h2) == TJS_OK && h2.isa_major == 0 && h2.isa_minor == 6, "header is ISA v0.6");
+        raw[0x07] = 5;
+        CHECK(tjs_header_decode(raw, &h2) == TJS_ERR_VERSION, "ISA v0.5 header rejected");
+        raw[0x07] = 6; raw[0x06] = 1;
+        CHECK(tjs_header_decode(raw, &h2) == TJS_ERR_VERSION, "ISA v1.6 header rejected");
     }
 
     tjs_io_printf("\n=== Result: %d PASSED, %d FAILED ===\n", g_pass, g_fail);
@@ -640,7 +707,7 @@ static int run_repl(void) {
                        strcmp(tok, "norm2") == 0 || strcmp(tok, "re") == 0 ||
                        strcmp(tok, "im") == 0 || strcmp(tok, "num") == 0 ||
                        strcmp(tok, "den") == 0 || strcmp(tok, "tcons") == 0 ||
-                       strcmp(tok, "tdetp") == 0 || strcmp(tok, "tdetn") == 0 ||
+                       strcmp(tok, "tdetp") == 0 || strcmp(tok, "tdetn") == 0 || strcmp(tok, "tadd3") == 0 ||
                        strcmp(tok, "roundn") == 0 || strcmp(tok, "roundt") == 0 ||
                        strcmp(tok, "roundq") == 0 || strcmp(tok, "shl") == 0 ||
                        strcmp(tok, "shr") == 0 || strcmp(tok, "gcd") == 0 ||
@@ -654,8 +721,9 @@ static int run_repl(void) {
                 else if (strcmp(tok, "num") == 0)   { ops[0] = OP2_UGR_COMP;  ops[1] = 0x25u; }
                 else if (strcmp(tok, "den") == 0)   { ops[0] = OP2_UGR_COMP;  ops[1] = 0x09u; }
                 else if (strcmp(tok, "tcons") == 0) { ops[0] = OP2_TLA_BIN;   ops[1] = 0x00u; }
-                else if (strcmp(tok, "tdetp") == 0) { ops[0] = OP2_TLA_UNARY; ops[1] = 0x01u; }
-                else if (strcmp(tok, "tdetn") == 0) { ops[0] = OP2_TLA_UNARY; ops[1] = 0x02u; }
+                else if (strcmp(tok, "tdetp") == 0) { ops[0] = OP2_TLA_BIN;   ops[1] = 0x05u; }
+                else if (strcmp(tok, "tdetn") == 0) { ops[0] = OP2_TLA_BIN;   ops[1] = 0x06u; }
+                else if (strcmp(tok, "tadd3") == 0) { ops[0] = OP2_TLA_BIN;   ops[1] = 0x01u; }
                 else if (strcmp(tok, "roundn") == 0){ ops[0] = OP2_UGR_ROUND; ops[1] = 0x00u; }
                 else if (strcmp(tok, "roundt") == 0){ ops[0] = OP2_UGR_ROUND; ops[1] = 0x02u; }
                 else if (strcmp(tok, "roundq") == 0){ ops[0] = OP2_UGR_ROUND; ops[1] = 0x01u; }
@@ -702,8 +770,13 @@ static int show_info(const char *path) {
         return 1;
     }
     TjsHeader hdr;
-    if (tjs_header_decode(blob, &hdr) != TJS_OK) {
-        tjs_io_eprintf("tjsvm: invalid .tjs header in '%s'\n", path);
+    TjsStatus hst = tjs_header_decode(blob, &hdr);
+    if (hst != TJS_OK) {
+        if (hst == TJS_ERR_VERSION)
+            tjs_io_eprintf("tjsvm: '%s' was built for ISA v%u.%u, but this tool needs v%u.%u; rebuild it\n",
+                           path, hdr.isa_major, hdr.isa_minor, TJS_ISA_MAJOR, TJS_ISA_MINOR);
+        else
+            tjs_io_eprintf("tjsvm: invalid .tjs header in '%s'\n", path);
         free(blob);
         return 1;
     }
@@ -736,8 +809,13 @@ static int run_file(const char *path, TjsIoMode req_mode, bool show_panel, bool 
     }
 
     TjsHeader hdr;
-    if (tjs_header_decode(blob, &hdr) != TJS_OK) {
-        tjs_io_eprintf("tjsvm: invalid .tjs header in '%s'\n", path);
+    TjsStatus hst = tjs_header_decode(blob, &hdr);
+    if (hst != TJS_OK) {
+        if (hst == TJS_ERR_VERSION)
+            tjs_io_eprintf("tjsvm: '%s' was built for ISA v%u.%u, but this tool needs v%u.%u; rebuild it\n",
+                           path, hdr.isa_major, hdr.isa_minor, TJS_ISA_MAJOR, TJS_ISA_MINOR);
+        else
+            tjs_io_eprintf("tjsvm: invalid .tjs header in '%s'\n", path);
         free(blob);
         return 1;
     }

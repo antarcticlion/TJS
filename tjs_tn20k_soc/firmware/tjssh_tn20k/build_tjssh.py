@@ -363,7 +363,7 @@ def build_tjssh():
 def build_tjs_image(code_bytes, core1_off):
     hdr = bytearray(256)
     hdr[0:4] = b"TJS0"
-    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 5)
+    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 6)
     struct.pack_into("<IIII", hdr, 0x08, 0, 0, 256, len(code_bytes))
     struct.pack_into("<H h", hdr, 0x3C, 16, -1)
     name = b"tjssh_tn20k_smp"

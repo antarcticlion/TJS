@@ -4,7 +4,7 @@
 #include "tjs_vm.h"
 
 /*
- * TJS ISA v0.1 / Core v0.3 Canonical Instruction Metadata Table
+ * TJS ISA v0.6 Canonical Instruction Metadata Table
  * Shared by tjsas (assembler) and tjsdis (disassembler) to guarantee
  * exact 1-to-1 encoding/decoding parity.
  */
@@ -43,7 +43,7 @@ const TjsIsaEntry *tjs_isa_find_by_code(uint8_t len, uint8_t b0, uint8_t b1);
  *   mode_trit : TJS_TRIT_NEG ([TOS]), TJS_TRIT_ZERO ([imm]), TJS_TRIT_POS ([TOS+imm])
  *   mod_trit  : TJS_TRIT_NEG (signed/raw), TJS_TRIT_ZERO (std), TJS_TRIT_POS ([TOS++])
  */
-bool tjs_isa_is_orth_mem(uint8_t b0);
+bool tjs_isa_is_orth_mem(uint8_t b0, uint8_t b1);
 void tjs_isa_encode_orth_mem(char space, uint8_t op_t, uint8_t mode_t, uint8_t mod_t,
                              uint8_t *out_b0, uint8_t *out_b1);
 void tjs_isa_decode_orth_mem(uint8_t b0, uint8_t b1,
@@ -55,7 +55,7 @@ void tjs_isa_decode_orth_mem(uint8_t b0, uint8_t b1,
  *   src_trit : TJS_TRIT_NEG (fixed 1), TJS_TRIT_ZERO (TOS), TJS_TRIT_POS (imm)
  *   dir_trit : TJS_TRIT_NEG (SHL), TJS_TRIT_POS (SHR)
  */
-bool tjs_isa_is_orth_shift(uint8_t b0);
+bool tjs_isa_is_orth_shift(uint8_t b0, uint8_t b1);
 void tjs_isa_encode_orth_shift(uint8_t unit_t, uint8_t src_t, uint8_t dir_t,
                                uint8_t *out_b0, uint8_t *out_b1);
 void tjs_isa_decode_orth_shift(uint8_t b1, uint8_t *out_unit_t,

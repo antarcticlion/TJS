@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 TMPB="${TJS_TMP_BUILD:-/tmp/tjs_verify_build}"
 mkdir -p "$TMPB"
 
-echo "=== [1/8] TJS SW Toolchain (tjsvm 260 tests + tjsas + tjsdis + sgtcc + 18 C99 samples + Math Labs 3-10 + Chaos Tradeoff) ==="
+echo "=== [1/8] TJS SW Toolchain (tjsvm 289 tests + tjsas + tjsdis + sgtcc + 18 C99 samples + Math Labs 3-10 + Chaos Tradeoff) ==="
 if command -v make >/dev/null 2>&1; then
   (cd "$ROOT/tjs_sgx" && make all mock test samples samples_c)
   BM_TJS="$ROOT/tjs_sgx/build_c/10_tn20k_baremetal.tjs"
@@ -32,7 +32,7 @@ else
 fi
 
 
-(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab3.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab3" && "$TMPB/tjs_math_lab3" > /dev/null && echo "  [PASS] tjs_math_lab3 (8 Advanced Math Domains vs IEEE-754 double): 30/30 PASS!")
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab3.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab3" && "$TMPB/tjs_math_lab3" > /dev/null && echo "  [PASS] tjs_math_lab3 (8 Advanced Math Domains vs IEEE-754 double): 31/31 PASS!")
 
 (cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab4.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab4" && "$TMPB/tjs_math_lab4" > /dev/null && gcc -std=c99 -D_POSIX_C_SOURCE=199309L -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_chaos_tradeoff.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_chaos_tradeoff" && "$TMPB/tjs_chaos_tradeoff" > /dev/null && echo "  [PASS] tjs_math_lab4 (Domains 9..14: 17/17 PASS) & tjs_chaos_tradeoff (ROUND.T vs ROUND.Q) PASS!")
 

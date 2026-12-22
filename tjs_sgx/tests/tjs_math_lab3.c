@@ -50,8 +50,8 @@ static void test_1_set_theory(void) {
     tjs_int_tla_binary(&union_ab, &A, &B, TLA_OP_MAX);
     tjs_int_tla_binary(&cons_ab,  &A, &B, TLA_OP_CONS);
     /* Lower approximation: boundary 0 -> -1 (DETN). Upper approximation: boundary 0 -> +1 (DETP). */
-    tjs_int_tla_unary(&lower_A, &A, TLA_OP_DETN);
-    tjs_int_tla_unary(&upper_A, &A, TLA_OP_DETP);
+    tjs_int_tla_det(&lower_A, &A, 9, TLA_OP_DETN);
+    tjs_int_tla_det(&upper_A, &A, 9, TLA_OP_DETP);
     /* Boundary indicator: upper MIN (-lower) = +1 where boundary, -1 elsewhere! */
     TjsInt neg_lo;
     tjs_int_tla_unary(&neg_lo, &lower_A, TLA_OP_NEG);
@@ -73,6 +73,16 @@ static void test_1_set_theory(void) {
     CHECK(strcmp(sup,  "++++++---") == 0, "Rough Set Upper Approx via 1-op TLA.DETP");
     CHECK(strcmp(sbnd, "---+++---") == 0, "Rough Set Boundary extracted via TLA");
 
+    /* First element on the boundary: its 0 trit is above the leading nonzero trit, so the width (3) is needed */
+    TjsInt C, lower_C, upper_C;
+    tjs_int_from_trenary_str(&C, "0t0+-");
+    tjs_int_tla_det(&lower_C, &C, 3, TLA_OP_DETN);
+    tjs_int_tla_det(&upper_C, &C, 3, TLA_OP_DETP);
+    tjs_int_to_trenary_str(&lower_C, slo, sizeof(slo));
+    tjs_int_to_trenary_str(&upper_C, sup, sizeof(sup));
+    printf("  Rough Set C=0t0+-       : lower %s, upper %s  (boundary element in the top trit)\n", slo, sup);
+    CHECK(strcmp(slo, "-+-") == 0 && strcmp(sup, "++-") == 0, "Rough Set with a boundary element in the top trit");
+
     /* Exact Cantor Set membership via Balanced Ternary:
      * Shift [0,1] -> [-1/2, +1/2]: y = x - 1/2 = N / (2 * 3^k).
      * A 3^k-adic midpoint (2N)/(2*3^k) = m/3^k lies in Cantor stage C_k iff
@@ -87,8 +97,8 @@ static void test_1_set_theory(void) {
     for (int n = -13; n <= 13; n++) {
         TjsInt v, dp, dn;
         tjs_int_from_i64(&v, n);
-        tjs_int_tla_unary(&dp, &v, TLA_OP_DETP);
-        tjs_int_tla_unary(&dn, &v, TLA_OP_DETN);
+        tjs_int_tla_det(&dp, &v, 3, TLA_OP_DETP);
+        tjs_int_tla_det(&dn, &v, 3, TLA_OP_DETN);
         /* Also require full 3-trit span (no implicit leading 0): trit_len == 3 */
         bool no_zero_trit = (tjs_int_trit_len(&v) == 3) && (tjs_int_cmp(&v, &dp) == 0) && (tjs_int_cmp(&v, &dn) == 0);
         if (no_zero_trit) cantor_cnt++;

@@ -4,7 +4,7 @@
 #include "tjs_ugr.h"
 
 /*
- * TJS Core Virtual Machine (ISA v0.1)
+ * TJS Core Virtual Machine (ISA v0.6)
  * - Single BCT Stream Reader for opcodes, operands, literals, and UGR streams
  * - 64-bit Descriptor (with <=4B inline storage for half-snack / small UGRs)
  * - 2-space Semi-Space Copying GC (Cheney-style) for immutable V-Heap
@@ -130,12 +130,14 @@ typedef struct {
 
 /* 256-byte .tjs Binary Header (unpacked host representation) */
 #define TJS_HEADER_SIZE 256u
+#define TJS_ISA_MAJOR   0u
+#define TJS_ISA_MINOR   6u
 
 typedef struct {
     char     magic[4];       /* "TJS0" */
     uint16_t header_size;    /* 256 */
-    uint8_t  isa_major;      /* 0 */
-    uint8_t  isa_minor;      /* 1 */
+    uint8_t  isa_major;      /* TJS_ISA_MAJOR */
+    uint8_t  isa_minor;      /* TJS_ISA_MINOR */
     uint32_t flags;
     uint32_t entry_off;
     uint32_t code_off;
@@ -256,6 +258,7 @@ void      tjs_vm_reset(TjsVm *vm);
 
 void      tjs_header_init_default(TjsHeader *hdr);
 void      tjs_header_encode(const TjsHeader *hdr, uint8_t out256[TJS_HEADER_SIZE]);
+/* TJS_ERR_VERSION (header fully decoded) unless the file was built for exactly this ISA version. */
 TjsStatus tjs_header_decode(const uint8_t in256[TJS_HEADER_SIZE], TjsHeader *out_hdr);
 TjsStatus tjs_vm_load_binary(TjsVm *vm, const uint8_t *blob, size_t size);
 TjsStatus tjs_vm_load_code_raw(TjsVm *vm, const uint8_t *code, uint32_t code_size);

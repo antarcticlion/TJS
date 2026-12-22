@@ -138,7 +138,7 @@ def build_tjs_image(code_bytes, entry_off, core1_off):
     # Standard 256-byte TJS0 binary header (exact layout of tjs_vm.h + BootROM +0x70 core1_pc)
     hdr = bytearray(256)
     hdr[0:4] = b"TJS0"
-    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 4)        # header_size=256, ISA v0.4
+    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 6)        # header_size=256, ISA v0.6
     struct.pack_into("<IIII", hdr, 0x08, 0, entry_off, 256, len(code_bytes))
     struct.pack_into("<H h", hdr, 0x3C, 16, -1)           # default_lim=16B, pol=-1
     name = b"tjsbeatos_tn20k_smp"
