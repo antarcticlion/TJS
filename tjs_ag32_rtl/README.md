@@ -2,7 +2,7 @@
 
 AGM **AG32（AG32VF407 / AG32VF303 / AGRV2K：248 MHz RV32IMAFC＋2,112 LUT4 FPGA）** 向けの
 **TJS（Trenary Junction Streamer）Phase 5 ハードウェアアクセラレータ Verilog-2001 実装**です。
-凍結済みの **TJS Theoretical Specification v1.0（`THY-001`〜`THY-013`）** に完全準拠しています。
+**TJS Theoretical Specification v1.0** に合わせて作った版です。Theory v1.1 の変更（`TLA.ADD3`、幅つきの `TLA.DETP`・`TLA.DETN`）には対応していません。LUT 数と FF 数は `見積もり` で、合成と実機での動作は【未測定】です。
 
 ## ディレクトリ構成
 

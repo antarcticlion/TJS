@@ -1,4 +1,4 @@
-/* tn20k.h - Tang Nano 20K Dual-Core 3t TJS SMP SoC Bare-Metal C99 Header for sgtcc (ISA v0.5) */
+/* tn20k.h - Tang Nano 20K Dual-Core 3t TJS SMP SoC Bare-Metal C99 Header for sgtcc (ISA v0.6) */
 #ifndef TJS_TN20K_SGTCC_H
 #define TJS_TN20K_SGTCC_H
 

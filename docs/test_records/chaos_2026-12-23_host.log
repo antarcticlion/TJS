@@ -1,0 +1,144 @@
+# K-01 再測定（ISA v0.6 / Theory v1.1、2026-12-23）
+# gcc (Ubuntu 11.4.0-1ubuntu1~22.04.5) 11.4.0、Linux 6.18.58.1-microsoft-standard-WSL2 x86_64、Intel(R) Core(TM) i7-5500U CPU @ 2.40GHz
+# tests/tjs_chaos_tradeoff.c を 5 回実行。時間は写像と丸めだけを測り、誤差の判定は含まない
+## run 1
+=== Class C Nonlinear Chaos: ROUND.T vs ROUND.Q vs IEEE-754 double ===
+
+  LOGISTIC | double  |  8B (53b) | Horizon= 48 steps | err@30=2.74e-08 |   <0.01 us/step
+  HENON    | double  |  8B (53b) | Horizon= 88 steps |   <0.01 us/step
+
+  LOGISTIC | ROUND.T |  4B (12t) | Horizon= 19 steps | err@30=2.46e-01 |    3.49 us/step | size<= 8B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T |  8B (24t) | Horizon= 36 steps | err@30=2.11e-04 |    6.14 us/step | size<=16B | eff=1.50 steps/trit
+  LOGISTIC | ROUND.T | 12B (36t) | Horizon= 57 steps | err@30=5.61e-11 |    8.35 us/step | size<=24B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T | 16B (48t) | Horizon= 74 steps | err@30=7.77e-16 |   11.05 us/step | size<=32B | eff=1.54 steps/trit
+
+  LOGISTIC | ROUND.Q |  4B (12t) | Horizon= 33 steps | err@30=7.90e-04 |   68.39 us/step | size<= 8B | eff=2.75 steps/trit
+  LOGISTIC | ROUND.Q |  8B (24t) | Horizon= 70 steps | err@30=5.00e-15 |  192.09 us/step | size<=16B | eff=2.92 steps/trit
+  LOGISTIC | ROUND.Q | 12B (36t) | Horizon=109 steps | err@30=1.11e-16 |  378.41 us/step | size<=24B | eff=3.03 steps/trit
+  LOGISTIC | ROUND.Q | 16B (48t) | Horizon=152 steps | err@30=1.11e-16 |  675.41 us/step | size<=32B | eff=3.17 steps/trit
+
+  HENON    | ROUND.T |  4B (12t) | Horizon= 27 steps |   57.33 us/step | size<= 8B | eff=2.25 steps/trit
+  HENON    | ROUND.T |  8B (24t) | Horizon= 48 steps |  157.33 us/step | size<=16B | eff=2.00 steps/trit
+  HENON    | ROUND.T | 12B (36t) | Horizon= 80 steps |  258.33 us/step | size<=24B | eff=2.22 steps/trit
+  HENON    | ROUND.T | 16B (48t) | Horizon=109 steps |  376.54 us/step | size<=32B | eff=2.27 steps/trit
+
+  HENON    | ROUND.Q |  4B (12t) | Horizon= 48 steps |  166.23 us/step | size<= 9B | eff=4.00 steps/trit
+  HENON    | ROUND.Q |  8B (24t) | Horizon=107 steps |  420.23 us/step | size<=17B | eff=4.46 steps/trit
+  HENON    | ROUND.Q | 12B (36t) | Horizon=170 steps |  820.10 us/step | size<=25B | eff=4.72 steps/trit
+  HENON    | ROUND.Q | 16B (48t) | Horizon=235 steps | 1489.73 us/step | size<=33B | eff=4.90 steps/trit
+
+=== Chaos tradeoff result: PASS ===
+## run 2
+=== Class C Nonlinear Chaos: ROUND.T vs ROUND.Q vs IEEE-754 double ===
+
+  LOGISTIC | double  |  8B (53b) | Horizon= 48 steps | err@30=2.74e-08 |   <0.01 us/step
+  HENON    | double  |  8B (53b) | Horizon= 88 steps |   <0.01 us/step
+
+  LOGISTIC | ROUND.T |  4B (12t) | Horizon= 19 steps | err@30=2.46e-01 |    3.88 us/step | size<= 8B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T |  8B (24t) | Horizon= 36 steps | err@30=2.11e-04 |    6.37 us/step | size<=16B | eff=1.50 steps/trit
+  LOGISTIC | ROUND.T | 12B (36t) | Horizon= 57 steps | err@30=5.61e-11 |    9.41 us/step | size<=24B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T | 16B (48t) | Horizon= 74 steps | err@30=7.77e-16 |   15.05 us/step | size<=32B | eff=1.54 steps/trit
+
+  LOGISTIC | ROUND.Q |  4B (12t) | Horizon= 33 steps | err@30=7.90e-04 |  113.99 us/step | size<= 8B | eff=2.75 steps/trit
+  LOGISTIC | ROUND.Q |  8B (24t) | Horizon= 70 steps | err@30=5.00e-15 |  214.27 us/step | size<=16B | eff=2.92 steps/trit
+  LOGISTIC | ROUND.Q | 12B (36t) | Horizon=109 steps | err@30=1.11e-16 |  400.79 us/step | size<=24B | eff=3.03 steps/trit
+  LOGISTIC | ROUND.Q | 16B (48t) | Horizon=152 steps | err@30=1.11e-16 |  653.28 us/step | size<=32B | eff=3.17 steps/trit
+
+  HENON    | ROUND.T |  4B (12t) | Horizon= 27 steps |   45.98 us/step | size<= 8B | eff=2.25 steps/trit
+  HENON    | ROUND.T |  8B (24t) | Horizon= 48 steps |  119.75 us/step | size<=16B | eff=2.00 steps/trit
+  HENON    | ROUND.T | 12B (36t) | Horizon= 80 steps |  235.52 us/step | size<=24B | eff=2.22 steps/trit
+  HENON    | ROUND.T | 16B (48t) | Horizon=109 steps |  397.80 us/step | size<=32B | eff=2.27 steps/trit
+
+  HENON    | ROUND.Q |  4B (12t) | Horizon= 48 steps |  148.19 us/step | size<= 9B | eff=4.00 steps/trit
+  HENON    | ROUND.Q |  8B (24t) | Horizon=107 steps |  424.93 us/step | size<=17B | eff=4.46 steps/trit
+  HENON    | ROUND.Q | 12B (36t) | Horizon=170 steps |  859.75 us/step | size<=25B | eff=4.72 steps/trit
+  HENON    | ROUND.Q | 16B (48t) | Horizon=235 steps | 1345.27 us/step | size<=33B | eff=4.90 steps/trit
+
+=== Chaos tradeoff result: PASS ===
+## run 3
+=== Class C Nonlinear Chaos: ROUND.T vs ROUND.Q vs IEEE-754 double ===
+
+  LOGISTIC | double  |  8B (53b) | Horizon= 48 steps | err@30=2.74e-08 |   <0.01 us/step
+  HENON    | double  |  8B (53b) | Horizon= 88 steps |   <0.01 us/step
+
+  LOGISTIC | ROUND.T |  4B (12t) | Horizon= 19 steps | err@30=2.46e-01 |    3.48 us/step | size<= 8B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T |  8B (24t) | Horizon= 36 steps | err@30=2.11e-04 |    6.49 us/step | size<=16B | eff=1.50 steps/trit
+  LOGISTIC | ROUND.T | 12B (36t) | Horizon= 57 steps | err@30=5.61e-11 |    8.32 us/step | size<=24B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T | 16B (48t) | Horizon= 74 steps | err@30=7.77e-16 |   10.57 us/step | size<=32B | eff=1.54 steps/trit
+
+  LOGISTIC | ROUND.Q |  4B (12t) | Horizon= 33 steps | err@30=7.90e-04 |   61.16 us/step | size<= 8B | eff=2.75 steps/trit
+  LOGISTIC | ROUND.Q |  8B (24t) | Horizon= 70 steps | err@30=5.00e-15 |  186.72 us/step | size<=16B | eff=2.92 steps/trit
+  LOGISTIC | ROUND.Q | 12B (36t) | Horizon=109 steps | err@30=1.11e-16 |  548.57 us/step | size<=24B | eff=3.03 steps/trit
+  LOGISTIC | ROUND.Q | 16B (48t) | Horizon=152 steps | err@30=1.11e-16 |  850.75 us/step | size<=32B | eff=3.17 steps/trit
+
+  HENON    | ROUND.T |  4B (12t) | Horizon= 27 steps |   68.01 us/step | size<= 8B | eff=2.25 steps/trit
+  HENON    | ROUND.T |  8B (24t) | Horizon= 48 steps |  175.74 us/step | size<=16B | eff=2.00 steps/trit
+  HENON    | ROUND.T | 12B (36t) | Horizon= 80 steps |  376.09 us/step | size<=24B | eff=2.22 steps/trit
+  HENON    | ROUND.T | 16B (48t) | Horizon=109 steps |  463.92 us/step | size<=32B | eff=2.27 steps/trit
+
+  HENON    | ROUND.Q |  4B (12t) | Horizon= 48 steps |  205.41 us/step | size<= 9B | eff=4.00 steps/trit
+  HENON    | ROUND.Q |  8B (24t) | Horizon=107 steps |  636.02 us/step | size<=17B | eff=4.46 steps/trit
+  HENON    | ROUND.Q | 12B (36t) | Horizon=170 steps | 1125.12 us/step | size<=25B | eff=4.72 steps/trit
+  HENON    | ROUND.Q | 16B (48t) | Horizon=235 steps | 1364.15 us/step | size<=33B | eff=4.90 steps/trit
+
+=== Chaos tradeoff result: PASS ===
+## run 4
+=== Class C Nonlinear Chaos: ROUND.T vs ROUND.Q vs IEEE-754 double ===
+
+  LOGISTIC | double  |  8B (53b) | Horizon= 48 steps | err@30=2.74e-08 |   <0.01 us/step
+  HENON    | double  |  8B (53b) | Horizon= 88 steps |   <0.01 us/step
+
+  LOGISTIC | ROUND.T |  4B (12t) | Horizon= 19 steps | err@30=2.46e-01 |    3.50 us/step | size<= 8B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T |  8B (24t) | Horizon= 36 steps | err@30=2.11e-04 |    6.02 us/step | size<=16B | eff=1.50 steps/trit
+  LOGISTIC | ROUND.T | 12B (36t) | Horizon= 57 steps | err@30=5.61e-11 |    9.37 us/step | size<=24B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T | 16B (48t) | Horizon= 74 steps | err@30=7.77e-16 |   13.17 us/step | size<=32B | eff=1.54 steps/trit
+
+  LOGISTIC | ROUND.Q |  4B (12t) | Horizon= 33 steps | err@30=7.90e-04 |   61.17 us/step | size<= 8B | eff=2.75 steps/trit
+  LOGISTIC | ROUND.Q |  8B (24t) | Horizon= 70 steps | err@30=5.00e-15 |  195.59 us/step | size<=16B | eff=2.92 steps/trit
+  LOGISTIC | ROUND.Q | 12B (36t) | Horizon=109 steps | err@30=1.11e-16 |  406.44 us/step | size<=24B | eff=3.03 steps/trit
+  LOGISTIC | ROUND.Q | 16B (48t) | Horizon=152 steps | err@30=1.11e-16 |  611.05 us/step | size<=32B | eff=3.17 steps/trit
+
+  HENON    | ROUND.T |  4B (12t) | Horizon= 27 steps |   51.55 us/step | size<= 8B | eff=2.25 steps/trit
+  HENON    | ROUND.T |  8B (24t) | Horizon= 48 steps |  125.20 us/step | size<=16B | eff=2.00 steps/trit
+  HENON    | ROUND.T | 12B (36t) | Horizon= 80 steps |  218.48 us/step | size<=24B | eff=2.22 steps/trit
+  HENON    | ROUND.T | 16B (48t) | Horizon=109 steps |  386.00 us/step | size<=32B | eff=2.27 steps/trit
+
+  HENON    | ROUND.Q |  4B (12t) | Horizon= 48 steps |  154.03 us/step | size<= 9B | eff=4.00 steps/trit
+  HENON    | ROUND.Q |  8B (24t) | Horizon=107 steps |  411.63 us/step | size<=17B | eff=4.46 steps/trit
+  HENON    | ROUND.Q | 12B (36t) | Horizon=170 steps |  784.66 us/step | size<=25B | eff=4.72 steps/trit
+  HENON    | ROUND.Q | 16B (48t) | Horizon=235 steps | 1358.13 us/step | size<=33B | eff=4.90 steps/trit
+
+=== Chaos tradeoff result: PASS ===
+## run 5
+=== Class C Nonlinear Chaos: ROUND.T vs ROUND.Q vs IEEE-754 double ===
+
+  LOGISTIC | double  |  8B (53b) | Horizon= 48 steps | err@30=2.74e-08 |   <0.01 us/step
+  HENON    | double  |  8B (53b) | Horizon= 88 steps |   <0.01 us/step
+
+  LOGISTIC | ROUND.T |  4B (12t) | Horizon= 19 steps | err@30=2.46e-01 |    3.99 us/step | size<= 8B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T |  8B (24t) | Horizon= 36 steps | err@30=2.11e-04 |   11.87 us/step | size<=16B | eff=1.50 steps/trit
+  LOGISTIC | ROUND.T | 12B (36t) | Horizon= 57 steps | err@30=5.61e-11 |   13.50 us/step | size<=24B | eff=1.58 steps/trit
+  LOGISTIC | ROUND.T | 16B (48t) | Horizon= 74 steps | err@30=7.77e-16 |   13.74 us/step | size<=32B | eff=1.54 steps/trit
+
+  LOGISTIC | ROUND.Q |  4B (12t) | Horizon= 33 steps | err@30=7.90e-04 |   69.46 us/step | size<= 8B | eff=2.75 steps/trit
+  LOGISTIC | ROUND.Q |  8B (24t) | Horizon= 70 steps | err@30=5.00e-15 |  190.76 us/step | size<=16B | eff=2.92 steps/trit
+  LOGISTIC | ROUND.Q | 12B (36t) | Horizon=109 steps | err@30=1.11e-16 |  345.23 us/step | size<=24B | eff=3.03 steps/trit
+  LOGISTIC | ROUND.Q | 16B (48t) | Horizon=152 steps | err@30=1.11e-16 |  639.69 us/step | size<=32B | eff=3.17 steps/trit
+
+  HENON    | ROUND.T |  4B (12t) | Horizon= 27 steps |   47.52 us/step | size<= 8B | eff=2.25 steps/trit
+  HENON    | ROUND.T |  8B (24t) | Horizon= 48 steps |  118.42 us/step | size<=16B | eff=2.00 steps/trit
+  HENON    | ROUND.T | 12B (36t) | Horizon= 80 steps |  235.59 us/step | size<=24B | eff=2.22 steps/trit
+  HENON    | ROUND.T | 16B (48t) | Horizon=109 steps |  390.29 us/step | size<=32B | eff=2.27 steps/trit
+
+  HENON    | ROUND.Q |  4B (12t) | Horizon= 48 steps |  158.09 us/step | size<= 9B | eff=4.00 steps/trit
+  HENON    | ROUND.Q |  8B (24t) | Horizon=107 steps |  406.91 us/step | size<=17B | eff=4.46 steps/trit
+  HENON    | ROUND.Q | 12B (36t) | Horizon=170 steps |  791.32 us/step | size<=25B | eff=4.72 steps/trit
+  HENON    | ROUND.Q | 16B (48t) | Horizon=235 steps | 1378.77 us/step | size<=33B | eff=4.90 steps/trit
+
+=== Chaos tradeoff result: PASS ===
+## tests/chaos_horizon_check.py（TJS のソースを使わない独立計算）
+  [PASS] logistic k=3B-1: ROUND.T [19, 36, 57, 74] ROUND.Q [33, 70, 109, 152] 二進53bit 48 二進113bit 108
+  [PASS] logistic 旧 k=3B: ROUND.T [19, 38, 57, 76] ROUND.Q [36, 73, 110, 152] 二進53bit 48 二進113bit 108
+  [PASS] henon k=3B-1: ROUND.T [27, 48, 80, 109] ROUND.Q [48, 107, 170, 235] 二進53bit 88 二進113bit 171
+  [PASS] henon 旧 k=3B: ROUND.T [23, 48, 88, 112] ROUND.Q [51, 111, 170, 237] 二進53bit 88 二進113bit 171
+=== K-01 独立計算: PASS ===

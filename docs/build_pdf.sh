@@ -65,7 +65,9 @@ def table_math_to_plain(md_text):
     for s, t in zip(uniq, outs):
         if t.startswith("$") and t.endswith("$"):
             t = t[1:-1]
-        t = t.replace("*", "\\*").replace("_", "\\_")
+        t = re.sub(r"([_^])\((\w)\)", r"\1\2", t)
+        # An unescaped "|" would end the table cell and drop the rest of the definition
+        t = t.replace("*", "\\*").replace("_", "\\_").replace("|", "\\|")
         mapping[s] = t
     out_lines = []
     in_code = False
@@ -279,14 +281,14 @@ def build_design_pdf():
         toc.append("\\\n".join(current))
     toc.extend(["", ":::", ""])
 
-    fig1 = ('![図 1：反復計算における UGR 分母成長の 4 クラス分類]'
+    fig1 = ('![図 1：反復計算における分母成長の代表的な 4 パターン（計算）]'
             '(docs/tjs_growth_4classes.png){width=6.2in}\n\n')
-    anchor1 = "### 2. Class C 非線形カオスにおける"
+    anchor1 = "### 2. 桁数を制限したときの"
     if anchor1 in body:
         body = body.replace(anchor1, fig1 + anchor1, 1)
-    fig2 = ('![図 2：ROUND.T vs ROUND.Q の予測ホライズンと計算コストのパレート解析]'
+    fig2 = ('![図 2：1 実数の最大サイズと、誤差が 0.01 を超えるまでの歩数（計算）]'
             '(docs/tjs_chaos_tradeoff.png){width=6.2in}\n\n')
-    anchor2 = "#### 実測から導かれた TJS 運用・設計指針"
+    anchor2 = "#### 結果の読み方"
     if anchor2 in body:
         body = body.replace(anchor2, fig2 + anchor2, 1)
 
@@ -295,7 +297,7 @@ def build_design_pdf():
         "---\n"
         'title: "TLA-VM（Setun-Stream アーキテクチャ）設計仕様書"\n'
         'subtitle: "— 平衡三進法・3値論理代数（TLA）・単一ガウス有理数に基づく仮想マシン概念設計およびMCU/FPGAハイブリッド実装設計 —"\n'
-        'date: "TJS Project v2.6"\n'
+        'date: "TJS Project　ISA v0.6 / Theory v1.1"\n'
         "lang: ja-JP\n"
         "---\n\n"
     )
@@ -314,11 +316,13 @@ def build_design_pdf():
         5: [10, 20, 7, 8, 55],
         6: [22, 36, 42],
         7: [12, 20, 68],
-        8: [20, 7, 16, 12, 45],
-        9: [18, 30, 20, 32],
-        10: [20, 11, 11, 11, 11, 11, 24],
+        8: [22, 30, 48],
+        9: [20, 7, 16, 12, 45],
+        10: [18, 30, 20, 32],
+        11: [14, 34, 30, 22],
+        12: [24, 20, 14, 14, 14, 14],
     }
-    sizes = {2: 16, 10: 15}
+    sizes = {2: 16, 12: 16}
     postprocess_tables(docx, widths, sizes)
     return docx, HERE / "TLA-VM_Setun-Stream_Architecture_Design.pdf"
 
@@ -343,15 +347,16 @@ def build_test_report_pdf():
     docx = TMP / "test_report.docx"
     run_pandoc(md, docx, ref, f"{ROOT}:{HERE}")
     widths = {
-        1: [18, 82],
-        2: [40, 20, 15, 15, 10],
-        3: [40, 30, 30],
-        4: [34, 14, 11, 12, 11, 10, 8],
-        5: [75, 25],
-        6: [6, 14, 32, 30, 18],
-        7: [6, 14, 8, 7, 35, 23, 7],
+        1: [7, 34, 12, 12, 35],
+        2: [18, 82],
+        3: [40, 20, 15, 15, 10],
+        4: [40, 30, 30],
+        5: [34, 14, 11, 12, 11, 10, 8],
+        6: [75, 25],
+        7: [6, 14, 32, 30, 18],
+        8: [6, 14, 8, 7, 35, 23, 7],
     }
-    sizes = {4: 15, 6: 15, 7: 15}
+    sizes = {1: 16, 5: 15, 7: 15, 8: 15}
     postprocess_tables(docx, widths, sizes)
     return docx, HERE / "TJS_Math50_Test_Report.pdf"
 

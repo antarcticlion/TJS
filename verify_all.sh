@@ -34,7 +34,7 @@ fi
 
 (cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab3.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab3" && "$TMPB/tjs_math_lab3" > /dev/null && echo "  [PASS] tjs_math_lab3 (8 Advanced Math Domains vs IEEE-754 double): 31/31 PASS!")
 
-(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab4.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab4" && "$TMPB/tjs_math_lab4" > /dev/null && gcc -std=c99 -D_POSIX_C_SOURCE=199309L -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_chaos_tradeoff.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_chaos_tradeoff" && "$TMPB/tjs_chaos_tradeoff" > /dev/null && echo "  [PASS] tjs_math_lab4 (Domains 9..14: 17/17 PASS) & tjs_chaos_tradeoff (ROUND.T vs ROUND.Q) PASS!")
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab4.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab4" && "$TMPB/tjs_math_lab4" > /dev/null && gcc -std=c99 -D_POSIX_C_SOURCE=199309L -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_chaos_tradeoff.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_chaos_tradeoff" && "$TMPB/tjs_chaos_tradeoff" > /dev/null && python3 tests/chaos_horizon_check.py > /dev/null && echo "  [PASS] tjs_math_lab4 (Domains 9..14: 17/17 PASS) & tjs_chaos_tradeoff (ROUND.T vs ROUND.Q) PASS!")
 
 (cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab5.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab5" && "$TMPB/tjs_math_lab5" > /dev/null && echo "  [PASS] tjs_math_lab5 (Frontier Domains 15..20: 14/14 PASS — Total 20 Math Domains Verified!)")
 

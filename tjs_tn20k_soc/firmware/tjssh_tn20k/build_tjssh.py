@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 build_tjssh.py — Interactive Dual-Core TJSBEATOS Monitor & Shell (tjssh_tn20k.tjs)
-Target: Tang Nano 20K Dual-Core 3t TJS SMP Wishbone B4 SoC (Pure-BCT ISA v0.5)
+Target: Tang Nano 20K Dual-Core 3t TJS SMP Wishbone B4 SoC (Pure-BCT ISA v0.6)
 
 Interactive Commands on BL616 USB-UART0 (115200 8N1):
   h : Command help

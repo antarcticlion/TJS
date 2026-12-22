@@ -1,0 +1,20 @@
+ID,指摘,状態,対応と理由,根拠
+E-01,Bochvar と FOUR の混同,対応済み,TLA.* は Bochvar だけとし、FOUR の説明を外した。吸収律の試験を追加,設計仕様書 第3部 THY-001、tjs_sgx/src/tjs_vm_app.c
+E-02,ROUND.Q の最悪誤差,対応済み,最悪誤差は ROUND.T と同じ桁、多くの値で O(Q^-2) と書き直した,設計仕様書 第5部 2
+E-03,丸めの上限 k,対応済み,ROUND.T は k=3B-1、ROUND.Q は D<=(3^(3B)-1)/2。歩数を再測定,THY-008、docs/test_records/chaos_2026-12-23_host.log
+E-04,複素除算の中間桁,対応済み,先に約分し、160bit に収まらなければ TRAP_DIGIT_LIMIT,tjs_ucode_rom_dp.v、tjs_conformance/
+E-05,DETP / DETN の幅,対応済み,幅 w をスタックから取る 54 05・54 06 に変更,THY-002、tests/tjs_math_lab3.c の M01
+E-07,16 バイトの最大値,対応済み,"39,883,221,538,436,254,931,680 に訂正",設計仕様書 第1部 2.3
+E-08,高速 SRAM の容量,対応済み,RTL の 28 KB に統一,tjs_wb_sram.v、設計仕様書 第4部 3
+C-01,OP_B 書き込み後の res_add,対応済み,現行 RTL は結果をレジスタに保持しており、該当しない。設計仕様書の旧コードは「v0.x の記録」とし、違いを明記,tjs_ag32_ahb_top.v の res_add_q
+C-02,clear_carry の戻し手順,対応済み,現行 RTL は書き込み時の 1 サイクルのパルスで、戻す操作は不要。旧コードは記録扱い,tjs_ag32_ahb_top.v の clear_pulse
+C-03,TLA のタグとキャリー,対応済み,現行 RTL は入力のタグだけから作る。旧コードは記録扱い,tjs_stream_alu.v の tag_bin・tag_un
+C-04,上位の 0 バイト,対応済み,現行ドライバは取り除いている。旧コードは記録扱い,fw/tjs_ag32_hw.h の tjs_ag32_add_sub
+C-05,y_cons の出力の重複,保留,式の重複は実コードにもある。合成ツールは共通の式をまとめることが多く、効果を測れないため変更していない,tjs_tla_slice.v
+C-06,全加算器の LUT 数,保留,合成ツールがなく【未測定】。LUT 数は見積もりと明記,tjs_ag32_rtl/README.md
+C-07,レディマップと GC,該当なし,C99 カーネルは uint64_t、TN20K のカーネルは TCB の走査で選び、どちらも V-Heap を使わない。samples_c/09 は VM 上の例題であり、対象外,tjs_beatos_kernel.c、build_tjsbeatos_kernel.py
+C-08,tn20k_sim は RTL を実行しない,対応済み,VM・RTL・tn20k_sim を同じ命令列で比べる適合試験を追加。全件一致,tjs_conformance/
+C-09,MCULINK の約 9 MB/s,対応済み,見積もりと明記。実機は【未測定】,設計仕様書 第4部 3
+D-01,THY-006・THY-009 の欠落,対応済み,表の中の縦棒をエスケープするよう PDF 生成を直した,docs/build_pdf.sh
+D-02〜D-04,50 分野の表の欠落と文字化け,該当なし,該当する表を設計仕様書から外し、試験書を新しく作成した,docs/TJS_Math50_Test_Report.md
+D-05,Trenary の綴り,保留,一般的な綴りは Ternary。意図した名称かをオーナーに確認する,README.md

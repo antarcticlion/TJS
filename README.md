@@ -1,7 +1,9 @@
 # TJS (Trenary Junction Streamer) — 統合プロジェクト (v2.6)
 
-平衡三進法（BCT）・4値 Bochvar 3値論理代数（TLA）・単一ガウス有理数（UGR）に基づく
-**TJS 仮想マシン／ツールチェーン（純 BCT ISA v0.5 凍結）／C99 拡張コンパイラ／SMP RTOS（`TJSBEATOS`）／Tang Nano 20K 実機ブート対応 SoC RTL＆高速 C99 実機エミュレータ（`tn20k_sim`）／対話型デュアルコアシェル（`tjssh`）／RP2350B 22ピン MCULINK スタンドアロンブリッジ** の全管理物・最新実装を一括収録したオープンソースプロジェクトです。
+**厳密有理数を第一級の型とする VM の設計と、三進符号化の損得の測定**を主題とするプロジェクトです。二進符号化との比較は【未測定】です。
+
+平衡三進法（BCT）・3値論理代数（TLA、`NaN` は Bochvar 型の厳格伝播）・単一ガウス有理数（UGR）に基づく
+**TJS 仮想マシン／ツールチェーン（純 BCT ISA v0.6）／C99 拡張コンパイラ／SMP RTOS（`TJSBEATOS`）／Tang Nano 20K 実機ブート対応 SoC RTL＆高速 C99 実機エミュレータ（`tn20k_sim`）／対話型デュアルコアシェル（`tjssh`）／RP2350B 22ピン MCULINK スタンドアロンブリッジ** の全管理物・最新実装を一括収録したオープンソースプロジェクトです。
 
 ## ディレクトリ構成
 
@@ -9,15 +11,17 @@
 | :--- | :---: | :--- |
 | `verify_all.sh` | **v2.6** | WSL2 / Linux 8 段階一括自動検証スクリプト（C99 ツールチェーン＋RTOS＋RP2350B＋全ファーム＋`tn20k_sim` 5本実機ブート＋全 4 本 `iverilog` TB） |
 | `tjs_conformance/` | **1.0** | ISA 適合試験：VM・RTL・`tn20k_sim` を、独立した Python の期待値と照合する。既知の不一致は `known_mismatches.csv` に理由つきで登録 |
-| `docs/TLA-VM_Setun-Stream_Architecture_Design.md` | **ISA v0.5 凍結** | 概念設計・AG32 協調設計・第3部 Theory v1.0 凍結（`THY-001`〜`013`）・**第4部 ISA v0.5 凍結・第5部 分母成長の 4 クラス分類＆丸め方式の比較** |
-| `docs/TLA-VM_Setun-Stream_Architecture_Design.pdf` | **v2.6** | 上記設計仕様書のPDF版（`docs/build_pdf.sh` で再ビルド可能） |
-| `docs/TJS_Math50_Test_Report.md` | **1.0** | 数学・数理物理 50 分野の試験書：試験内容・合格条件・試験成績（ホスト 100/100、VM 57/57。実機と RTL では未試験） |
-| `docs/TJS_Math50_Test_Report.pdf` | **1.0** | 同・試験書の PDF 版（`docs/build_pdf.sh` で再ビルド可能） |
-| `docs/test_records/` | 2026-12-23 | 上記試験の実行ログ |
+| `docs/TLA-VM_Setun-Stream_Architecture_Design.md` | **ISA v0.6 / Theory v1.1** | 概念設計・AG32 協調設計（v0.x の記録）・第3部 Theory v1.1（`THY-001`〜`013`）・第4部 ISA v0.6・第5部 分母成長の代表的な 4 パターンと丸め方式の比較 |
+| `docs/TLA-VM_Setun-Stream_Architecture_Design.pdf` | **ISA v0.6 / Theory v1.1** | 上記設計仕様書のPDF版（`docs/build_pdf.sh` で再ビルド可能） |
+| `docs/TJS_Math50_Test_Report.md` | **1.1** | 数学・数理物理 50 分野の試験書：試験内容・合格条件・試験成績（ホスト 101/101、VM 57/57。実機と RTL では未試験） |
+| `docs/TJS_Math50_Test_Report.pdf` | **1.1** | 同・試験書の PDF 版（`docs/build_pdf.sh` で再ビルド可能） |
+| `docs/test_records/` | 2026-12-23 | 50 分野の試験と、丸め方式の比較（K-01）の実行ログ |
+| `docs/plot_chaos_tradeoff.py`・`plot_growth.py` | — | 設計仕様書の図を、測定記録と計算から作る |
 | `docs/TJS_TN20K_Register_Map.md` | v0.1 | Tang Nano 20K デュアルコア SMP Wishbone B4 アドレスマップ・IRQ/DREQ・全レジスタ仕様 |
-| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-044` まで記載） |
-| `trackers/TJS_02_Theory_Tracker.csv` | v1.0 凍結 | 理論仕様管理表（`THY-001`〜`THY-013` 全 13 項目凍結済） |
+| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-045` まで記載） |
+| `trackers/TJS_02_Theory_Tracker.csv` | v1.1 | 理論仕様管理表（`THY-001`〜`THY-013`） |
 | `trackers/TJS_03_SGTCC_C99_Tracker.csv` | v0.3 | `sgtcc` C99 拡張コンパイラ管理表（`C99-001`〜`C99-011`、`W32<->BCT` 対応済） |
+| `trackers/TJS_04_Review_Items.csv` | 2026-12-23 | 仕様・文書への指摘（E・C・D 項目）の対応記録 |
 | `tjs_sgx/` | **v0.9** | **sgnano 向け完全 SW 基盤＋純 BCT ISA v0.6（`TLA.ADD3`、幅つき `TLA.DETP`/`DETN`、版の検査）**（`tjsvm`/`tjsas`/`tjsdis`/`sgtcc`、テスト 289/289、ASM 6本、C99 18本） |
 | `tjs_beatos/` | **v0.2** | **`TJSBEATOS` SMP RTOS カーネル＋MCULINK クライアント**（56/56 PASS＋TN20K HAL 警告ゼロ確認） |
 | `tjs_tn20k_soc/` | **v0.8** | **Tang Nano 20K デュアルコア 3t TJS SMP SoC＋高速 C99 実機エミュレータ（`sim/tn20k_sim.c`）＋対話型デュアルコアシェル（`firmware/tjssh_tn20k/`）**（`tjs_core_3t_wb` v0.8、ISA v0.6・`tb_tjs_tn20k_soc` Test 1..12・`tjsbeatos_tn20k.tjs`・`tjs_tn20k_swd.cfg`・`tjs_pack_qspi.py`・Gowin `build_tn20k.tcl`） |
