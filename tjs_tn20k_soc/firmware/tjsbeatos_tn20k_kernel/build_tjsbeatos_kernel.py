@@ -180,6 +180,10 @@ RES_CRC_BLK     = 0x1000_1224 # CRC-16 of BLK_READ frame
 ML_TX_BUF       = 0x1000_1400
 ML_RX_BUF       = 0x1000_1600
 
+# Beat Timer 0 period in 54 MHz cycles (~444 us). RTL simulation with SDRAM timing: one tick costs
+# about 3,800 cycles, or 6,200 when it wakes and switches to a task.
+BEAT_PERIOD     = 24000
+
 # Syscall Numbers (OP_SYS imm)
 SYS_YIELD       = 1
 SYS_MTX_LOCK    = 2
@@ -240,10 +244,10 @@ def build_tjsbeatos_image():
     # Enable SMP INTC IRQ0 (Beat0), IRQ2 (SW-Pend0), IRQ4 (Doorbell0) on Core 0
     a.mmio_wr(INTC_EN0, 0x0000_0015)
 
-    # Arm Beat Timer 0: reload = 2400 cycles (~44us @ 54MHz; fast enough for Verilog sim!)
-    a.mmio_wr(IPC_BEAT_REL0, 2400)
+    # Arm Beat Timer 0. The period must exceed the tick handler, or tasks never run.
+    a.mmio_wr(IPC_BEAT_REL0, BEAT_PERIOD)
     a.mmio_rd(IPC_MTIME_LO)
-    a.lit32(2400)
+    a.lit32(BEAT_PERIOD)
     a.w32_add()
     a.lit32(IPC_BEAT_CMP0)
     a.store_d()

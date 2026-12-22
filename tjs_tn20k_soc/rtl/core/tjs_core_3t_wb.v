@@ -1151,7 +1151,8 @@ module tjs_core_3t_wb #(
                 end
 
                 S_UNPK_DEC: begin
-                    if (bn_done_w) begin
+                    // While bn_start_r is high the done pulse still belongs to BN_DEC_INIT
+                    if (bn_done_w && !bn_start_r) begin
                         if (bn_nan_w || cur_byte_r[7:6] == 2'b11) begin
                             u_nan_r    <= 1'b1;
                             ucode_pc_o <= ucode_pc_o + 10'd1;

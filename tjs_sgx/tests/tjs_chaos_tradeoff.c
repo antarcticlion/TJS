@@ -16,10 +16,17 @@
 #include <math.h>
 #include <time.h>
 
-#ifdef USE_EXT_REF_H
-#include "/tmp/chaos_ref.h"
-#else
-/* Built-in fallback check uses high-precision 24B ROUND.T as reference if standalone */
+/* Every UGR operation must succeed: a failed one leaves its output unset and silently
+ * invalidates both the reference orbit and the measured horizon. */
+#define MUST(e) do { TjsStatus st_ = (e); if (st_ != TJS_OK) { \
+    printf("  [FAIL] %s -> status %d (line %d)\n", #e, (int)st_, __LINE__); exit(1); } } while (0)
+
+/* Reference precision in trits. All intermediates must fit in TJS_BIGNUM_MAX_BYTES (384 trits).
+ * The Henon step holds a denominator of about 2k trits plus the k-trit scaling of ROUND.T, so
+ * k = 160 overflows; 120 trits (~190 bits) exceed the ~145 bits that 240 steps consume. */
+#define LOG_REF_TRITS 160u
+#define HEN_REF_TRITS 120u
+
 static double LOG_REF[181];
 static double HEN_REF[241];
 static void init_builtin_ref(void) {
@@ -33,10 +40,10 @@ static void init_builtin_ref(void) {
         tjs_int_to_dec_str(&x.d,  sd, sizeof(sd));
         LOG_REF[i] = strtod(sn, NULL) / strtod(sd, NULL);
         TjsUgr omx, t1, t2;
-        tjs_ugr_sub(&omx, &one, &x);
-        tjs_ugr_mul(&t1, &x, &omx);
-        tjs_ugr_mul(&t2, &four, &t1);
-        tjs_ugr_round_t(&x, &t2, 160); /* 160 trits ~ 253 bits exact over 180 steps! */
+        MUST(tjs_ugr_sub(&omx, &one, &x));
+        MUST(tjs_ugr_mul(&t1, &x, &omx));
+        MUST(tjs_ugr_mul(&t2, &four, &t1));
+        MUST(tjs_ugr_round_t(&x, &t2, LOG_REF_TRITS));
     }
     TjsUgr hx, hy, a, b;
     tjs_ugr_zero(&hx); tjs_ugr_zero(&hy);
@@ -48,16 +55,15 @@ static void init_builtin_ref(void) {
         tjs_int_to_dec_str(&hx.d,  sd, sizeof(sd));
         HEN_REF[i] = strtod(sn, NULL) / strtod(sd, NULL);
         TjsUgr x2, ax2, t1, nx, ny;
-        tjs_ugr_mul(&x2, &hx, &hx);
-        tjs_ugr_mul(&ax2, &a, &x2);
-        tjs_ugr_sub(&t1, &one, &ax2);
-        tjs_ugr_add(&nx, &t1, &hy);
-        tjs_ugr_mul(&ny, &b, &hx);
-        tjs_ugr_round_t(&hx, &nx, 160);
-        tjs_ugr_round_t(&hy, &ny, 160);
+        MUST(tjs_ugr_mul(&x2, &hx, &hx));
+        MUST(tjs_ugr_mul(&ax2, &a, &x2));
+        MUST(tjs_ugr_sub(&t1, &one, &ax2));
+        MUST(tjs_ugr_add(&nx, &t1, &hy));
+        MUST(tjs_ugr_mul(&ny, &b, &hx));
+        MUST(tjs_ugr_round_t(&hx, &nx, HEN_REF_TRITS));
+        MUST(tjs_ugr_round_t(&hy, &ny, HEN_REF_TRITS));
     }
 }
-#endif
 
 static double ugr_to_dbl(const TjsUgr *u) {
     char sn[512], sd[512];
@@ -77,7 +83,16 @@ static void make_max_den_pow3(TjsInt *out, uint32_t k_trits) {
     tjs_int_shl_trits(out, &one, k_trits);
 }
 
-static void bench_logistic(const char *mode, int bytes, int is_round_q) {
+/* Regression check of the measured horizons (deterministic: exact rationals and IEEE-754 double). */
+static int g_fail = 0;
+static void expect_horizon(const char *name, int got, int want) {
+    if (got != want) {
+        printf("  [FAIL] %s: horizon %d, expected %d\n", name, got, want);
+        g_fail++;
+    }
+}
+
+static void bench_logistic(const char *mode, int bytes, int is_round_q, int want) {
     uint32_t k = (uint32_t)(bytes * 3);
     TjsInt max_d;
     make_max_den_pow3(&max_d, k);
@@ -93,11 +108,11 @@ static void bench_logistic(const char *mode, int bytes, int is_round_q) {
     int total_steps = 180;
     for (int n = 1; n <= total_steps; n++) {
         TjsUgr omx, t1, t2, xr;
-        tjs_ugr_sub(&omx, &one, &x);
-        tjs_ugr_mul(&t1, &x, &omx);
-        tjs_ugr_mul(&t2, &four, &t1);
-        if (is_round_q) tjs_ugr_round_q(&xr, &t2, &max_d);
-        else            tjs_ugr_round_t(&xr, &t2, k);
+        MUST(tjs_ugr_sub(&omx, &one, &x));
+        MUST(tjs_ugr_mul(&t1, &x, &omx));
+        MUST(tjs_ugr_mul(&t2, &four, &t1));
+        if (is_round_q) MUST(tjs_ugr_round_q(&xr, &t2, &max_d));
+        else            MUST(tjs_ugr_round_t(&xr, &t2, k));
         x = xr;
         double e = fabs(ugr_to_dbl(&x) - LOG_REF[n]);
         if (n == 30) err_at_30 = e;
@@ -106,9 +121,10 @@ static void bench_logistic(const char *mode, int bytes, int is_round_q) {
     double dt = (now_us() - t0) / (double)total_steps;
     printf("  LOGISTIC | %-7s | %2dB (%2ut) | Horizon=%3d steps | err@30=%.2e | %7.2f us/step | eff=%.2f steps/trit\n",
            mode, bytes, k, horizon, err_at_30, dt, (double)horizon / (double)k);
+    expect_horizon(is_round_q ? "logistic ROUND.Q" : "logistic ROUND.T", horizon, want);
 }
 
-static void bench_henon(const char *mode, int bytes, int is_round_q) {
+static void bench_henon(const char *mode, int bytes, int is_round_q, int want) {
     uint32_t k = (uint32_t)(bytes * 3);
     TjsInt max_d;
     make_max_den_pow3(&max_d, k);
@@ -124,17 +140,17 @@ static void bench_henon(const char *mode, int bytes, int is_round_q) {
     int total_steps = 240;
     for (int n = 1; n <= total_steps; n++) {
         TjsUgr x2, ax2, t1, nx, ny, rx, ry;
-        tjs_ugr_mul(&x2, &hx, &hx);
-        tjs_ugr_mul(&ax2, &a, &x2);
-        tjs_ugr_sub(&t1, &one, &ax2);
-        tjs_ugr_add(&nx, &t1, &hy);
-        tjs_ugr_mul(&ny, &b, &hx);
+        MUST(tjs_ugr_mul(&x2, &hx, &hx));
+        MUST(tjs_ugr_mul(&ax2, &a, &x2));
+        MUST(tjs_ugr_sub(&t1, &one, &ax2));
+        MUST(tjs_ugr_add(&nx, &t1, &hy));
+        MUST(tjs_ugr_mul(&ny, &b, &hx));
         if (is_round_q) {
-            tjs_ugr_round_q(&rx, &nx, &max_d);
-            tjs_ugr_round_q(&ry, &ny, &max_d);
+            MUST(tjs_ugr_round_q(&rx, &nx, &max_d));
+            MUST(tjs_ugr_round_q(&ry, &ny, &max_d));
         } else {
-            tjs_ugr_round_t(&rx, &nx, k);
-            tjs_ugr_round_t(&ry, &ny, k);
+            MUST(tjs_ugr_round_t(&rx, &nx, k));
+            MUST(tjs_ugr_round_t(&ry, &ny, k));
         }
         hx = rx; hy = ry;
         double e = fabs(ugr_to_dbl(&hx) - HEN_REF[n]);
@@ -143,12 +159,11 @@ static void bench_henon(const char *mode, int bytes, int is_round_q) {
     double dt = (now_us() - t0) / (double)total_steps;
     printf("  HENON    | %-7s | %2dB (%2ut) | Horizon=%3d steps | %7.2f us/step | eff=%.2f steps/trit\n",
            mode, bytes, k, horizon, dt, (double)horizon / (double)k);
+    expect_horizon(is_round_q ? "henon ROUND.Q" : "henon ROUND.T", horizon, want);
 }
 
 int main(void) {
-#ifndef USE_EXT_REF_H
     init_builtin_ref();
-#endif
     printf("=== Class C Nonlinear Chaos: ROUND.T vs ROUND.Q vs IEEE-754 double ===\n\n");
 
     /* Baseline: IEEE-754 double (8B = 64-bit, 53-bit mantissa) */
@@ -172,16 +187,21 @@ int main(void) {
         }
         printf("  LOGISTIC | double  |  8B (53b) | Horizon=%3d steps | err@30=%.2e |   <0.01 us/step\n", hor_l, err30);
         printf("  HENON    | double  |  8B (53b) | Horizon=%3d steps |   <0.01 us/step\n\n", hor_h);
+        expect_horizon("logistic double", hor_l, 48);
+        expect_horizon("henon double", hor_h, 88);
     }
 
-    int budgets[4] = { 4, 8, 12, 16 };
-    for (int i = 0; i < 4; i++) bench_logistic("ROUND.T", budgets[i], 0);
+    static const int budgets[4] = { 4, 8, 12, 16 };
+    static const int log_t[4] = { 19, 38, 57, 76 },  log_q[4] = { 36, 73, 110, 152 };
+    static const int hen_t[4] = { 23, 48, 88, 112 }, hen_q[4] = { 51, 111, 170, 237 };
+    for (int i = 0; i < 4; i++) bench_logistic("ROUND.T", budgets[i], 0, log_t[i]);
     printf("\n");
-    for (int i = 0; i < 4; i++) bench_logistic("ROUND.Q", budgets[i], 1);
+    for (int i = 0; i < 4; i++) bench_logistic("ROUND.Q", budgets[i], 1, log_q[i]);
     printf("\n");
-    for (int i = 0; i < 4; i++) bench_henon("ROUND.T", budgets[i], 0);
+    for (int i = 0; i < 4; i++) bench_henon("ROUND.T", budgets[i], 0, hen_t[i]);
     printf("\n");
-    for (int i = 0; i < 4; i++) bench_henon("ROUND.Q", budgets[i], 1);
+    for (int i = 0; i < 4; i++) bench_henon("ROUND.Q", budgets[i], 1, hen_q[i]);
 
-    return 0;
+    printf("\n=== Chaos tradeoff result: %s ===\n", g_fail == 0 ? "PASS" : "FAIL");
+    return g_fail == 0 ? 0 : 1;
 }

@@ -172,6 +172,9 @@ module tjs_wb_dmal_16ch (
         end
     end
 
+    // Next source address (Verilog-2001 cannot part-select a function call result)
+    wire [31:0] next_src_w = next_addr_fn(cur_src_r, step_bytes, c_src_inc, !c_ring_dst, c_ring_sz);
+
     // Wishbone Slave decode
     wire wbs_req   = wbs_cyc_i & wbs_stb_i & (~wbs_ack_o);
     wire is_ch_win = (wbs_adr_i[11:8] >= 4'h1) && (wbs_adr_i[11:8] <= 4'h2);
@@ -366,8 +369,8 @@ module tjs_wb_dmal_16ch (
                             fsm_r <= ST_SAVE_CTX;
                         end else begin
                             // Continue burst on same channel
-                            wbm_adr_o <= {next_addr_fn(cur_src_r, step_bytes, c_src_inc, !c_ring_dst, c_ring_sz)[31:2], 2'b00};
-                            wbm_sel_o <= make_wb_sel(c_size, next_addr_fn(cur_src_r, step_bytes, c_src_inc, !c_ring_dst, c_ring_sz)[1:0]);
+                            wbm_adr_o <= {next_src_w[31:2], 2'b00};
+                            wbm_sel_o <= make_wb_sel(c_size, next_src_w[1:0]);
                             wbm_we_o  <= 1'b0;
                             wbm_cyc_o <= 1'b1;
                             wbm_stb_o <= 1'b1;

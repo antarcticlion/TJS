@@ -556,9 +556,9 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
                 if (op0 == 0x04u)      { int8_t cmp = 0; tjs_ugr_cmp(&ua, &ub, &cmp); tjs_ugr_from_i64(&ur, cmp, 0, 1); }
                 else if (op0 == 0x19u) tjs_ugr_add(&ur, &ua, &ub);
                 else if (op0 == 0x1Au) tjs_ugr_sub(&ur, &ua, &ub);
-                else if (op0 == 0x10u) tjs_ugr_mul(&ur, &ua, &ub);
+                else if (op0 == 0x10u) tjs_ugr_mod(&ur, &ua, &ub);
                 else if (op0 == 0x12u) tjs_ugr_div(&ur, &ua, &ub);
-                else                   tjs_ugr_mod(&ur, &ua, &ub);
+                else                   tjs_ugr_mul(&ur, &ua, &ub); /* 0x11 */
                 ds_push(c, ugr_to_desc(s, c, &ur));
                 return;
             }

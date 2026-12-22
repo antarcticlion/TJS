@@ -222,7 +222,9 @@ module tjs_wb_sdram_32b #(
                         end else begin
                             set_cmd(CMD_READ);
                             sdram_dqm_o   <= 4'h0;
-                            wait_r        <= 14'd2; // CL=2 + 1 cycle IO registration
+                            // CL=2 with a 180-deg chip clock: the chip samples READ at +0.5 cyc and
+                            // drives DQ from +1.5 to +2.5 cyc, so sample DQ exactly 2 cyc after READ.
+                            wait_r        <= 14'd1;
                             st_r          <= ST_RD_CAS;
                         end
                     end else begin

@@ -326,19 +326,19 @@ module tb_tjs_tn20k_soc;
         check_eq(rdat, 32'h0000_003C, "MCULINK 4-phase RX latched 0x3C");
 
         // ---- [Test 12] v0.8: ISA v0.5 W32.FROM.BCT (0x69,0x10) & BCT.FROM.W32 (0x69,0x11) ----
-        // Verify 67 ('C' = BCT 0x0555 -> W32 0x43 -> BCT 0x0555) via Core 0 execution in SRAM @ 0x1000_0400
+        // Verify 67 ('C' = BCT 0x0655 -> W32 0x43 -> BCT 0x0655) via Core 0 execution in SRAM @ 0x1000_0400
         wb_wr(32'h4000_0008, 32'h0000_0000); // Stop Core 0/1
         // Code @ 0x1000_0400:
-        //   00 55 05          : LIT.S 67 ('C', BCT [0x55, 0x05])
+        //   00 55 06          : LIT.S 67 ('C', BCT [0x55, 0x06] = 1+3+9+81-27)
         //   69 10             : W32.FROM.BCT -> 0x00000043
         //   08                : DUP
         //   66 04 40 04 00 10 : LIT.W32 0x10000440
         //   44 28             : STORE.D [TOS]  (SRAM+0x440 = 0x00000043)
-        //   69 11             : BCT.FROM.W32 -> 0x00000555
+        //   69 11             : BCT.FROM.W32 -> 0x00000655
         //   66 04 44 04 00 10 : LIT.W32 0x10000444
-        //   44 28             : STORE.D [TOS]  (SRAM+0x444 = 0x00000555)
+        //   44 28             : STORE.D [TOS]  (SRAM+0x444 = 0x00000655)
         //   2A 28 28 28       : HALT
-        wb_wr(32'h1000_0400, 32'h69_05_55_00);
+        wb_wr(32'h1000_0400, 32'h69_06_55_00);
         wb_wr(32'h1000_0404, 32'h04_66_08_10);
         wb_wr(32'h1000_0408, 32'h10_00_04_40);
         wb_wr(32'h1000_040C, 32'h11_69_28_44);
@@ -351,7 +351,7 @@ module tb_tjs_tn20k_soc;
         wb_rd(32'h1000_0440, rdat);
         check_eq(rdat, 32'h0000_0043, "ISA v0.5 W32.FROM.BCT(67) == 0x43 ('C')");
         wb_rd(32'h1000_0444, rdat);
-        check_eq(rdat, 32'h0000_0555, "ISA v0.5 BCT.FROM.W32(0x43) == 0x0555");
+        check_eq(rdat, 32'h0000_0655, "ISA v0.5 BCT.FROM.W32(0x43) == 0x0655");
         wb_wr(32'h4000_0008, 32'h0000_0000);
 
         $display("=== tb_tjs_tn20k_soc RESULT: %0d PASSED, %0d FAILED ===", pass_cnt, fail_cnt);
