@@ -564,7 +564,7 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
             }
             default:
                 fprintf(stderr, "[tn20k_sim] Core %d illegal 1B op 0x%02X @ 0x%08X\n", c->cid, op0, c->pc - 1u);
-                c->halted = true;
+                c->last_trap = 4u; /* TRAP_ILLEGAL */ c->halted = true;
                 return;
         }
     }
@@ -674,7 +674,7 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
             return;
         }
         fprintf(stderr, "[tn20k_sim] Core %d illegal 2B op 0x%02X 0x%02X @ 0x%08X\n", c->cid, op0, op1, c->pc - 2u);
-        c->halted = true;
+        c->last_trap = 4u; /* TRAP_ILLEGAL */ c->halted = true;
     }
 }
 

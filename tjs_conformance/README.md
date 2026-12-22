@@ -1,0 +1,50 @@
+# ISA 適合試験
+
+同じ命令列を次の 3 者で実行し、Python の `fractions` で独立に求めた期待値と比べます。
+
+| 記号 | 対象 | 実行方法 |
+| :--- | :--- | :--- |
+| `VM` | `tjs_sgx/src/tjs_vm.c` | `run_vm.c` |
+| `RTL` | `tjs_tn20k_soc/rtl/core/tjs_core_3t_wb.v` | `tb_core_batch.v`（Icarus Verilog） |
+| `SIM` | `tjs_tn20k_soc/sim/tn20k_sim.c` | `run_sim.c` |
+
+```bash
+python3 tjs_conformance/isa_conformance.py                 # 試験（verify_all.sh の段階 6 と同じ）
+python3 tjs_conformance/isa_conformance.py --show ROUND.Q  # 名前に ROUND.Q を含む試験の結果を表示
+python3 tjs_conformance/isa_conformance.py --update-known  # 登録簿を今回の結果で書き直す
+```
+
+Icarus Verilog がないと、RTL の照合は省略します。省略を失敗として扱うには `--require-rtl` を付けます。起動方法は環境変数 `IVERILOG` と `VVP` で変えられます。
+
+## 試験の内容
+
+- **決まった値の試験**：命令表の全 103 命令と、番地指定・シフトの組み合わせ。値、符号欄、フラグ、バイト列（正規形か）、トラップの種類を比べます。
+- **乱数の試験**：種は固定です。整数・分数・複素数を、小（6 トリット）・中（17）・大（40）の大きさで試します。
+- **未定義の符号**：定義のない符号を並べ、すべて `TRAP_ILLEGAL` になるかを確かめます。
+
+命令は次の 4 種類に分類しています。
+
+| 分類 | 意味 |
+| :--- | :--- |
+| 共通 | 3 者で同じ結果になる |
+| VM専用 | TN20K では `TRAP_ILLEGAL`（`LEA`、即値番地の `LOAD`・`STORE` など） |
+| TN20K専用 | VM では `TRAP_ILLEGAL`（`W32.*`、`IRQ.*`、`CTX.*`、`R.*`、`LIT.W32`） |
+| 別意味 | 番号は同じだが意味が違う（`SYS`、`SET.TH`、`JMP.IND`、`LOAD.D [TOS]` など。番地は VM では整数、TN20K では 32bit 二進） |
+
+## 既知の不一致
+
+`known_mismatches.csv` に、理由と直す手順を付けて登録しています。登録した不一致だけを許し、次の場合は失敗にします。
+
+- 登録のない不一致が出た
+- 登録済みの不一致の内容が変わった（観測欄の末尾 8 桁は、不一致の全内容の要約値）
+- 登録済みの不一致が解消した（直したら `--update-known` で登録から外す）
+- 理由か予定が書かれていない
+
+登録は、不一致が正しいという意味ではありません。
+
+## 比べていないもの
+
+- トラップで停止したときにスタックへ残る値。VM は元の値を戻し、RTL は取り除く場合があり、仕様に定めがありません。
+- 外部割り込み。`tb_tjs_tn20k_os_boot.v` が扱います。
+- 最近接整数への丸めで、ちょうど中間になる値。仕様に向きの定めがありません。
+- `SYS` の各サービスの入出力。

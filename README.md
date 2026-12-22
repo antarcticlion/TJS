@@ -7,14 +7,15 @@
 
 | パス | バージョン | 内容 |
 | :--- | :---: | :--- |
-| `verify_all.sh` | **v2.6** | WSL2 / Linux 7 段階一括自動検証スクリプト（C99 ツールチェーン＋RTOS＋RP2350B＋全ファーム＋`tn20k_sim` 5本実機ブート＋全 4 本 `iverilog` TB） |
+| `verify_all.sh` | **v2.6** | WSL2 / Linux 8 段階一括自動検証スクリプト（C99 ツールチェーン＋RTOS＋RP2350B＋全ファーム＋`tn20k_sim` 5本実機ブート＋全 4 本 `iverilog` TB） |
+| `tjs_conformance/` | **1.0** | ISA 適合試験：VM・RTL・`tn20k_sim` を、独立した Python の期待値と照合する。既知の不一致は `known_mismatches.csv` に理由つきで登録 |
 | `docs/TLA-VM_Setun-Stream_Architecture_Design.md` | **ISA v0.5 凍結** | 概念設計・AG32 協調設計・第3部 Theory v1.0 凍結（`THY-001`〜`013`）・**第4部 ISA v0.5 凍結・第5部 分母成長の 4 クラス分類＆丸め方式の比較** |
 | `docs/TLA-VM_Setun-Stream_Architecture_Design.pdf` | **v2.6** | 上記設計仕様書のPDF版（`docs/build_pdf.sh` で再ビルド可能） |
 | `docs/TJS_Math50_Test_Report.md` | **1.0** | 数学・数理物理 50 分野の試験書：試験内容・合格条件・試験成績（ホスト 100/100、VM 57/57。実機と RTL では未試験） |
 | `docs/TJS_Math50_Test_Report.pdf` | **1.0** | 同・試験書の PDF 版（`docs/build_pdf.sh` で再ビルド可能） |
 | `docs/test_records/` | 2026-12-23 | 上記試験の実行ログ |
 | `docs/TJS_TN20K_Register_Map.md` | v0.1 | Tang Nano 20K デュアルコア SMP Wishbone B4 アドレスマップ・IRQ/DREQ・全レジスタ仕様 |
-| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-041` 全反映済） |
+| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-042` 全反映済） |
 | `trackers/TJS_02_Theory_Tracker.csv` | v1.0 凍結 | 理論仕様管理表（`THY-001`〜`THY-013` 全 13 項目凍結済） |
 | `trackers/TJS_03_SGTCC_C99_Tracker.csv` | v0.3 | `sgtcc` C99 拡張コンパイラ管理表（`C99-001`〜`C99-011`、`W32<->BCT` 対応済） |
 | `tjs_sgx/` | **v0.9** | **sgnano 向け完全 SW 基盤＋純 BCT ISA v0.5（`W32.FROM.BCT`/`BCT.FROM.W32`）**（`tjsvm`/`tjsas`/`tjsdis`/`sgtcc`、テスト 260/260、ASM 6本、C99 18本） |

@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 TMPB="${TJS_TMP_BUILD:-/tmp/tjs_verify_build}"
 mkdir -p "$TMPB"
 
-echo "=== [1/7] TJS SW Toolchain (tjsvm 260 tests + tjsas + tjsdis + sgtcc + 18 C99 samples + Math Labs 3-10 + Chaos Tradeoff) ==="
+echo "=== [1/8] TJS SW Toolchain (tjsvm 260 tests + tjsas + tjsdis + sgtcc + 18 C99 samples + Math Labs 3-10 + Chaos Tradeoff) ==="
 if command -v make >/dev/null 2>&1; then
   (cd "$ROOT/tjs_sgx" && make all mock test samples samples_c)
   BM_TJS="$ROOT/tjs_sgx/build_c/10_tn20k_baremetal.tjs"
@@ -48,7 +48,7 @@ fi
 
 (cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab10.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab10" && "$TMPB/tjs_math_lab10" > /dev/null && echo "  [PASS] tjs_math_lab10 (Domains 45..50: 6/6 PASS — GRAND MILESTONE 50 Math & Physics Domains Verified!)")
 
-echo "=== [2/7] TJSBEATOS v0.2 C99 SMP Kernel + MCULINK Client (56 tests + TN20K HAL check) ==="
+echo "=== [2/8] TJSBEATOS v0.2 C99 SMP Kernel + MCULINK Client (56 tests + TN20K HAL check) ==="
 if command -v make >/dev/null 2>&1; then
   (cd "$ROOT/tjs_beatos" && make test check_tn20k)
 else
@@ -61,12 +61,12 @@ else
     done)
 fi
 
-echo "=== [3/7] RP2350B 22-Pin MCULINK Bridge (13 L2 tests + Standalone RAMDisk Bridge test) ==="
+echo "=== [3/8] RP2350B 22-Pin MCULINK Bridge (13 L2 tests + Standalone RAMDisk Bridge test) ==="
 (cd "$ROOT/tjs_rp2350_mculink" && \
   gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Iinclude src/tjs_mculink_proto.c src/rp2350_mculink_drv.c tests/test_mculink_bridge.c -o "$TMPB/tjs_test_ml" && "$TMPB/tjs_test_ml" && \
   gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Iinclude src/tjs_mculink_proto.c src/rp2350_mculink_drv.c src/main_rp2350_bridge.c -o "$TMPB/tjs_test_rp_main" && "$TMPB/tjs_test_rp_main")
 
-echo "=== [4/7] Tang Nano 20K Firmware Builders (BootROM, Demo, TJSBEATOS, tjssh) & QSPI Packer ==="
+echo "=== [4/8] Tang Nano 20K Firmware Builders (BootROM, Demo, TJSBEATOS, tjssh) & QSPI Packer ==="
 (cd "$ROOT/tjs_tn20k_soc" && \
   python3 bootrom/build_bootrom.py && \
   python3 firmware/tjsbeatos_tn20k_demo/build_tn20k_demo.py && \
@@ -75,7 +75,7 @@ echo "=== [4/7] Tang Nano 20K Firmware Builders (BootROM, Demo, TJSBEATOS, tjssh
   python3 tools/tjs_pack_qspi.py --tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs -o "$TMPB/tjs_qspi_chk.bin" --verify && \
   python3 tools/tjs_pack_qspi.py --tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -o "$TMPB/tjs_qspi_sh.bin" --verify)
 
-echo "=== [5/7] Fast C99 Tang Nano 20K Dual-Core SoC Emulator (tn20k_sim: 5 Cold-Boot Tests) ==="
+echo "=== [5/8] Fast C99 Tang Nano 20K Dual-Core SoC Emulator (tn20k_sim: 5 Cold-Boot Tests) ==="
 (cd "$ROOT/tjs_tn20k_soc" && \
   gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I../tjs_sgx/src -I../tjs_rp2350_mculink/include \
       sim/tn20k_sim.c ../tjs_sgx/src/tjs_bct.c ../tjs_sgx/src/tjs_ugr.c ../tjs_rp2350_mculink/src/tjs_mculink_proto.c -o "$TMPB/tjs_tn20k_sim" && \
@@ -91,18 +91,21 @@ echo "=== [5/7] Fast C99 Tang Nano 20K Dual-Core SoC Emulator (tn20k_sim: 5 Cold
   grep -q "BYE" "$TMPB/s5.txt" && \
   echo "  [PASS] All 5 cold-boot tests (Demo, TJSBEATOS QSPI/UART, Pure C99, tjssh interactive) PASSED!")
 
+echo "=== [6/8] ISA Conformance (VM / RTL / tn20k_sim vs independent Python model) ==="
+python3 "$ROOT/tjs_conformance/isa_conformance.py" --build "$TMPB/conformance"
+
 if command -v iverilog >/dev/null 2>&1; then
-  echo "=== [6/7] Tang Nano 20K Verilog-2001 RTL Simulations (sim_tn20k, sim_boot, sim_os_boot) ==="
+  echo "=== [7/8] Tang Nano 20K Verilog-2001 RTL Simulations (sim_tn20k, sim_boot, sim_os_boot) ==="
   (cd "$ROOT/tjs_tn20k_soc" && \
     iverilog -g2001 -Wall -o "$TMPB/sim_tn20k" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_soc.v && vvp "$TMPB/sim_tn20k" && \
     iverilog -g2001 -Wall -o "$TMPB/sim_boot" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v && vvp "$TMPB/sim_boot" && \
     iverilog -g2001 -Wall -o "$TMPB/sim_os_boot" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_os_boot.v && vvp "$TMPB/sim_os_boot")
 
-  echo "=== [7/7] AG32 AHB-Lite Accelerator Verilog Simulation ==="
+  echo "=== [8/8] AG32 AHB-Lite Accelerator Verilog Simulation ==="
   (cd "$ROOT/tjs_ag32_rtl" && \
     iverilog -g2001 -Wall -o "$TMPB/sim_ag32" rtl/*.v tb/tb_tjs_ag32.v && vvp "$TMPB/sim_ag32")
 else
-  echo "[INFO] iverilog not installed; skipped stages 6-7 (install via: sudo apt install iverilog)"
+  echo "[INFO] iverilog not installed; skipped stages 7-8 and the RTL part of stage 6 (install via: sudo apt install iverilog)"
 fi
 
 echo "=== ALL VERIFICATIONS COMPLETED ==="
