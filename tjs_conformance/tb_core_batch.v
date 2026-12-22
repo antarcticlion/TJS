@@ -50,7 +50,7 @@ module tb_core_batch;
             for (i = 0; i < slot; i = i + 1) mem[i] = slots[k*slot + i];
             // Unknowns in every stack and local cell expose any read of a value that was never written
             for (i = 0; i < 256; i = i + 1) begin
-                dut.dstack[i] = 64'hx; dut.lmem[i] = 64'hx; dut.rstack[i] = 32'hx;
+                dut.dstack[i] = 64'hx; dut.lmem[i] = 64'hx; dut.rstack[i] = 64'hx;
             end
             repeat (3) @(posedge clk);
             #1 rst_n = 1;

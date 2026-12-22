@@ -8,14 +8,16 @@
 //   - Exact sum of two 48-trit products   = 152 bits -> fits in 160b signed!
 //
 // Operations (op_i):
+// Every operation reports a result that does not fit in 160 bits on ovf_o; res_o is then invalid.
+//
 //   4'h0: ADD       (a + b)                           [1 cycle]
 //   4'h1: SUB       (a - b)                           [1 cycle]
-//   4'h2: MUL       (a * b, 5x5 16b limbs via 18x18 DSP) [27 cycles]
+//   4'h2: MUL       (a * b, significant 16b limbs only via 18x18 DSP) [na*nb+2 cycles, 27 for 80b x 80b]
 //   4'h3: DIV_TRUNC (a / b, a % b, C99 toward zero)   [<=161 cycles, fast leading-0 skip]
 //   4'h4: DIV_BAL   (a / b, a % b, THY-006 (-|b|/2, +|b|/2]) [<=162 cycles]
-//   4'h5: MUL3K     (a * 3^k, k=b[5:0], 0..48 trits)  [k+1 cycles]
+//   4'h5: MUL3K     (a * 3^k, any k >= 0)             [k+1 cycles, k capped at 127]
 //   4'h6: DEC_INIT  (reset BCT stream decoder: acc=0, pow27=1, nan=0) [1 cycle]
-//   4'h7: DEC_STEP  (acc += tribble_i * pow27; pow27 *= 27) [1 cycle/byte]
+//   4'h7: DEC_STEP  (acc += tribble_i * pow27; pow27 *= 27) [1 cycle/byte, <= 33 bytes]
 //   4'h8: ENC_STEP  (divmod_bal(a, 27) -> tribble_o, quot_o) [fast ~8-80 cycles]
 // =============================================================================
 `timescale 1ns/1ps
@@ -32,6 +34,7 @@ module tjs_bignum_160 (
     output reg                 done_o,
     output reg                 div_zero_o,
     output reg                 nan_o,
+    output reg                 ovf_o,      // Result exceeds 160 bits (DEC_STEP: more than 33 bytes)
     output reg  signed [159:0] res_o,      // Result / Quotient / Decoded 160b int
     output reg  signed [159:0] rem_o,      // Remainder for DIV_TRUNC / DIV_BAL
     output reg  [5:0]          tribble_o   // Encoded 6-bit BCT tribble for ENC_STEP
@@ -63,13 +66,14 @@ module tjs_bignum_160 (
     reg [159:0]        quot_acc_r;
     reg [7:0]          cnt_r;
 
-    // 5x5 limb 16-bit DSP multiplier indices (80b x 80b -> 160b exact)
-    reg [2:0]          mi_r, mj_r;
-    reg [159:0]        mul_acc_r;
+    // 16-bit limb DSP multiplier indices and significant limb counts (any split of <= 160 product bits)
+    reg [3:0]          mi_r, mj_r, na_r, nb_r;
+    reg [160:0]        mul_acc_r;
 
     // Stream decoder running power-of-27 register
     reg signed [159:0] dec_acc_r;
     reg [159:0]        dec_pow27_r;
+    reg [5:0]          dec_cnt_r;
 
     // Verified 1-tribble codec (both decode & encode!)
     wire signed [4:0]  dec_s5_w;
@@ -107,18 +111,29 @@ module tjs_bignum_160 (
     );
 
     // 16x16 unsigned limb multiply (maps cleanly to 1x Gowin 18x18 signed DSP!)
-    wire [15:0] limb_a = (mi_r == 3'd0) ? mag_a_r[15:0]  :
-                         (mi_r == 3'd1) ? mag_a_r[31:16] :
-                         (mi_r == 3'd2) ? mag_a_r[47:32] :
-                         (mi_r == 3'd3) ? mag_a_r[63:48] : mag_a_r[79:64];
-    wire [15:0] limb_b = (mj_r == 3'd0) ? mag_b_r[15:0]  :
-                         (mj_r == 3'd1) ? mag_b_r[31:16] :
-                         (mj_r == 3'd2) ? mag_b_r[47:32] :
-                         (mj_r == 3'd3) ? mag_b_r[63:48] : mag_b_r[79:64];
+    wire [15:0] limb_a = mag_a_r[{mi_r, 4'd0} +: 16];
+    wire [15:0] limb_b = mag_b_r[{mj_r, 4'd0} +: 16];
     wire signed [17:0] dsp_x = {2'b00, limb_a};
     wire signed [17:0] dsp_y = {2'b00, limb_b};
     wire signed [35:0] dsp_p = dsp_x * dsp_y;
-    wire [3:0] limb_shift = {1'b0, mi_r} + {1'b0, mj_r}; // 0..8 -> shift by limb_shift*16
+    wire [3:0]   limb_shift = mi_r + mj_r; // 0..9 -> shift by limb_shift*16
+    wire [175:0] mul_term   = {144'd0, dsp_p[31:0]} << {limb_shift, 4'd0};
+    wire [160:0] mul_next   = {1'b0, mul_acc_r[159:0]} + {1'b0, mul_term[159:0]};
+
+    function [3:0] limb_count;
+        input [159:0] v;
+        begin
+            limb_count = (v[159:144] != 16'd0) ? 4'd10 : (v[143:128] != 16'd0) ? 4'd9 :
+                         (v[127:112] != 16'd0) ? 4'd8  : (v[111:96]  != 16'd0) ? 4'd7 :
+                         (v[95:80]   != 16'd0) ? 4'd6  : (v[79:64]   != 16'd0) ? 4'd5 :
+                         (v[63:48]   != 16'd0) ? 4'd4  : (v[47:32]   != 16'd0) ? 4'd3 :
+                         (v[31:16]   != 16'd0) ? 4'd2  : (v[15:0]    != 16'd0) ? 4'd1 : 4'd0;
+        end
+    endfunction
+
+    wire [160:0] sum_w  = {a_i[159], a_i} + {b_i[159], b_i};
+    wire [160:0] diff_w = {a_i[159], a_i} - {b_i[159], b_i};
+    wire [161:0] tri_w  = {{2{res_o[159]}}, res_o} + {res_o[159], res_o, 1'b0};
 
     // 1-bit restoring divider step
     wire [160:0] div_rem_sh = {rem_acc_r[159:0], mag_a_r[159]};
@@ -128,6 +143,8 @@ module tjs_bignum_160 (
     // Fast leading-zero chunk skipper for 160-bit divider (skips 32-bit zero chunks!)
     wire [159:0] abs_a_in = a_i[159] ? (~a_i + 160'd1) : a_i;
     wire [159:0] abs_b_in = (op_i == BN_ENC_STEP) ? 160'd27 : (b_i[159] ? (~b_i + 160'd1) : b_i);
+    wire [3:0]   na_w = limb_count(abs_a_in);
+    wire [3:0]   nb_w = limb_count(abs_b_in);
 
     // DEC_STEP helper: dec_s5_w * dec_pow27_r using shift-add (|dec_s5_w| <= 13 -> 4 bits!)
     wire [3:0]   dec_mag4 = dec_s5_w[4] ? (~dec_s5_w[3:0] + 4'd1) : dec_s5_w[3:0];
@@ -148,10 +165,12 @@ module tjs_bignum_160 (
             mag_a_r     <= 160'd0; mag_b_r <= 160'd1;
             rem_acc_r   <= 161'd0; quot_acc_r <= 160'd0;
             cnt_r       <= 8'd0;
-            mi_r        <= 3'd0; mj_r <= 3'd0;
-            mul_acc_r   <= 160'd0;
+            mi_r        <= 4'd0; mj_r <= 4'd0; na_r <= 4'd0; nb_r <= 4'd0;
+            mul_acc_r   <= 161'd0;
             dec_acc_r   <= 160'sd0;
             dec_pow27_r <= 160'd1;
+            dec_cnt_r   <= 6'd0;
+            ovf_o       <= 1'b0;
             done_o      <= 1'b0;
             div_zero_o  <= 1'b0;
             nan_o       <= 1'b0;
@@ -166,19 +185,23 @@ module tjs_bignum_160 (
                     if (start_i) begin
                         op_r       <= op_i;
                         div_zero_o <= 1'b0;
+                        if (op_i != BN_DEC_STEP) ovf_o <= 1'b0;
 
                         case (op_i)
                             BN_ADD: begin
-                                res_o  <= a_i + b_i;
+                                res_o  <= sum_w[159:0];
+                                ovf_o  <= sum_w[160] ^ sum_w[159];
                                 done_o <= 1'b1;
                             end
                             BN_SUB: begin
-                                res_o  <= a_i - b_i;
+                                res_o  <= diff_w[159:0];
+                                ovf_o  <= diff_w[160] ^ diff_w[159];
                                 done_o <= 1'b1;
                             end
                             BN_DEC_INIT: begin
                                 dec_acc_r   <= 160'sd0;
                                 dec_pow27_r <= 160'd1;
+                                dec_cnt_r   <= 6'd0;
                                 nan_o       <= 1'b0;
                                 res_o       <= 160'sd0;
                                 done_o      <= 1'b1;
@@ -190,6 +213,9 @@ module tjs_bignum_160 (
                                 end else begin
                                     dec_acc_r   <= dec_acc_next;
                                     dec_pow27_r <= dec_pow27_next;
+                                    // 33 bytes = 99 trits always fit; a 34th significant byte may not
+                                    if (dec_cnt_r >= 6'd33) ovf_o <= ovf_o | (tribble_i != 6'd0);
+                                    else dec_cnt_r <= dec_cnt_r + 6'd1;
                                     res_o       <= dec_acc_next;
                                 end
                                 done_o <= 1'b1;
@@ -199,17 +225,27 @@ module tjs_bignum_160 (
                                 neg_b_r   <= b_i[159];
                                 mag_a_r   <= abs_a_in;
                                 mag_b_r   <= abs_b_in;
-                                mul_acc_r <= 160'd0;
-                                mi_r      <= 3'd0;
-                                mj_r      <= 3'd0;
-                                st_r      <= ST_MUL;
+                                mul_acc_r <= 161'd0;
+                                mi_r      <= 4'd0;
+                                mj_r      <= 4'd0;
+                                na_r      <= na_w;
+                                nb_r      <= nb_w;
+                                if (na_w == 4'd0 || nb_w == 4'd0) begin
+                                    res_o  <= 160'sd0;
+                                    done_o <= 1'b1;
+                                end else if ({1'b0, na_w} + {1'b0, nb_w} > 5'd11) begin
+                                    ovf_o  <= 1'b1; // Top limbs alone reach 2^160
+                                    done_o <= 1'b1;
+                                end else begin
+                                    st_r   <= ST_MUL;
+                                end
                             end
                             BN_MUL3K: begin
                                 res_o <= a_i;
-                                if (b_i[5:0] == 6'd0) begin
+                                if (b_i == 160'sd0) begin
                                     done_o <= 1'b1;
                                 end else begin
-                                    cnt_r <= {2'd0, b_i[5:0]};
+                                    cnt_r <= (b_i[159:7] != 153'd0) ? 8'd127 : {1'b0, b_i[6:0]};
                                     st_r  <= ST_MUL3K;
                                 end
                             end
@@ -252,39 +288,28 @@ module tjs_bignum_160 (
 
                 ST_MUL: begin
                     // Accumulate (limb_a * limb_b) << (16 * (mi + mj))
-                    case (limb_shift)
-                        4'd0: mul_acc_r <= mul_acc_r + {128'd0, dsp_p[31:0]};
-                        4'd1: mul_acc_r <= mul_acc_r + {112'd0, dsp_p[31:0],  16'd0};
-                        4'd2: mul_acc_r <= mul_acc_r + { 96'd0, dsp_p[31:0],  32'd0};
-                        4'd3: mul_acc_r <= mul_acc_r + { 80'd0, dsp_p[31:0],  48'd0};
-                        4'd4: mul_acc_r <= mul_acc_r + { 64'd0, dsp_p[31:0],  64'd0};
-                        4'd5: mul_acc_r <= mul_acc_r + { 48'd0, dsp_p[31:0],  80'd0};
-                        4'd6: mul_acc_r <= mul_acc_r + { 32'd0, dsp_p[31:0],  96'd0};
-                        4'd7: mul_acc_r <= mul_acc_r + { 16'd0, dsp_p[31:0], 112'd0};
-                        4'd8: mul_acc_r <= mul_acc_r + {        dsp_p[31:0], 128'd0};
-                        default: ;
-                    endcase
+                    mul_acc_r <= mul_next;
+                    if (mul_next[160] || mul_term[175:160] != 16'd0) ovf_o <= 1'b1;
 
-                    if (mj_r == 3'd4) begin
-                        mj_r <= 3'd0;
-                        if (mi_r == 3'd4) begin
-                            st_r <= ST_MUL_FN;
-                        end else begin
-                            mi_r <= mi_r + 3'd1;
-                        end
+                    if (mj_r + 4'd1 == nb_r) begin
+                        mj_r <= 4'd0;
+                        if (mi_r + 4'd1 == na_r) st_r <= ST_MUL_FN;
+                        else                     mi_r <= mi_r + 4'd1;
                     end else begin
-                        mj_r <= mj_r + 3'd1;
+                        mj_r <= mj_r + 4'd1;
                     end
                 end
 
                 ST_MUL_FN: begin
-                    res_o  <= (neg_a_r ^ neg_b_r) ? -$signed(mul_acc_r) : $signed(mul_acc_r);
+                    res_o  <= (neg_a_r ^ neg_b_r) ? -$signed(mul_acc_r[159:0]) : $signed(mul_acc_r[159:0]);
+                    if (mul_acc_r[159]) ovf_o <= 1'b1; // Does not fit in the signed range
                     done_o <= 1'b1;
                     st_r   <= ST_IDLE;
                 end
 
                 ST_MUL3K: begin
-                    res_o <= (res_o <<< 1) + res_o; // * 3
+                    res_o <= tri_w[159:0]; // * 3
+                    if (tri_w[161:159] != {3{tri_w[161]}}) ovf_o <= 1'b1;
                     if (cnt_r == 8'd1) begin
                         done_o <= 1'b1;
                         st_r   <= ST_IDLE;

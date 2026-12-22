@@ -240,6 +240,30 @@ def evaluate(op, args):
     r = r if type(r) is tuple else (r,)
     return ("NONE", list(r)) if all(map(fits, r)) else ("DIGIT_LIMIT", None)
 
+def auto_round(x, lim, pol):
+    """SET.POL 0 / +1 の自動丸め。値が収まらないときの刻みの選び方は tjs_ugr.h の説明に従う。"""
+    if fits(x, lim):
+        return x
+    n, i, d = x.nid()
+    tl = lambda v: len(trits(v))
+    int_b = max(0 if tl(c) <= tl(d) else (tl(c) - tl(d) + 3) // 3 for c in (n, i))
+    frac_b = lim - int_b
+    if frac_b < 0:
+        raise Trap("DIGIT_LIMIT")
+    if pol == 1 and x.im == 0:                  # 最良近似: 分母の桁を 1 バイトずつ減らす
+        tries = [round_q(x, u((27**b - 1) // 2)) for b in range(max(frac_b, 1), 0, -1)]
+    else:                                       # 分母 3^k: k を 3 ずつ、最大 4 回試す
+        k = max(3 * frac_b - 1, 0)
+        ks = [k]
+        while k and len(ks) < 4:
+            k = max(k - 3, 0)
+            ks.append(k)
+        tries = [round_t(x, u(k)) for k in ks]
+    for y in tries:
+        if fits(y, lim):
+            return y
+    raise Trap("DIGIT_LIMIT")
+
 # ---- 試験の一覧 --------------------------------------------------------------------------------
 # targets の V, R, S はそれぞれ VM, RTL, SIM。trap が NONE 以外のとき、残るスタックは比較しない。
 
@@ -397,6 +421,93 @@ def build_cases():
     add("SET.LIM 2 で上限超過", S(2) + I("SET.LIM") + S(300) + S(300) + I("MUL"), trap="DIGIT_LIMIT", ops=["SET.LIM"])
     add("SET.POL 0 自動丸め", S(2) + I("SET.LIM") + S(0) + I("SET.POL") + S(F(1, 31)) + S(F(1, 37)) + I("ADD"),
         [z(F(14, 243))], ops=["SET.POL"])
+    # 自動丸めを通る演算（種は固定）
+    rp = random.Random(612)
+    for pol in (0, 1):
+        for i in range(24):
+            lim, t = rp.choice(((2, 5), (3, 8), (4, 11), (7, 20), (16, 47)))
+            rnd = lambda: F(rp.randint(-(3**t-1)//2, (3**t-1)//2), rp.randint(1, (3**t-1)//2))
+            cplx = pol == 0 and i % 3 == 0
+            x, y = (z(rnd(), rnd() if cplx else 0) for _ in range(2))
+            if not (fits(x) and fits(y)):
+                continue
+            op = rp.choice(("ADD", "MUL") if cplx else ("ADD", "MUL", "DIV"))
+            try:
+                trap, st = "NONE", [auto_round(ORACLE[op](x, y), lim, pol)]
+            except Trap as e:
+                trap, st = str(e), None
+            add(f"SET.POL {pol} 上限 {lim} {op} #{i}", S(lim) + I("SET.LIM") + S(pol) + I("SET.POL") + S(x) + S(y) + I(op),
+                st, trap, ops=["SET.POL"], group="SET.POL 乱数")
+    for v, t_ in ((-2, "DOMAIN"), (3, "DOMAIN"), (F(1, 3), "DOMAIN")):
+        add(f"SET.POL {v}", S(z(v)) + I("SET.POL"), trap=t_, ops=["SET.POL"])
+    # 上限なし（SET.LIM 0、SET.POL 2）では 48 トリットを超える値も扱う。RTL の容量は 1 成分 33 バイト
+    big = z(3**47 + 5)
+    for n, pre in (("SET.LIM 0", S(0) + I("SET.LIM")), ("SET.POL 2", S(2) + I("SET.POL"))):
+        add(f"{n} MUL 95 トリット", pre + S(big) + S(big) + I("MUL"), [z((3**47 + 5)**2)], ops=[n.split()[0]])
+        add(f"{n} TLA.DETP 99 トリット", pre + S(1) + S(99) + I("TLA.DETP"), [z((3**99 - 1)//2)], ops=[n.split()[0]])
+        add(f"{n} SHL.T/SHR.T 90", pre + S(100) + S(90) + I("SHL.T") + S(88) + I("SHR.T"), [z(900)], ops=[n.split()[0]])
+    # 途中の積が 160bit を超えても、約分すれば収まる除算
+    cp = random.Random(613)
+    for i in range(6):
+        g = lambda t: cp.randint(3**(t-1), (3**t-1)//2)
+        b = z(F(g(40), 2 * g(40) + 1), F(g(20), 1))
+        b = U(b.re, F(g(40), b.re.denominator))
+        q = z(F(cp.randint(1, 9), 5), cp.randint(-9, 9))
+        a = mul(b, q)
+        if fits(a) and fits(b):
+            op_case(f"DIV 複素・約分後に収まる #{i}", "DIV", [a, b])
+            op_case(f"MOD 複素・約分後に収まる #{i}", "MOD", [a, b])
+    # 3^k が上限を超えても、値が 3^k で割り切れる分母なら収まる
+    for x, k, w in ((F(1, 3), 2**32, F(1, 3)), (F(-7, 81), 120, F(-7, 81)), (F(5, 7), 0, 1), (100, 200, 100)):
+        add(f"ROUND.T {x} 回数 {k}", S(z(x)) + S(z(k)) + I("ROUND.T"), [z(w)], ops=["ROUND.T"])
+    for k in (60, 120, 2**32):
+        add(f"ROUND.T 1/7 回数 {k}", S(z(F(1, 7))) + S(z(k)) + I("ROUND.T"), trap="DIGIT_LIMIT", ops=["ROUND.T"])
+    # 整数だけを受け取るオペランドに ERR を渡すと TRAP_DOMAIN（値の側の ERR はそのまま伝わる）
+    for op in ("IDIV", "IREM"):
+        for n, x, y in (("ERR,7", ERR, 7), ("7,ERR", 7, ERR)):
+            add(f"{op} {n}", S(x) + S(y) + I(op), trap="DOMAIN", ops=[op])
+    for op in ("ROUND.T", "ROUND.Q", "SHL.T", "SHR.T"):
+        add(f"{op} 100,ERR", S(100) + S(ERR) + I(op), trap="DOMAIN", ops=[op])
+    for op in ("ROUND.T", "ROUND.Q"):
+        add(f"{op} ERR,5", S(ERR) + S(5) + I(op), [ERR], ops=[op])
+    for m in (0, -5, F(1, 3)):
+        add(f"ROUND.Q 1/7,{m}", S(z(F(1, 7))) + S(z(m)) + I("ROUND.Q"), trap="DOMAIN", ops=["ROUND.Q"])
+    for n, xs in (("1/3,1,ERR", (z(F(1, 3)), 1, ERR)), ("ERR,1/3,1", (ERR, z(F(1, 3)), 1)), ("1,ERR,0", (1, ERR, 0))):
+        add(f"PACK {n}", b"".join(S(x) for x in xs) + I("PACK"), [ERR], ops=["PACK"])
+    for x in (F(-1000, 997), F(3**20, 7), z(F(1, 3), F(1, 7)), z(0, 5), z(3**40, 3)):
+        add(f"TRIT.LEN {x if isinstance(x, F) else '%s%+si' % x}", S(x if isinstance(x, U) else z(x)) + I("TRIT.LEN"),
+            [z(len(trits((x if isinstance(x, U) else z(x)).nid()[0])))], ops=["TRIT.LEN"])
+    add("ENTER 負の個数", I("ENTER", -1), trap="STACK", ops=["ENTER"])
+    for op in ("R.POP", "R.PEEK"):
+        add(f"スタック不足 {op}", I(op), trap="STACK", targets="RS", ops=[op])
+    # TN20K のスタックは 1 バンク 31 段。超えたら折り返さずに TRAP_STACK（VM は段数が違うので対象外）
+    ones = lambda n: I("LIT.P1") * n
+    grow = {"LIT.0": I("LIT.0"), "LIT.S": S(3**20), "LIT.S ERR": S(ERR), "DUP": I("DUP"), "OVER": I("OVER"), "TUCK": I("TUCK"),
+            "DEPTH": I("DEPTH"), "LIT.I": I("LIT.I"), "LIT.W32": L32(5), "GET.LIM": I("GET.LIM"), "GET.TH": I("GET.TH"),
+            "LOAD.L": I("LOAD.L", 0), "CTX.GET.SP": I("CTX.GET.SP")}
+    for n, c in grow.items():
+        op, pre = n.split()[0], I("ENTER", 1)
+        add(f"31 段目 {n}", pre + ones(30) + c + I("DROP") * 31 + I("DEPTH"), [z(0)], targets="RS", ops=[op], group="スタックの上限")
+        add(f"32 段目 {n}", pre + ones(31) + c, trap="STACK", targets="RS", ops=[op], group="スタックの上限")
+    for op in ("DUP2", "UNPACK"):
+        add(f"32 段目 {op}", ones(30) + I(op), trap="STACK", targets="RS", ops=[op], group="スタックの上限")
+        add(f"31 段目 {op}", ones(29) + I(op) + I("DROP") * 31 + I("DEPTH"), [z(0)], targets="RS", ops=[op], group="スタックの上限")
+    add("31 段で演算", ones(31) + I("ADD") * 30, [z(31)], targets="RS", ops=["ADD"], group="スタックの上限")
+    add("R.PUSH 31 段", (ones(1) + I("R.PUSH")) * 31 + I("R.PEEK"), [z(1)], targets="RS", ops=["R.PUSH"], group="スタックの上限")
+    add("R.PUSH 32 段", (ones(1) + I("R.PUSH")) * 32, trap="STACK", targets="RS", ops=["R.PUSH"], group="スタックの上限")
+    add("R.POP 32 段目", ones(1) + I("R.PUSH") + ones(31) + I("R.POP"), trap="STACK", targets="RS", ops=["R.POP"], group="スタックの上限")
+    add("CALL の際限ない再帰", I("CALL", -2), trap="STACK", targets="RS", ops=["CALL"], group="スタックの上限")
+    add("CALL.IND の際限ない再帰", L32(CODE_BASE) + I("CALL.IND"), trap="STACK", targets="RS", ops=["CALL.IND"], group="スタックの上限")
+    add("ENTER 31 個", I("ENTER", 31) + I("LOAD.L", 30), [z(0)], targets="RS", ops=["ENTER"], group="スタックの上限")
+    for n, c in (("32", I("ENTER", 32)), ("20+12", I("ENTER", 20) + I("ENTER", 12)), ("256", I("ENTER", 256))):
+        add(f"ENTER {n} 個", c, trap="STACK", targets="RS", ops=["ENTER"], group="スタックの上限")
+    for v in (300000, -300000, 2**31 - 1, -2**31):
+        add(f"W32.FROM.BCT/BCT.FROM.W32 {v}", S(v) + I("W32.FROM.BCT") + I("BCT.FROM.W32"), [z(v)], targets="RS", ops=["W32.FROM.BCT", "BCT.FROM.W32"])
+    for x in (ERR, z(F(1, 3)), z(2**63)):
+        add(f"W32.FROM.BCT {x if x == ERR else x.re} は範囲外", S(x) + I("W32.FROM.BCT"), trap="DOMAIN", targets="RS", ops=["W32.FROM.BCT"])
+    pad = I("LIT.N1") * 30                      # 変位が 2 バイト・4 バイトの即値になる分岐
+    add("BR3 2 バイトの変位", I("LIT.P1") + I("BR3", 0, 0, len(pad)) + pad + S(A), [A], ops=["BR3"])
+    add("JMP 2 バイトの変位", I("JMP", len(pad)) + pad + S(A), [A], ops=["JMP"])
     for c in (1, 2, 4, 5):
         add(f"TRAP {c}", I("TRAP", c), trap=TRAPS[c], ops=["TRAP"])
     # --- 番地の表し方が違う命令
@@ -553,15 +664,18 @@ def build(bdir):
     iv, vvp = shlex.split(os.environ.get("IVERILOG", "iverilog")), shlex.split(os.environ.get("VVP", "vvp"))
     if shutil.which(iv[0]) and shutil.which(vvp[0]):
         sh(iv + ["-g2001", "-o", bdir / "core.vvp", *sorted((SOC / "rtl/core").glob("*.v")), HERE / "tb_core_batch.v"], cwd=SOC)
-        run["R"] = lambda p, n, s: vvp + [bdir / "core.vvp", f"+slots={p}.hex", f"+slot={s}", f"+n={n}", "+max=20000"]
+        run["R"] = lambda p, n, s: vvp + [bdir / "core.vvp", f"+slots={p}.hex", f"+slot={s}", f"+n={n}", "+max=400000"]
     return run
+
+NOT_RUN = Case("対象外", H, None, None, "", (), "")
 
 def execute(run, cases, bdir, tag, slot, parts):
     """各対象で cases を実行し、{対象: [(停止, トラップ, [(フラグ, 符号, 16 進)])]} を返す。"""
     jobs, res = [], {t: [None] * len(cases) for t in run}
     for t in run:
         k = parts if t == "R" else 1
-        jobs += [(t, a, k, cases[a::k]) for a in range(k)]       # 重い試験が偏らないよう交互に配る
+        mine = [c if t in c.targets else NOT_RUN for c in cases]     # 対象外の命令列は停止しないことがある
+        jobs += [(t, a, k, mine[a::k]) for a in range(k)]       # 重い試験が偏らないよう交互に配る
     def go(job):
         t, a, k, cs = job
         path = bdir / f"{tag}_{t}_{a}"

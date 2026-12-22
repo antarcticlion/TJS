@@ -21,9 +21,9 @@ int main(int argc, char **argv) {
         memset(s.sram, 0x2A, SIM_SRAM_SIZE);
         memcpy(s.sram, buf, slot);
         TjsHwCore *c = &s.core[0];
-        c->run_en = true;
-        c->pc = 0x10000000u;
-        c->vheap_top = 0x20001000u;
+        core_reset_state(c, 0, 0x10000000u, true);
+        c->vheap_base = c->vheap_top = 0x20001000u;
+        c->vheap_limit = c->vheap_base + 0x4000u; /* VHEAP_SIZE in tb_core_batch.v */
         for (int i = 0; i < 20000 && !c->halted; i++) core_step(&s, c);
         printf("C %u %d %u %u\n", idx, c->halted ? 1 : 0, c->last_trap, c->sp & 31u);
         for (uint8_t i = 0; i < (c->sp & 31u); i++) {

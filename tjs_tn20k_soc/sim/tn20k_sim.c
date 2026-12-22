@@ -1,6 +1,6 @@
 /*
  * tn20k_sim.c — Fast Hardware-Register-Accurate Tang Nano 20K Dual-Core TJS SMP SoC Emulator
- * Models the exact Wishbone B4 SoC (tjs_tn20k_soc v0.8 / Core v0.7 / Pure-BCT ISA v0.5):
+ * Models the exact Wishbone B4 SoC (tjs_tn20k_soc v0.8 / Core v0.8 / Pure-BCT ISA v0.6):
  *   - 0x0000_0000 : 4 KB BootROM (loaded verbatim from bootrom/bootrom.hex)
  *   - 0x1000_0000 : 32 KB Shared Fast SRAM
  *   - 0x2000_0000 : 8 MB SDRAM
@@ -45,6 +45,7 @@ typedef struct {
     bool     halted;
     uint32_t pc;
     uint8_t  sp, rsp, fp, ltop;
+    uint8_t  sp0;       /* sp at the start of the instruction, restored by core_raise() */
     uint8_t  bank;
     uint32_t trap_vec;
     bool     irq_en;
@@ -55,7 +56,7 @@ typedef struct {
     uint16_t alu_lim;
     int8_t   ovf_pol;
     HwDesc   dstack[256];
-    uint32_t rstack[256];
+    HwDesc   rstack[256];   /* return PC in vptr, or a value from R.PUSH */
     HwDesc   lmem[256];
     uint64_t insn_cnt;
 } TjsHwCore;
@@ -423,8 +424,9 @@ static HwDesc mk_w32_desc(uint32_t v) {
     return d;
 }
 
+/* false: the bytes are not a UGR stream (for example a raw W32 word) */
 static bool desc_to_ugr(Tn20kSoc *s, const HwDesc *d, TjsUgr *u) {
-    uint8_t buf[256];
+    uint8_t buf[TJS_UGR_MAX_STREAM];
     size_t len = d->blen;
     if (len == 0 || len > sizeof(buf)) { tjs_ugr_zero(u); return false; }
     if (d->flg & DESC_INLINE) {
@@ -438,19 +440,21 @@ static bool desc_to_ugr(Tn20kSoc *s, const HwDesc *d, TjsUgr *u) {
 }
 
 static HwDesc ugr_to_desc(Tn20kSoc *s, TjsHwCore *c, const TjsUgr *u) {
-    uint8_t buf[256];
+    uint8_t buf[TJS_UGR_MAX_STREAM];
     size_t len = 0;
-    tjs_ugr_encode_stream(u, buf, sizeof(buf), &len);
     HwDesc d;
+    memset(&d, 0, sizeof(d));
+    if (tjs_ugr_encode_stream(u, buf, sizeof(buf), &len) != TJS_OK) return d;
     d.blen = (uint16_t)len;
-    int8_t sg = tjs_ugr_sign(u);
-    d.sgn = (sg == 0) ? 0u : (sg > 0 ? 1u : (sg < 0 ? 2u : 3u));
+    int8_t sg = tjs_ugr_sign(u); /* 2: complex or ERR */
+    d.sgn = (sg == 0) ? 0u : (sg == 1 ? 1u : (sg == -1 ? 2u : 3u));
     d.flg = (u->is_err ? DESC_ERR : 0u) | (tjs_ugr_is_int(u) ? DESC_INT : 0u) | (tjs_ugr_is_real(u) ? DESC_REAL : 0u);
     if (len <= 4u) {
         uint32_t p = 0;
         for (size_t i = 0; i < len; i++) p |= ((uint32_t)buf[i] << (8u * i));
         d.vptr = p; d.flg |= DESC_INLINE;
     } else {
+        if (c->vheap_top + (uint32_t)len > c->vheap_limit) { d.blen = 0u; return d; } /* caller raises TRAP_OOM */
         uint32_t addr = c->vheap_top;
         for (size_t i = 0; i < len; i++) soc_wr8(s, addr + (uint32_t)i, buf[i]);
         c->vheap_top += (uint32_t)len;
@@ -464,15 +468,17 @@ static inline void ds_push(TjsHwCore *c, HwDesc d) { c->dstack[bidx(c->bank, c->
 static inline HwDesc ds_pop(TjsHwCore *c) { c->sp = (uint8_t)((c->sp - 1u) & 31u); return c->dstack[bidx(c->bank, c->sp)]; }
 static inline HwDesc ds_peek(const TjsHwCore *c) { return c->dstack[bidx(c->bank, (uint8_t)((c->sp - 1u) & 31u))]; }
 
-static int32_t fetch_bct_imm(Tn20kSoc *s, TjsHwCore *c) {
+/* Signed BCT immediate of up to 4 bytes; false if it is longer or holds a NaN trit */
+static bool fetch_bct_imm(Tn20kSoc *s, TjsHwCore *c, int32_t *out) {
     int32_t val = 0, mul = 1;
     for (int k = 0; k < 4; k++) {
         uint8_t b = soc_rd8(s, c->pc++);
+        if ((b & (b >> 1) & 0x15u) != 0u || (b & 0x80u) != 0u) return false;
         val += tjs_tribble_to_int(b & 0x3Fu) * mul;
         mul *= 27;
-        if ((b & 0xC0u) == 0u) break;
+        if ((b & 0xC0u) == 0u) { *out = val; return true; }
     }
-    return val;
+    return false;
 }
 
 static void core_enter_trap(TjsHwCore *c, uint8_t cause) {
@@ -483,6 +489,216 @@ static void core_enter_trap(TjsHwCore *c, uint8_t cause) {
     c->irq_en = false; c->pc = c->trap_vec;
 }
 
+enum { TRAP_DIV_ZERO = 1, TRAP_DIGIT_LIMIT = 2, TRAP_STACK = 3, TRAP_ILLEGAL = 4, TRAP_DOMAIN = 5, TRAP_OOM = 6 };
+
+static void core_raise(TjsHwCore *c, uint8_t code) {
+    c->last_trap = code;
+    c->sp = c->sp0;
+    if (c->trap_vec != 0u) core_enter_trap(c, (uint8_t)(0xF0u | (code & 0x0Fu)));
+    else c->halted = true;
+}
+
+/* D-Stack cells an instruction needs; -1 = undefined encoding (same table as op_need_w in tjs_core_3t_wb.v) */
+static int op_stack_need(uint8_t op0, uint8_t op1) {
+    switch (op0) {
+        case 0x2Au: case 0x28u: case 0x29u: case 0x22u: case 0x21u: return 0;      /* HALT NOP SYS RET CALL */
+        case 0x26u: case 0x24u: case 0x25u: case 0x00u: case 0x05u: return 0;      /* LIT.* LOAD.L */
+        case 0x20u: case 0x0Au: case 0x06u: return 1;                              /* BR3 DROP STORE.L */
+        case 0x08u: return 1;                                                      /* DUP */
+        case 0x09u: return 2;                                                      /* OVER */
+        case 0x02u: return 2;                                                      /* SWAP */
+        case 0x01u: return 3;                                                      /* ROT */
+        case 0x18u: return 1;                                                      /* NEG */
+        case 0x04u: case 0x1Au: case 0x19u: case 0x12u: case 0x10u: case 0x11u:
+        case 0x16u: case 0x14u: case 0x15u: return 2;                              /* CMP arithmetic TLA */
+        case 0x44u: case 0x45u: return (op1 == 0x18u) ? 1 : (op1 == 0x28u ? 2 : -1);
+        case 0x4Au:
+            switch (op1) {
+                case 0x08u: case 0x0Au: case 0x22u: case 0x21u: return 2;
+                case 0x14u: return 0; default: return -1;
+            }
+        case 0x51u: return (op1 == 0x04u || op1 == 0x05u || op1 == 0x06u || op1 == 0x02u) ? 2 : -1;
+        case 0x52u:
+            if ((op1 & (op1 >> 1) & 0x15u) != 0u || (op1 & 0xC0u) != 0u || (op1 & 3u) == 0u) return -1;
+            return ((op1 & 0x0Cu) == 0u) ? 2 : 1;
+        case 0x54u: return (op1 == 0x00u || op1 == 0x01u || op1 == 0x05u || op1 == 0x06u) ? 2 : -1;
+        case 0x56u: return (op1 == 0x08u) ? 1 : -1;
+        case 0x58u:
+            switch (op1) {
+                case 0x29u: case 0x21u: case 0x25u: case 0x09u: case 0x02u: return 1;
+                case 0x01u: return 3; default: return -1;
+            }
+        case 0x59u: return (op1 == 0x00u) ? 1 : ((op1 == 0x01u || op1 == 0x02u) ? 2 : -1);
+        case 0x5Au: return (op1 == 0x00u || op1 == 0x01u || op1 == 0x02u || op1 == 0x04u || op1 == 0x06u) ? 1 : -1;
+        case 0x60u:
+            switch (op1) {
+                case 0x29u: case 0x2Au: return 0; case 0x09u: return 1;
+                case 0x08u: case 0x0Au: return 0; default: return -1;
+            }
+        case 0x61u: return (op1 <= 0x02u || (op1 >= 0x04u && op1 <= 0x06u)) ? 1 : -1;
+        case 0x62u:
+            switch (op1) {
+                case 0x00u: return 0;
+                case 0x01u: case 0x06u: case 0x0Au: case 0x09u: case 0x22u: return 1; default: return -1;
+            }
+        case 0x66u: return (op1 == 0x01u || op1 == 0x02u || op1 == 0x2Au || op1 == 0x04u) ? 0 : -1;
+        case 0x68u: return (op1 == 0x2Au || op1 == 0x29u) ? 1 : ((op1 == 0x28u || op1 == 0x21u) ? 0 : -1);
+        case 0x69u:
+            switch (op1) {
+                case 0x10u: case 0x11u: return 1;
+                case 0x01u: case 0x02u: case 0x04u: case 0x05u: case 0x06u: case 0x08u: case 0x09u: case 0x0Au: return 2;
+                default: return -1;
+            }
+        case 0x6Au:
+            switch (op1) {
+                case 0x04u: case 0x05u: case 0x29u: case 0x2Au: return 0;
+                case 0x02u: case 0x10u: case 0x11u: case 0x12u: case 0x14u: return 0;
+                case 0x01u: case 0x20u: case 0x21u: case 0x22u: return 1; default: return -1;
+            }
+        default: return -1;
+    }
+}
+
+/* Net D-Stack growth of an instruction (same table as op_grow_w in tjs_core_3t_wb.v) */
+static int op_stack_growth(uint8_t op0, uint8_t op1) {
+    switch (op0) {
+        case 0x26u: case 0x24u: case 0x25u: case 0x00u: case 0x05u: case 0x08u: case 0x09u: return 1;
+        case 0x4Au: return (op1 == 0x08u) ? 2 : ((op1 == 0x21u || op1 == 0x14u) ? 1 : 0);
+        case 0x58u: return (op1 == 0x02u) ? 2 : 0;
+        case 0x60u: return (op1 == 0x08u || op1 == 0x0Au) ? 1 : 0;
+        case 0x66u: return 1;
+        case 0x68u: return (op1 == 0x28u || op1 == 0x21u) ? 1 : 0;
+        case 0x6Au: return (op1 == 0x02u || (op1 >= 0x10u && op1 <= 0x14u)) ? 1 : 0;
+        default:    return 0;
+    }
+}
+#define SIM_STACK_CELLS 31 /* per bank: the 5-bit pointers cannot tell 32 cells from 0 */
+
+static uint8_t trap_of_status(TjsStatus st) {
+    switch (st) {
+        case TJS_ERR_DIV_ZERO:    return TRAP_DIV_ZERO;
+        case TJS_ERR_DIGIT_LIMIT:
+        case TJS_ERR_OVERFLOW:    return TRAP_DIGIT_LIMIT;
+        case TJS_ERR_DOMAIN:
+        case TJS_ERR_NAN:         return TRAP_DOMAIN;
+        default:                  return TRAP_ILLEGAL;
+    }
+}
+
+static bool push_raw_ugr(Tn20kSoc *s, TjsHwCore *c, const TjsUgr *u) {
+    HwDesc d = ugr_to_desc(s, c, u);
+    if (d.blen == 0u) { core_raise(c, TRAP_OOM); return false; }
+    ds_push(c, d);
+    return true;
+}
+static void push_i64(Tn20kSoc *s, TjsHwCore *c, int64_t v) {
+    TjsUgr u; tjs_ugr_from_i64(&u, v, 0, 1); (void)push_raw_ugr(s, c, &u);
+}
+/* Same rule as vm_commit_ugr_result() in tjs_vm.c */
+static bool commit_ugr(Tn20kSoc *s, TjsHwCore *c, TjsStatus st, TjsUgr *u) {
+    if (st == TJS_OK) st = tjs_ugr_enforce_limit(u, c->alu_lim, (TjsLimitPolicy)c->ovf_pol);
+    if (st != TJS_OK) { core_raise(c, trap_of_status(st)); return false; }
+    return push_raw_ugr(s, c, u);
+}
+static bool int_operand(const TjsUgr *u, int64_t *v) { return tjs_ugr_is_int(u) && tjs_int_to_i64(&u->nr, v); }
+#define SIM_MAX_COUNT ((int64_t)TJS_BIGNUM_MAX_BYTES * 3 + 1)
+
+static TjsStatus tla_result(TjsUgr *r, const TjsUgr *a, const TjsUgr *b, TlaOp op) {
+    tjs_ugr_zero(r);
+    if (a->is_err || b->is_err) { tjs_ugr_err(r); return TJS_OK; }
+    if (!tjs_ugr_is_int(a) || !tjs_ugr_is_int(b)) return TJS_ERR_DOMAIN;
+    if (op == TLA_OP_NEG) return tjs_int_tla_unary(&r->nr, &a->nr, op);
+    if (op == TLA_OP_DETP || op == TLA_OP_DETN) {
+        int64_t w = 0;
+        if (!int_operand(b, &w) || w < 0) return TJS_ERR_DOMAIN;
+        return tjs_int_tla_det(&r->nr, &a->nr, (uint32_t)(w > SIM_MAX_COUNT ? SIM_MAX_COUNT : w), op);
+    }
+    return tjs_int_tla_binary(&r->nr, &a->nr, &b->nr, op);
+}
+
+/* Value instructions: operands are UGR streams, semantics are shared with tjs_vm.c through tjs_ugr.c */
+static void exec_ugr_op(Tn20kSoc *s, TjsHwCore *c, uint8_t op0, uint8_t op1, int pops, int32_t imm) {
+    TjsUgr v[3], r, r2;
+    HwDesc d[3];
+    for (int i = pops - 1; i >= 0; i--) d[i] = ds_pop(c);
+    for (int i = 0; i < pops; i++) if (!desc_to_ugr(s, &d[i], &v[i])) { core_raise(c, TRAP_ILLEGAL); return; }
+    const TjsUgr *a = &v[0], *b = &v[1];
+    TjsStatus st = TJS_OK;
+    tjs_ugr_zero(&r);
+    switch (((uint32_t)op0 << 8) | op1) {
+        case 0x1900u: st = tjs_ugr_add(&r, a, b); break;
+        case 0x1A00u: st = tjs_ugr_sub(&r, a, b); break;
+        case 0x1100u: st = tjs_ugr_mul(&r, a, b); break;
+        case 0x1200u: st = tjs_ugr_div(&r, a, b); break;
+        case 0x1000u: st = tjs_ugr_mod(&r, a, b); break;
+        case 0x1800u: tjs_ugr_neg(&r, a); break;
+        case 0x0400u: { int8_t cv = 0; st = tjs_ugr_cmp(a, b, &cv); tjs_ugr_from_i64(&r, cv, 0, 1); break; }
+        case 0x1600u: st = tla_result(&r, a, b, TLA_OP_MIN); break;
+        case 0x1500u: st = tla_result(&r, a, b, TLA_OP_MAX); break;
+        case 0x1400u: st = tla_result(&r, a, b, TLA_OP_MUL); break;
+        case 0x5400u: st = tla_result(&r, a, b, TLA_OP_CONS); break;
+        case 0x5401u: st = tla_result(&r, a, b, TLA_OP_ADD3); break;
+        case 0x5405u: st = tla_result(&r, a, b, TLA_OP_DETP); break;
+        case 0x5406u: st = tla_result(&r, a, b, TLA_OP_DETN); break;
+        case 0x5608u: st = tla_result(&r, a, a, TLA_OP_NEG); break;
+        case 0x5104u:
+            st = tjs_ugr_divmod(a, b, &r, &r2);
+            if (!commit_ugr(s, c, st, &r)) return;
+            r = r2; break;
+        case 0x5105u: st = tjs_ugr_gcd(&r, a, b); break;
+        case 0x5106u: case 0x5102u:
+            if (a->is_err || b->is_err || !tjs_ugr_is_int(a) || !tjs_ugr_is_int(b)) st = TJS_ERR_DOMAIN;
+            else st = (op1 == 0x06u) ? tjs_int_divmod_trunc(&a->nr, &b->nr, &r.nr, NULL)
+                                     : tjs_int_divmod_trunc(&a->nr, &b->nr, NULL, &r.nr);
+            break;
+        case 0x5A02u: tjs_ugr_conj(&r, a); break;
+        case 0x5A00u: st = tjs_ugr_inv(&r, a); break;
+        case 0x5A01u: st = tjs_ugr_norm2(&r, a); break;
+        case 0x5A06u: st = tjs_ugr_abs_real(&r, a); break;
+        case 0x5A04u: { int8_t sg = tjs_ugr_sign(a); if (sg == 2) st = TJS_ERR_DOMAIN; else tjs_ugr_from_i64(&r, sg, 0, 1); break; }
+        case 0x5829u: st = tjs_ugr_re(&r, a); break;
+        case 0x5821u: st = tjs_ugr_im(&r, a); break;
+        case 0x5825u: tjs_ugr_num(&r, a); break;
+        case 0x5809u: tjs_ugr_den(&r, a); break;
+        case 0x5801u: st = tjs_ugr_pack(&r, &v[0], &v[1], &v[2]); break;
+        case 0x5802u: /* UNPACK */
+            r.nr = a->nr;                      if (!push_raw_ugr(s, c, &r)) return;
+            tjs_ugr_zero(&r); r.nr = a->ni;    if (!push_raw_ugr(s, c, &r)) return;
+            tjs_ugr_zero(&r); r.nr = a->d;     (void)push_raw_ugr(s, c, &r); return;
+        case 0x5900u: st = tjs_ugr_round_n(&r, a); break;
+        case 0x5901u: st = tjs_ugr_is_int(b) ? tjs_ugr_round_q(&r, a, &b->nr) : TJS_ERR_DOMAIN; break;
+        case 0x5902u: {
+            int64_t k = 0;
+            if (!int_operand(b, &k) || k < 0) st = TJS_ERR_DOMAIN;
+            else st = tjs_ugr_round_t(&r, a, (uint32_t)(k > SIM_MAX_COUNT ? SIM_MAX_COUNT : k));
+            break;
+        }
+        case 0x6104u: tjs_ugr_from_i64(&r, (int64_t)tjs_int_trit_len(&a->nr), 0, 1); break;
+        case 0x682Au: { /* SET.LIM */
+            int64_t lim = 16; tjs_int_to_i64(&a->nr, &lim);
+            c->alu_lim = (lim <= 0) ? 0u : (uint16_t)lim; return;
+        }
+        case 0x6829u: { /* SET.POL */
+            int64_t pv = 0;
+            if (!int_operand(a, &pv) || pv < -1 || pv > 2) core_raise(c, TRAP_DOMAIN);
+            else c->ovf_pol = (int8_t)pv;
+            return;
+        }
+        default: { /* 0x52: SHL / SHR by TOS, 1 or an immediate, in units of 1, 3 or 6 trits */
+            uint32_t unit = ((op1 & 0x30u) == 0x20u) ? 1u : ((op1 & 0x30u) == 0u ? 3u : 6u);
+            int64_t k = (pops == 1) ? (int64_t)imm : 0;
+            if ((pops == 2 && !int_operand(b, &k)) || k < 0) { st = TJS_ERR_DOMAIN; break; }
+            if (a->is_err) { tjs_ugr_err(&r); break; }
+            if (!tjs_ugr_is_int(a)) { st = TJS_ERR_DOMAIN; break; }
+            uint32_t n = (uint32_t)(k > SIM_MAX_COUNT ? SIM_MAX_COUNT : k) * unit;
+            if ((op1 & 3u) == 2u) st = tjs_int_shl_trits(&r.nr, &a->nr, n);
+            else                  tjs_int_shr_trits(&r.nr, &a->nr, n);
+            break;
+        }
+    }
+    (void)commit_ugr(s, c, st, &r);
+}
+
 static void core_step(Tn20kSoc *s, TjsHwCore *c) {
     if (!c->run_en || c->halted) return;
     if (c->irq_en && c->trap_vec != 0u && ((soc_raw_irq_vec(s) & s->intc_en[c->cid]) != 0u)) {
@@ -490,120 +706,151 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
         return;
     }
 
-    uint8_t op0 = soc_rd8(s, c->pc++);
+    uint32_t op_pc = c->pc;
+    c->sp0 = c->sp;
+    uint8_t op0 = soc_rd8(s, c->pc++), op1 = 0u;
+    if ((op0 & 0xC0u) == 0x40u) op1 = soc_rd8(s, c->pc++);
     c->insn_cnt++;
 
-    if ((op0 & 0xC0u) == 0x00u) {
-        switch (op0) {
-            case 0x2Au: c->halted = true; return;
-            case 0x28u: return;
-            case 0x29u: { int32_t sid = fetch_bct_imm(s, c); if (c->trap_vec != 0u) core_enter_trap(c, (uint8_t)(sid & 0x7Fu)); return; }
-            case 0x24u: { TjsUgr u; tjs_ugr_zero(&u); ds_push(c, ugr_to_desc(s, c, &u)); return; }
-            case 0x25u: { TjsUgr u; tjs_ugr_from_i64(&u, 1, 0, 1); ds_push(c, ugr_to_desc(s, c, &u)); return; }
-            case 0x26u: { TjsUgr u; tjs_ugr_from_i64(&u, -1, 0, 1); ds_push(c, ugr_to_desc(s, c, &u)); return; }
-            case 0x08u: ds_push(c, ds_peek(c)); return;
-            case 0x0Au: (void)ds_pop(c); return;
-            case 0x02u: { HwDesc b = ds_pop(c), a = ds_pop(c); ds_push(c, b); ds_push(c, a); return; }
-            case 0x09u: { ds_push(c, c->dstack[bidx(c->bank, (uint8_t)((c->sp - 2u) & 31u))]); return; }
-            case 0x01u: { HwDesc x = ds_pop(c), y = ds_pop(c), z = ds_pop(c); ds_push(c, y); ds_push(c, x); ds_push(c, z); return; }
-            case 0x05u: { int32_t sl = fetch_bct_imm(s, c); ds_push(c, c->lmem[bidx(c->bank, (uint8_t)(c->fp + sl))]); return; }
-            case 0x06u: { int32_t sl = fetch_bct_imm(s, c); c->lmem[bidx(c->bank, (uint8_t)(c->fp + sl))] = ds_pop(c); return; }
-            case 0x21u: {
-                int32_t rel = fetch_bct_imm(s, c);
-                c->rstack[bidx(c->bank, c->rsp)] = c->pc;
-                c->rsp = (uint8_t)((c->rsp + 1u) & 31u);
-                c->pc = (uint32_t)((int64_t)c->pc + rel);
-                return;
-            }
-            case 0x22u: {
-                if ((c->rsp & 31u) == 0u) { c->halted = true; return; }
-                c->rsp = (uint8_t)((c->rsp - 1u) & 31u);
-                c->pc = c->rstack[bidx(c->bank, c->rsp)];
-                return;
-            }
-            case 0x20u: {
-                int32_t rn = fetch_bct_imm(s, c), rz = fetch_bct_imm(s, c), rp = fetch_bct_imm(s, c);
-                HwDesc d = ds_pop(c);
-                int32_t r = (d.sgn == 2u) ? rn : (d.sgn == 1u ? rp : rz);
-                c->pc = (uint32_t)((int64_t)c->pc + r);
-                return;
-            }
-            case 0x00u: {
-                uint8_t raw[256]; size_t n = 0;
-                for (;;) {
-                    uint8_t b = soc_rd8(s, c->pc++);
-                    if (n < sizeof(raw)) raw[n++] = b;
-                    if ((b & 0xC0u) == 0x00u || (b & 0xC0u) == 0xC0u) break;
-                }
-                TjsStreamReader sr; tjs_sr_init(&sr, raw, n, 0);
-                TjsUgr u;
-                if (tjs_ugr_decode_stream(&sr, &u, 0) == TJS_OK) ds_push(c, ugr_to_desc(s, c, &u));
-                else { tjs_ugr_err(&u); ds_push(c, ugr_to_desc(s, c, &u)); }
-                return;
-            }
-            case 0x19u: case 0x1Au: case 0x10u: case 0x12u: case 0x11u: case 0x18u: case 0x04u: {
-                if (op0 == 0x18u) {
-                    HwDesc a = ds_pop(c); TjsUgr ua, ur; desc_to_ugr(s, &a, &ua); tjs_ugr_neg(&ur, &ua);
-                    ds_push(c, ugr_to_desc(s, c, &ur)); return;
-                }
-                HwDesc db = ds_pop(c), da = ds_pop(c);
-                TjsUgr ua, ub, ur;
-                if (!desc_to_ugr(s, &da, &ua) || !desc_to_ugr(s, &db, &ub)) {
-                    if (op0 == 0x1Au) { ds_push(c, mk_w32_desc(da.vptr - db.vptr)); return; }
-                    if (op0 == 0x19u) { ds_push(c, mk_w32_desc(da.vptr + db.vptr)); return; }
-                    ds_push(c, mk_w32_desc(0u)); return;
-                }
-                if (op0 == 0x04u)      { int8_t cmp = 0; tjs_ugr_cmp(&ua, &ub, &cmp); tjs_ugr_from_i64(&ur, cmp, 0, 1); }
-                else if (op0 == 0x19u) tjs_ugr_add(&ur, &ua, &ub);
-                else if (op0 == 0x1Au) tjs_ugr_sub(&ur, &ua, &ub);
-                else if (op0 == 0x10u) tjs_ugr_mod(&ur, &ua, &ub);
-                else if (op0 == 0x12u) tjs_ugr_div(&ur, &ua, &ub);
-                else                   tjs_ugr_mul(&ur, &ua, &ub); /* 0x11 */
-                ds_push(c, ugr_to_desc(s, c, &ur));
-                return;
-            }
-            default:
-                fprintf(stderr, "[tn20k_sim] Core %d illegal 1B op 0x%02X @ 0x%08X\n", c->cid, op0, c->pc - 1u);
-                c->last_trap = 4u; /* TRAP_ILLEGAL */ c->halted = true;
-                return;
-        }
+    int pops = op_stack_need(op0, op1);
+    int32_t im[3] = { 1, 0, 0 };
+    if (pops >= 0) {
+        int nimm = (op0 == 0x20u) ? 3 :
+                   (op0 == 0x29u || op0 == 0x05u || op0 == 0x06u || op0 == 0x21u ||
+                    (op0 == 0x52u && (op1 & 0x0Cu) == 0x04u) || (op0 == 0x60u && op1 == 0x29u) ||
+                    (op0 == 0x62u && op1 != 0x01u && op1 != 0x06u) || (op0 == 0x6Au && op1 == 0x2Au)) ? 1 : 0;
+        for (int i = 0; i < nimm; i++) if (!fetch_bct_imm(s, c, &im[i])) { pops = -1; break; }
     }
+    if (pops < 0) {
+        fprintf(stderr, "[tn20k_sim] Core %d illegal op 0x%02X 0x%02X @ 0x%08X\n", c->cid, op0, op1, op_pc);
+        core_raise(c, TRAP_ILLEGAL);
+        return;
+    }
+    if ((int)c->sp < pops || (int)c->sp + op_stack_growth(op0, op1) > SIM_STACK_CELLS) { core_raise(c, TRAP_STACK); return; }
+    uint32_t rel_pc = (uint32_t)((int64_t)c->pc + im[0]);
 
-    if ((op0 & 0xC0u) == 0x40u) {
-        uint8_t op1 = soc_rd8(s, c->pc++);
-        if (op0 == 0x66u && op1 == 0x04u) {
-            uint32_t v = (uint32_t)soc_rd8(s, c->pc) | ((uint32_t)soc_rd8(s, c->pc+1) << 8) |
-                         ((uint32_t)soc_rd8(s, c->pc+2) << 16) | ((uint32_t)soc_rd8(s, c->pc+3) << 24);
-            c->pc += 4u; ds_push(c, mk_w32_desc(v)); return;
+    switch (op0) {
+        case 0x2Au: c->halted = true; return;
+        case 0x28u: return;
+        case 0x29u: if (c->trap_vec != 0u) core_enter_trap(c, (uint8_t)(im[0] & 0x7F)); return;
+        case 0x24u: push_i64(s, c, 0); return;
+        case 0x25u: push_i64(s, c, 1); return;
+        case 0x26u: push_i64(s, c, -1); return;
+        case 0x08u: ds_push(c, ds_peek(c)); return;
+        case 0x0Au: (void)ds_pop(c); return;
+        case 0x02u: { HwDesc b = ds_pop(c), a = ds_pop(c); ds_push(c, b); ds_push(c, a); return; }
+        case 0x09u: ds_push(c, c->dstack[bidx(c->bank, (uint8_t)(c->sp - 2u))]); return;
+        case 0x01u: { HwDesc x = ds_pop(c), y = ds_pop(c), z = ds_pop(c); ds_push(c, y); ds_push(c, x); ds_push(c, z); return; }
+        case 0x05u: ds_push(c, c->lmem[bidx(c->bank, (uint8_t)(c->fp + im[0]))]); return;
+        case 0x06u: c->lmem[bidx(c->bank, (uint8_t)(c->fp + im[0]))] = ds_pop(c); return;
+        case 0x21u:
+            if (c->rsp >= SIM_STACK_CELLS) { core_raise(c, TRAP_STACK); return; }
+            c->rstack[bidx(c->bank, c->rsp)] = mk_w32_desc(c->pc);
+            c->rsp = (uint8_t)((c->rsp + 1u) & 31u); c->pc = rel_pc; return;
+        case 0x22u:
+            if (c->rsp == 0u) { c->halted = true; return; }
+            c->rsp--; c->pc = c->rstack[bidx(c->bank, c->rsp)].vptr; return;
+        case 0x20u: {
+            HwDesc d = ds_pop(c);
+            if (d.sgn == 3u) { core_raise(c, TRAP_DOMAIN); return; }
+            c->pc = (uint32_t)((int64_t)c->pc + (d.sgn == 2u ? im[0] : (d.sgn == 0u ? im[1] : im[2])));
+            return;
         }
-        if (op0 == 0x44u || op0 == 0x45u) {
-            uint8_t op_t = (op1 >> 4) & 3u;
-            if (op_t == 1u) {
+        case 0x00u: {
+            uint8_t raw[TJS_UGR_MAX_STREAM]; size_t n = 0;
+            for (;;) {
+                uint8_t b = soc_rd8(s, c->pc++);
+                if (n == sizeof(raw)) { core_raise(c, TRAP_ILLEGAL); return; }
+                raw[n++] = b;
+                if ((b & 0xC0u) == 0x00u || (b & 0xC0u) == 0xC0u) break;
+            }
+            TjsStreamReader sr; tjs_sr_init(&sr, raw, n, 0);
+            TjsUgr u;
+            if (tjs_ugr_decode_stream(&sr, &u, 0) == TJS_OK) (void)push_raw_ugr(s, c, &u);
+            else core_raise(c, TRAP_ILLEGAL);
+            return;
+        }
+        case 0x44u: case 0x45u:
+            if (op1 == 0x18u) {
                 HwDesc a = ds_pop(c);
-                uint32_t v = (op0 == 0x45u) ? (uint32_t)soc_rd8(s, a.vptr) : soc_rd32(s, c->cid, a.vptr);
-                ds_push(c, mk_w32_desc(v));
-            } else if (op_t == 2u) {
+                ds_push(c, mk_w32_desc((op0 == 0x45u) ? (uint32_t)soc_rd8(s, a.vptr) : soc_rd32(s, c->cid, a.vptr)));
+            } else {
                 HwDesc a = ds_pop(c), v = ds_pop(c);
                 if (op0 == 0x45u) soc_wr8(s, a.vptr, (uint8_t)(v.vptr & 0xFFu));
                 else              soc_wr32(s, c->cid, a.vptr, v.vptr);
             }
             return;
+        case 0x4Au: {
+            HwDesc b = c->dstack[bidx(c->bank, (uint8_t)(c->sp - 1u))], a = c->dstack[bidx(c->bank, (uint8_t)(c->sp - 2u))];
+            if (op1 == 0x14u) { push_i64(s, c, (int64_t)c->sp); return; }      /* DEPTH */
+            if (op1 == 0x08u) { ds_push(c, a); ds_push(c, b); return; }        /* DUP2 */
+            c->sp = (uint8_t)(c->sp - 2u);
+            if (op1 == 0x22u) ds_push(c, b);                                   /* NIP */
+            else if (op1 == 0x21u) { ds_push(c, b); ds_push(c, a); ds_push(c, b); } /* TUCK */
+            return;                                                            /* DROP2 */
         }
-        if (op0 == 0x69u) {
+        case 0x60u:
+            if (op1 == 0x29u) { /* ENTER */
+                if (im[0] < 0 || (int32_t)c->ltop + im[0] > SIM_STACK_CELLS) { core_raise(c, TRAP_STACK); return; }
+                TjsUgr z; tjs_ugr_zero(&z);
+                c->fp = c->ltop;
+                for (int32_t i = 0; i < im[0]; i++) c->lmem[bidx(c->bank, c->ltop++)] = ugr_to_desc(s, c, &z);
+            } else if (op1 == 0x2Au) {
+                c->ltop = c->fp;
+            } else if (op1 == 0x09u) { /* R.PUSH */
+                if (c->rsp >= SIM_STACK_CELLS) { core_raise(c, TRAP_STACK); return; }
+                c->rstack[bidx(c->bank, c->rsp)] = ds_pop(c); c->rsp = (uint8_t)((c->rsp + 1u) & 31u);
+            } else { /* R.PEEK, R.POP */
+                if (c->rsp == 0u) { core_raise(c, TRAP_STACK); return; }
+                ds_push(c, c->rstack[bidx(c->bank, (uint8_t)(c->rsp - 1u))]);
+                if (op1 == 0x0Au) c->rsp--;
+            }
+            return;
+        case 0x61u: {
+            if (op1 == 0x04u) break;
+            HwDesc d = ds_pop(c);
+            bool err = (d.flg & DESC_ERR) != 0u;
+            if (op1 == 0x05u) { push_i64(s, c, d.blen); return; }
+            bool yes = (op1 == 0x02u) ? err : (op1 == 0x00u) ? (!err && d.sgn == 0u) :
+                       (op1 == 0x01u) ? (d.flg & DESC_INT) != 0u : (d.flg & DESC_REAL) != 0u;
+            push_i64(s, c, yes ? 1 : -1);
+            return;
+        }
+        case 0x62u: {
+            if (op1 == 0x00u) { c->pc = rel_pc; return; }
+            HwDesc d = ds_pop(c);
+            bool err = (d.flg & DESC_ERR) != 0u;
+            if (op1 == 0x01u) c->pc = d.vptr;
+            else if (op1 == 0x06u) {
+                if (c->rsp >= SIM_STACK_CELLS) { core_raise(c, TRAP_STACK); return; }
+                c->rstack[bidx(c->bank, c->rsp)] = mk_w32_desc(c->pc); c->rsp = (uint8_t)((c->rsp + 1u) & 31u);
+                c->pc = d.vptr;
+            } else if ((op1 == 0x0Au && !err && d.sgn == 0u) || (op1 == 0x09u && !err && d.sgn != 0u) || (op1 == 0x22u && err))
+                c->pc = rel_pc;
+            return;
+        }
+        case 0x66u: {
+            if (op1 == 0x04u) { ds_push(c, mk_w32_desc((uint32_t)soc_rd8(s, c->pc) | ((uint32_t)soc_rd8(s, c->pc+1) << 8) |
+                                    ((uint32_t)soc_rd8(s, c->pc+2) << 16) | ((uint32_t)soc_rd8(s, c->pc+3) << 24))); c->pc += 4u; return; }
+            TjsUgr u;
+            if (op1 == 0x2Au) tjs_ugr_err(&u); else tjs_ugr_from_i64(&u, 0, (op1 == 0x01u) ? 1 : -1, 1);
+            (void)push_raw_ugr(s, c, &u);
+            return;
+        }
+        case 0x68u:
+            if (op1 == 0x28u) { push_i64(s, c, c->alu_lim); return; }
+            if (op1 == 0x21u) { ds_push(c, mk_w32_desc(c->vheap_top - c->vheap_base)); return; }
+            break;
+        case 0x69u: {
             if (op1 == 0x10u) { /* W32.FROM.BCT */
                 HwDesc da = ds_pop(c); TjsUgr u; int64_t iv = 0;
-                if (desc_to_ugr(s, &da, &u) && tjs_int_to_i64(&u.nr, &iv)) ds_push(c, mk_w32_desc((uint32_t)iv));
-                else ds_push(c, mk_w32_desc(da.vptr));
+                if (!desc_to_ugr(s, &da, &u)) core_raise(c, TRAP_ILLEGAL);
+                else if (!int_operand(&u, &iv)) core_raise(c, TRAP_DOMAIN);
+                else ds_push(c, mk_w32_desc((uint32_t)iv));
                 return;
             }
-            if (op1 == 0x11u) { /* BCT.FROM.W32 */
-                HwDesc da = ds_pop(c); TjsUgr u;
-                tjs_ugr_from_i64(&u, (int64_t)(int32_t)da.vptr, 0, 1);
-                ds_push(c, ugr_to_desc(s, c, &u));
-                return;
-            }
-            HwDesc db = ds_pop(c), da = ds_pop(c);
-            uint32_t a = da.vptr, b = db.vptr, r = 0u;
+            if (op1 == 0x11u) { push_i64(s, c, (int64_t)(int32_t)ds_pop(c).vptr); return; } /* BCT.FROM.W32 */
+            uint32_t b = ds_pop(c).vptr, a = ds_pop(c).vptr, r;
             switch (op1) {
                 case 0x01u: r = a + b; break;
                 case 0x02u: r = a - b; break;
@@ -612,42 +859,12 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
                 case 0x06u: r = (a << 8) | (b & 0xFFu); break;
                 case 0x08u: r = a ^ b; break;
                 case 0x09u: r = a << (b & 31u); break;
-                case 0x0Au: r = a >> (b & 31u); break;
-                default: break;
+                default:    r = a >> (b & 31u); break;
             }
             ds_push(c, mk_w32_desc(r));
             return;
         }
-        if (op0 == 0x62u) {
-            if (op1 == 0x00u) { int32_t rel = fetch_bct_imm(s, c); c->pc = (uint32_t)((int64_t)c->pc + rel); return; }
-            if (op1 == 0x01u) { c->pc = ds_pop(c).vptr; return; }
-            if (op1 == 0x06u) {
-                uint32_t tgt = ds_pop(c).vptr;
-                c->rstack[bidx(c->bank, c->rsp)] = c->pc; c->rsp = (uint8_t)((c->rsp + 1u) & 31u);
-                c->pc = tgt; return;
-            }
-            if (op1 == 0x0Au || op1 == 0x09u) {
-                int32_t rel = fetch_bct_imm(s, c);
-                HwDesc d = ds_pop(c);
-                bool is_z = ((d.flg & DESC_ERR) == 0u) && (d.sgn == 0u);
-                if ((op1 == 0x0Au && is_z) || (op1 == 0x09u && !is_z)) c->pc = (uint32_t)((int64_t)c->pc + rel);
-                return;
-            }
-            return;
-        }
-        if (op0 == 0x60u) {
-            if (op1 == 0x29u) { int32_t n = fetch_bct_imm(s, c); c->fp = c->ltop; c->ltop = (uint8_t)((c->ltop + n) & 31u); }
-            else if (op1 == 0x2Au) { c->ltop = c->fp; }
-            return;
-        }
-        if (op0 == 0x61u && op1 == 0x04u) {
-            HwDesc d = ds_pop(c); TjsUgr u, ur;
-            desc_to_ugr(s, &d, &u);
-            tjs_ugr_from_i64(&ur, (int64_t)tjs_int_trit_len(&u.nr), 0, 1);
-            ds_push(c, ugr_to_desc(s, c, &ur));
-            return;
-        }
-        if (op0 == 0x6Au) {
+        case 0x6Au:
             switch (op1) {
                 case 0x01u: c->trap_vec = ds_pop(c).vptr; c->irq_en = (c->trap_vec != 0u); break;
                 case 0x02u: ds_push(c, mk_w32_desc(c->trap_vec)); break;
@@ -669,13 +886,13 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
                     c->pc = c->epc; c->sp = c->esp; c->rsp = c->ersp; c->fp = c->efp; c->ltop = c->eltop; c->bank = c->ebank;
                     c->irq_en = true;
                     break;
+                case 0x2Au: core_raise(c, (uint8_t)(im[0] & 0x0F)); break; /* TRAP n */
                 default: break;
             }
             return;
-        }
-        fprintf(stderr, "[tn20k_sim] Core %d illegal 2B op 0x%02X 0x%02X @ 0x%08X\n", c->cid, op0, op1, c->pc - 2u);
-        c->last_trap = 4u; /* TRAP_ILLEGAL */ c->halted = true;
+        default: break;
     }
+    exec_ugr_op(s, c, op0, op1, pops, im[0]);
 }
 
 static bool load_bootrom_hex(Tn20kSoc *s, const char *path) {
@@ -753,6 +970,7 @@ int main(int argc, char **argv) {
     if (uart_tjs) {
         size_t sz = 0; uint8_t *blob = read_file_all(uart_tjs, &sz);
         if (!blob || sz < 256u || memcmp(blob, "TJS0", 4) != 0) { fprintf(stderr, "tn20k_sim: invalid UART '%s'\n", uart_tjs); return 1; }
+        if (blob[6] != 0u || blob[7] != 6u) { fprintf(stderr, "tn20k_sim: '%s' is for ISA v%u.%u, but this SoC runs v0.6\n", uart_tjs, blob[6], blob[7]); return 1; }
         s->gpio_in |= 0x8000u;
         uint32_t entry_off = rd_le32(blob + 0x0Cu), code_off = rd_le32(blob + 0x10u), code_sz = rd_le32(blob + 0x14u);
         uint32_t c1_field  = rd_le32(blob + 0x70u);

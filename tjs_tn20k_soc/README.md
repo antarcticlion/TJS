@@ -20,9 +20,9 @@
 - `fw/tjs_tn20k_regs.h`：`TJSBEATOS` 向け C99 MMIO ドライバヘッダ（厳密オフセット検証済）
 - `bootrom/`：
   - `build_bootrom.py`：TJS 4 KB BootROM アセンブラ＆両経路自己検証シミュレータ
-  - `bootrom.hex` / `bootrom.lst`：**675 バイト BootROM**（QSPI `0x3010_0000` `"TJS0"` 自動検出→DMA-L Ch0→SDRAM ロード＆Core 1 起動、および S2 押下／Flash 空時の UART0 `'TJ'` バイナリローダ）
+  - `bootrom.hex` / `bootrom.lst`：**767 バイト BootROM**（QSPI `0x3010_0000` `"TJS0"` 自動検出→ISA v0.6 の版検査（合わなければ `VER?` を表示して UART ローダへ）→DMA-L Ch0→SDRAM ロード＆Core 1 起動、および S2 押下／Flash 空時の UART0 `'TJ'` バイナリローダ）
 - `tools/tjs_uart_boot.py`：ホスト PC から BL616 USB-UART 経由で `.tjs`／生バイナリを転送・実行するアップローダ
-- `rtl/core/`：Theory v1.0 準拠 3t 演算器（5 モジュール）＋ `tjs_bignum_160.v`＋ `tjs_ucode_rom_dp.v`（354 uop・共有 True Dual-Port 2 BSRAM）＋ `tjs_core_3t_wb.v`（v0.5：8バンク二重スタックHWコンテキスト切替＋`OP_SYS`＋`CTX.GET/SET`＋`W32.XOR/SHL/SHR`＋v0.4：64bit `TjsDesc`・V-Heap 48t UGR・`JMP.IND`/`CALL.IND`・`LOAD.B`/`STORE.B`・多バイト BCT 分岐・`W32.*`）
+- `rtl/core/`：3t 演算器（5 モジュール。`tjs_trit_shifter.v` は v0.8 からコアでは使わず、シフトはコア内のストリームエンジンが処理）＋ `tjs_bignum_160.v`＋ `tjs_ucode_rom_dp.v`（597 語・共有 True Dual-Port 2 BSRAM）＋ `tjs_core_3t_wb.v`（v0.8：ISA v0.6 の全命令、未定義符号の `TRAP_ILLEGAL`、スタックの不足・超過（1 バンク 31 段）の `TRAP_STACK`、除算の事前約分、自動丸め。回路の増加量は【未測定】＋v0.5：8バンク二重スタックHWコンテキスト切替＋`OP_SYS`＋`CTX.GET/SET`＋`W32.XOR/SHL/SHR`＋v0.4：64bit `TjsDesc`・V-Heap 48t UGR・`JMP.IND`/`CALL.IND`・`LOAD.B`/`STORE.B`・多バイト BCT 分岐・`W32.*`）
 - `rtl/soc/`：
   - `tjs_tn20k_board_top.v`（**Gowin EDA 実機合成トップ**：rPLL・IOBUF・GW2AR-18 内蔵 SDRAM マジックポート接続）
   - `tjs_tn20k_clk_rst.v`（27→54 MHz `rPLL`［VCO=864 MHz］＋180°位相 `O_sdram_clk`＋リセット同期）

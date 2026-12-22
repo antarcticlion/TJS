@@ -1,16 +1,23 @@
 // =============================================================================
-// tjs_core_3t_wb.v (v0.7 — Pure-BCT ISA v0.5 + W32<->BCT Bridge) — 3-Trit TJS Native SMP CPU Core (Full V-Heap 48t UGR)
+// tjs_core_3t_wb.v (v0.8 — Pure-BCT ISA v0.6 + W32<->BCT Bridge) — 3-Trit TJS Native SMP CPU Core (Full V-Heap 48t UGR)
 // Target: Tang Nano 20K (GW2AR-18) — Dual-Core SMP, Wishbone B4
 //
 // Upgrades in v0.3 (Option A: Full Arbitrary-Length UGR & V-Heap Hardware):
 //   - True 64-bit TjsDesc D-Stack & L-Mem ({flags[7:0], sign[7:0], len[15:0], v_ptr[31:0]})
 //   - Inline <=4B stream optimization + Wishbone V-Heap bump allocator (>4B streams)
 //   - 16 x 160-bit SSRAM Work Register File + 160-bit Bignum/DSP Engine (tjs_bignum_160)
-//   - Shared True Dual-Port UGR Microcode ROM (354 uops: ADD/SUB/MUL/DIV/INV/NORM2/
-//     CMP/CONJ/NEG/ABS/SGN/RE/IM/NUM/DEN/PACK/UNPACK/IDIV/IREM/MOD/DIVMOD/GCD/ROUND.N/T)
+//   - Shared True Dual-Port UGR Microcode ROM (597 uops: ADD/SUB/MUL/DIV/INV/NORM2/
+//     CMP/CONJ/NEG/ABS/SGN/RE/IM/NUM/DEN/PACK/UNPACK/IDIV/IREM/MOD/DIVMOD/GCD/ROUND.N/T/Q)
 //   - Full self-contained 1D BCT stream OP_LIT_S + bare-metal LIT.W32 (0x66, 0x04)
-//   - Frozen Theory v1.0: Bochvar NaN (THY-001), DETP/DETN mask (THY-002), domain traps
-//     (THY-003/004/007), balanced MOD/GCD (THY-006/008), canonical D>0/0x00 (THY-009)
+//   - Bochvar NaN (THY-001), DETP/DETN mask (THY-002), domain traps (THY-003/004/007),
+//     balanced MOD/GCD (THY-006/008), canonical D>0/0x00 (THY-009)
+//
+// ISA v0.6:
+//   - TLA, shifts and TRIT.LEN stream whole operands, one byte per cycle when inline
+//   - A value may use up to 33 bytes (99 trits) per component; beyond that -> TRAP_DIGIT_LIMIT
+//   - Undefined encodings -> TRAP_ILLEGAL, too few operands -> TRAP_STACK
+//   - Each bank holds 31 D-Stack cells, 31 R-Stack cells and 31 locals; exceeding one -> TRAP_STACK
+//   - A trap restores the D-Stack pointer the instruction started with (as tjs_vm.c does)
 // =============================================================================
 `timescale 1ns/1ps
 
@@ -61,18 +68,19 @@ module tjs_core_3t_wb #(
     localparam [7:0] DESC_INT    = 8'h04;
     localparam [7:0] DESC_REAL   = 8'h08;
 
-    // ---- 1. Private Core Memories (64-bit TjsDesc D-Stack & L-Mem, 32-bit R-Stack) ----
+    // ---- 1. Private Core Memories (64-bit TjsDesc D-Stack, L-Mem & R-Stack) ----
     reg [63:0] dstack [0:255];
-    reg [31:0] rstack [0:255];
+    reg [63:0] rstack [0:255]; // Return PC in [31:0], or a descriptor from R.PUSH
     reg [63:0] lmem   [0:255];
 
     // 16 x 160-bit Work Register File (inferred as Gowin SSRAM: 2.5 Kb)
     (* syn_ramstyle = "distributed_ram" *) reg signed [159:0] ureg [0:15];
-    // 64-byte UGR 1D BCT Stream Buffer (inferred as Gowin SSRAM: 0.5 Kb)
-    (* syn_ramstyle = "distributed_ram" *) reg [7:0] ugr_buf [0:63];
+    // 128-byte UGR 1D BCT Stream Buffer (3 components x 33 bytes; inferred as Gowin SSRAM: 1 Kb)
+    (* syn_ramstyle = "distributed_ram" *) reg [7:0] ugr_buf [0:127];
 
     reg [31:0] pc_r;
     reg [7:0]  sp_r;
+    reg [7:0]  sp0_r;      // sp_r at the start of the instruction, restored by raise_trap
     reg [7:0]  rsp_r;
     reg [7:0]  fp_r;
     reg [7:0]  ltop_r;
@@ -91,49 +99,106 @@ module tjs_core_3t_wb #(
     // V-Heap Bump Allocator & ALU Digit Limit CSRs
     reg [31:0] vheap_base_r;
     reg [31:0] vheap_top_r;
-    reg [7:0]  alu_lim_bytes_r; // Default 16 (48 trits = 1 long snack)
+    reg [15:0] alu_lim_bytes_r; // Default 16 (48 trits = 1 long snack)
     reg signed [2:0] ovf_pol_r; // Default -1 (POL_TRAP)
 
     assign dbg_halted_o = halted_r | dbg_halt_req_i | (~run_en_i);
     assign dbg_pc_o     = pc_r;
     assign dbg_sp_fp_o  = {8'd0, fp_r, 8'd0, sp_r};
 
-    // ---- 2. Instantiated 3-Trit Stream ALU (Bochvar TLA) & 12-Trit Shifter ----
-    reg        alu_clear_r, alu_sub_r, alu_msb_r, alu_step_r;
-    reg  [7:0] alu_a_r, alu_b_r;
-    wire [7:0] alu_add, alu_min, alu_max, alu_mul, alu_cons, alu_neg, alu_detp, alu_detn;
-    wire [1:0] alu_carry, alu_sign_add, alu_sign_cmp;
-    wire       alu_nan, alu_pow3;
-    wire [7:0] alu_bcnt, alu_ctz;
+    // ---- 2. Stream Engine: TLA, trit shifts and TRIT.LEN over whole BCT integers ----
+    // One output byte per cycle; an operand byte in the V-Heap adds one Wishbone read.
+    // Output byte j is trits [p, p+2] of A with p = 3*(se_aidx-1) + se_tsh for shifts, else A[j] op B[j].
+    localparam [3:0] SE_MIN  = 4'd0;
+    localparam [3:0] SE_MAX  = 4'd1;
+    localparam [3:0] SE_MUL  = 4'd2;
+    localparam [3:0] SE_CONS = 4'd3;
+    localparam [3:0] SE_ADD3 = 4'd4;
+    localparam [3:0] SE_NEG  = 4'd5;
+    localparam [3:0] SE_DETP = 4'd6;
+    localparam [3:0] SE_DETN = 4'd7;
+    localparam [3:0] SE_SHF  = 4'd8;
+    localparam [3:0] SE_TLEN = 4'd9;
+    localparam [9:0] MAX_COMP_BYTES = 10'd33; // 99 trits always fit in the 160-bit registers
 
-    tjs_stream_alu u_alu (
+    reg  [3:0]         se_op_r;
+    reg  [63:0]        se_a_r, se_b_r;      // Operand descriptors
+    reg  signed [10:0] se_aidx_r;           // Next byte index in A (negative = below the operand)
+    reg  [9:0]         se_j_r, se_n_r;      // Output byte index and count
+    reg  [6:0]         se_w_r;              // DETP / DETN width in trits
+    reg  [1:0]         se_tsh_r;            // Shift within a byte pair, 0..2 trits
+    reg                se_prime_r;          // First shift step only loads se_prev_r
+    reg  [5:0]         se_prev_r;
+    reg  [7:0]         se_a_byte_r, se_b_byte_r;
+    reg                se_a_ok_r, se_b_ok_r;
+    reg  [6:0]         se_last_r;           // Index, value and sign of the top non-zero output byte
+    reg  [5:0]         se_top_r;
+    reg  [1:0]         se_sgn_r;
+
+    function [7:0] inl_byte;
+        input [31:0] v;
+        input [1:0]  i;
+        begin
+            inl_byte = (i == 2'd0) ? v[7:0] : (i == 2'd1) ? v[15:8] : (i == 2'd2) ? v[23:16] : v[31:24];
+        end
+    endfunction
+    function [1:0] tribble_msb; // Number of trits up to the highest non-zero one
+        input [5:0] v;
+        begin
+            tribble_msb = (v[5:4] != 2'b00) ? 2'd3 : (v[3:2] != 2'b00) ? 2'd2 : (v[1:0] != 2'b00) ? 2'd1 : 2'd0;
+        end
+    endfunction
+    function [1:0] trit_add3; // a + b mod 3, balanced
+        input [1:0] a, b;
+        begin
+            trit_add3[0] = (a[0] & ~b[0] & ~b[1]) | (b[0] & ~a[0] & ~a[1]) | (a[1] & b[1]);
+            trit_add3[1] = (a[1] & ~b[0] & ~b[1]) | (b[1] & ~a[0] & ~a[1]) | (a[0] & b[0]);
+        end
+    endfunction
+
+    wire        se_is_un_w  = (se_op_r >= SE_NEG);
+    wire        se_a_in_w   = !se_aidx_r[10] && (se_aidx_r[9:0] < se_a_r[41:32]);
+    wire        se_b_in_w   = !se_is_un_w && (se_j_r < se_b_r[41:32]);
+    wire        se_a_rd_w   = se_a_in_w && !se_a_r[56] && !se_a_ok_r;
+    wire        se_b_rd_w   = se_b_in_w && !se_b_r[56] && !se_b_ok_r;
+    wire [31:0] se_adr_w    = se_a_rd_w ? (se_a_r[31:0] + {22'd0, se_aidx_r[9:0]}) : (se_b_r[31:0] + {22'd0, se_j_r});
+    wire [7:0]  se_wb_byte_w = inl_byte(wb_dat_i, se_adr_w[1:0]);
+    wire [7:0]  se_a_w = !se_a_in_w ? 8'd0 : (se_a_r[56] ? inl_byte(se_a_r[31:0], se_aidx_r[1:0]) : se_a_byte_r);
+    wire [7:0]  se_b_w = !se_b_in_w ? 8'd0 : (se_b_r[56] ? inl_byte(se_b_r[31:0], se_j_r[1:0])    : se_b_byte_r);
+
+    wire [7:0] alu_min, alu_max, alu_mul, alu_cons, alu_neg;
+    tjs_stream_alu u_alu ( // Combinational TLA outputs only; the streaming state stays cleared
         .clk(clk), .rst_n(rst_n),
-        .clear_stream(alu_clear_r), .sub_mode(alu_sub_r),
-        .is_msb_byte(alu_msb_r), .step_en(alu_step_r),
-        .byte_a(alu_a_r), .byte_b(alu_b_r),
-        .res_add(alu_add), .res_min(alu_min), .res_max(alu_max), .res_mul(alu_mul),
-        .res_cons(alu_cons), .res_neg(alu_neg), .res_detp(alu_detp), .res_detn(alu_detn),
-        .carry_reg(alu_carry), .sign_add_reg(alu_sign_add), .sign_cmp_reg(alu_sign_cmp),
-        .nan_sticky(alu_nan), .byte_cnt_reg(alu_bcnt), .pow3_ok_reg(alu_pow3), .ctz_trits_reg(alu_ctz)
+        .clear_stream(1'b1), .sub_mode(1'b0), .is_msb_byte(1'b0), .step_en(1'b0),
+        .byte_a({2'b01, se_a_w[5:0]}), .byte_b({2'b01, se_b_w[5:0]}),
+        .res_add(), .res_min(alu_min), .res_max(alu_max), .res_mul(alu_mul),
+        .res_cons(alu_cons), .res_neg(alu_neg), .res_detp(), .res_detn(),
+        .carry_reg(), .sign_add_reg(), .sign_cmp_reg(),
+        .nan_sticky(), .byte_cnt_reg(), .pow3_ok_reg(), .ctz_trits_reg()
     );
-
-    reg  [23:0] sh_data_r;
-    reg  [3:0]  sh_k_r;
-    reg         sh_dir_r;
-    wire [23:0] sh_res_w;
-    wire        sh_nan_w;
-
-    tjs_trit_shifter u_shifter (
-        .data_in(sh_data_r), .shift_k(sh_k_r), .dir_right(sh_dir_r),
-        .mode_strm(1'b0), .data_out(sh_res_w), .nan_out(sh_nan_w)
-    );
+    wire [5:0] se_add3_w = {trit_add3(se_a_w[5:4], se_b_w[5:4]), trit_add3(se_a_w[3:2], se_b_w[3:2]), trit_add3(se_a_w[1:0], se_b_w[1:0])};
+    // Trits of this byte inside the DETP / DETN width
+    wire [9:0] se_wleft_w = {3'd0, se_w_r} - ((se_j_r << 1) + se_j_r);
+    wire [2:0] se_dmask_w = {(se_wleft_w >= 10'd3), (se_wleft_w >= 10'd2), 1'b1};
+    wire [1:0] se_fill_w  = (se_op_r == SE_DETP) ? 2'b01 : 2'b10;
+    wire [2:0] se_anz_w   = {|se_a_w[5:4], |se_a_w[3:2], |se_a_w[1:0]};
+    wire [5:0] se_det_w   = {se_anz_w[2] ? se_a_w[5:4] : (se_dmask_w[2] ? se_fill_w : 2'b00),
+                             se_anz_w[1] ? se_a_w[3:2] : (se_dmask_w[1] ? se_fill_w : 2'b00),
+                             se_anz_w[0] ? se_a_w[1:0] : se_fill_w};
+    wire [11:0] se_pair_w = {se_a_w[5:0], se_prev_r} >> {se_tsh_r, 1'b0};
+    wire [5:0] se_out_w   = (se_op_r == SE_MIN)  ? alu_min[5:0]  : (se_op_r == SE_MAX)  ? alu_max[5:0] :
+                            (se_op_r == SE_MUL)  ? alu_mul[5:0]  : (se_op_r == SE_CONS) ? alu_cons[5:0] :
+                            (se_op_r == SE_ADD3) ? se_add3_w     : (se_op_r == SE_NEG)  ? alu_neg[5:0] :
+                            (se_op_r == SE_SHF)  ? se_pair_w[5:0] : se_det_w;
+    wire [1:0] se_out_sgn_w = (se_out_w[5:4] != 2'b00) ? se_out_w[5:4] : (se_out_w[3:2] != 2'b00) ? se_out_w[3:2] : se_out_w[1:0];
+    wire [9:0] se_tlen_w  = ((se_j_r << 1) + se_j_r) + {8'd0, tribble_msb(se_a_w[5:0])};
 
     // ---- 3. Instantiated 160-Bit Signed Bignum & 18x18 DSP Engine ----
     reg                bn_start_r;
     reg  [3:0]         bn_op_r;
     reg  signed [159:0] bn_a_r, bn_b_r;
     reg  [5:0]         bn_trib_r;
-    wire               bn_done_w, bn_div0_w, bn_nan_w;
+    wire               bn_done_w, bn_div0_w, bn_nan_w, bn_ovf_w;
     wire signed [159:0] bn_res_w, bn_rem_w;
     wire [5:0]         bn_trib_out_w;
 
@@ -141,7 +206,7 @@ module tjs_core_3t_wb #(
         .clk(clk), .rst_n(rst_n),
         .start_i(bn_start_r), .op_i(bn_op_r),
         .a_i(bn_a_r), .b_i(bn_b_r), .tribble_i(bn_trib_r),
-        .done_o(bn_done_w), .div_zero_o(bn_div0_w), .nan_o(bn_nan_w),
+        .done_o(bn_done_w), .div_zero_o(bn_div0_w), .nan_o(bn_nan_w), .ovf_o(bn_ovf_w),
         .res_o(bn_res_w), .rem_o(bn_rem_w), .tribble_o(bn_trib_out_w)
     );
 
@@ -158,6 +223,7 @@ module tjs_core_3t_wb #(
     // ---- 4. Top-of-Stack 64-bit Descriptor Unpack Helpers ----
     // Banked stack addressing: {bank_r[2:0], ptr[4:0]} -> 8 isolated 32-entry hardware banks!
     wire [7:0]  ds_idx_sp   = {bank_r, sp_r[4:0]};
+    wire [7:0]  ds_idx_p1   = {bank_r, (sp_r[4:0] + 5'd1)};
     wire [7:0]  ds_idx_m1   = {bank_r, (sp_r[4:0] - 5'd1)};
     wire [7:0]  ds_idx_m2   = {bank_r, (sp_r[4:0] - 5'd2)};
     wire [7:0]  ds_idx_m3   = {bank_r, (sp_r[4:0] - 5'd3)};
@@ -177,6 +243,9 @@ module tjs_core_3t_wb #(
     wire        tos_is_err  = tos_flags[1];
     wire        tos_is_int  = tos_flags[2];
     wire        tos_is_real = tos_flags[3];
+    wire        nos_is_err  = nos_desc[57];
+    wire        nos_is_int  = nos_desc[58];
+    wire [63:0] rtos_desc   = rstack[rs_idx_m1];
 
     // Fast inline 1-byte/4-byte trit-len & small signed value helper for O(1) TRIT.LEN & shifts
     wire [5:0]  inl_b0 = tos_vptr[5:0];
@@ -184,8 +253,7 @@ module tjs_core_3t_wb #(
     wire [5:0]  inl_b2 = (tos_blen >= 16'd3) ? tos_vptr[21:16] : 6'd0;
     wire [5:0]  inl_b3 = (tos_blen >= 16'd4) ? tos_vptr[29:24] : 6'd0;
     wire [1:0]  im0, im1, im2, im3;
-    wire signed [4:0] id0;
-    tjs_tribble_codec u_im0 (.tribble_in(inl_b0), .bin_in_s5(5'd0), .bin_out_s5(id0), .tribble_nan(), .tribble_sign(), .ctz_trits(), .msb_pos(im0), .is_single_p1(), .tribble_out());
+    tjs_tribble_codec u_im0 (.tribble_in(inl_b0), .bin_in_s5(5'd0), .bin_out_s5(),    .tribble_nan(), .tribble_sign(), .ctz_trits(), .msb_pos(im0), .is_single_p1(), .tribble_out());
     tjs_tribble_codec u_im1 (.tribble_in(inl_b1), .bin_in_s5(5'd0), .bin_out_s5(),    .tribble_nan(), .tribble_sign(), .ctz_trits(), .msb_pos(im1), .is_single_p1(), .tribble_out());
     tjs_tribble_codec u_im2 (.tribble_in(inl_b2), .bin_in_s5(5'd0), .bin_out_s5(),    .tribble_nan(), .tribble_sign(), .ctz_trits(), .msb_pos(im2), .is_single_p1(), .tribble_out());
     tjs_tribble_codec u_im3 (.tribble_in(inl_b3), .bin_in_s5(5'd0), .bin_out_s5(),    .tribble_nan(), .tribble_sign(), .ctz_trits(), .msb_pos(im3), .is_single_p1(), .tribble_out());
@@ -193,11 +261,131 @@ module tjs_core_3t_wb #(
     wire [4:0] inl_trit_len = (im3 != 2'd0) ? (5'd9 + {3'd0, im3}) :
                               (im2 != 2'd0) ? (5'd6 + {3'd0, im2}) :
                               (im1 != 2'd0) ? (5'd3 + {3'd0, im1}) : {3'd0, im0};
-    wire [5:0] inl_tlen_bct;
-    tjs_tribble_codec u_tlen_c (.tribble_in(6'd0), .bin_in_s5(inl_trit_len), .bin_out_s5(),
-                                .tribble_nan(), .tribble_sign(), .ctz_trits(), .msb_pos(), .is_single_p1(), .tribble_out(inl_tlen_bct));
 
-    // ---- 5. Microcode Decoder & 2-Level Return Stack ----
+    // Shift count / DETP width from TOS: inline integers directly, a V-Heap integer is beyond any useful count
+    wire signed [31:0] tos_int_w = bct_inl_to_w32(tos_vptr);
+    wire        tos_int_neg  = tos_is_inl ? tos_int_w[31] : (tos_sgn8 == 8'd2);
+    wire [8:0]  tos_cnt_w    = (!tos_is_inl || tos_int_w > 32'sd341) ? 9'd341 : tos_int_w[8:0]; // 341 bytes or more: out of range anyway
+    wire        sh_is_tos    = (op1_r[3:2] == 2'b00);
+    wire [8:0]  sh_imm_w     = ($signed(imm_r) > 32'sd341) ? 9'd341 : imm_r[8:0];
+    wire [8:0]  sh_cnt_w     = sh_is_tos ? tos_cnt_w : ((op1_r[3:2] == 2'b01) ? sh_imm_w : 9'd1);
+    wire        sh_neg_w     = sh_is_tos ? tos_int_neg : (op1_r[3:2] == 2'b01 && imm_r[31]);
+    wire [63:0] sh_a_desc    = sh_is_tos ? nos_desc : tos_desc;
+    wire [7:0]  sh_a_idx     = sh_is_tos ? ds_idx_m2 : ds_idx_m1;
+    // Whole bytes and remaining trits of the shift (unit: .T = 1 trit, .M = 3 trits, .Y = 6 trits)
+    wire [8:0]  sh_div3_w    = sh_cnt_w / 9'd3;
+    wire [1:0]  sh_mod3_w    = sh_cnt_w - (sh_div3_w * 9'd3);
+    wire [9:0]  sh_bytes_w   = (op1_r[5:4] == 2'b10) ? {1'b0, sh_div3_w} : (op1_r[5:4] == 2'b00) ? {1'b0, sh_cnt_w} : {sh_cnt_w, 1'b0};
+    wire [1:0]  sh_trits_w   = (op1_r[5:4] == 2'b10) ? sh_mod3_w : 2'd0;
+    wire        sh_right_w   = (op1_r[1:0] == 2'b01);
+    wire [9:0]  sh_up_w      = sh_bytes_w + {9'd0, (sh_trits_w != 2'd0)}; // Left shift rounded up to bytes
+
+    // Operands needed on the D-Stack by each instruction; op_ok_w = 0 for an undefined encoding
+    reg        op_ok_w;
+    reg  [1:0] op_need_w;
+    always @(*) begin
+        op_ok_w   = 1'b1;
+        op_need_w = 2'd0;
+        if (!op_is_2b_r) begin
+            case (op0_r)
+                OP_HALT, OP_NOP, OP_SYS, OP_RET, OP_CALL, OP_LIT_N1, OP_LIT_0, OP_LIT_P1, OP_LIT_S, OP_LOAD_L: ;
+                OP_BR3, OP_DROP, OP_DUP, OP_STORE_L, OP_NEG: op_need_w = 2'd1;
+                OP_OVER, OP_SWAP, OP_CMP, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_TLA_MIN, OP_TLA_MAX, OP_TLA_MUL: op_need_w = 2'd2;
+                OP_ROT:  op_need_w = 2'd3;
+                default: op_ok_w = 1'b0;
+            endcase
+        end else begin
+            case (op0_r)
+                OP2_MEM_D, OP2_MEM_B: begin
+                    op_ok_w   = (op1_r == 8'h18) || (op1_r == 8'h28);
+                    op_need_w = (op1_r == 8'h18) ? 2'd1 : 2'd2;
+                end
+                OP2_STK_EXT: begin
+                    op_ok_w   = (op1_r == 8'h08) || (op1_r == 8'h0A) || (op1_r == 8'h22) || (op1_r == 8'h21) || (op1_r == 8'h14);
+                    op_need_w = (op1_r == 8'h14) ? 2'd0 : 2'd2;
+                end
+                OP2_ARITH_EXT: begin
+                    op_ok_w   = (op1_r == 8'h04) || (op1_r == 8'h05) || (op1_r == 8'h06) || (op1_r == 8'h02);
+                    op_need_w = 2'd2;
+                end
+                OP2_SHIFT: begin
+                    op_ok_w   = (op1_r[7:6] == 2'b00) && (op1_r[5:4] != 2'b11) && (op1_r[3:2] != 2'b11) &&
+                                (op1_r[1:0] == 2'b01 || op1_r[1:0] == 2'b10);
+                    op_need_w = sh_is_tos ? 2'd2 : 2'd1;
+                end
+                OP2_TLA_BIN: begin
+                    op_ok_w   = (op1_r == 8'h00) || (op1_r == 8'h01) || (op1_r == 8'h05) || (op1_r == 8'h06);
+                    op_need_w = 2'd2;
+                end
+                OP2_TLA_UNARY: begin op_ok_w = (op1_r == 8'h08); op_need_w = 2'd1; end
+                OP2_UGR_COMP: begin
+                    op_ok_w   = (op1_r == 8'h29) || (op1_r == 8'h21) || (op1_r == 8'h25) || (op1_r == 8'h09) || (op1_r == 8'h01) || (op1_r == 8'h02);
+                    op_need_w = (op1_r == 8'h01) ? 2'd3 : 2'd1;
+                end
+                OP2_UGR_ROUND: begin
+                    op_ok_w   = (op1_r == 8'h00) || (op1_r == 8'h01) || (op1_r == 8'h02);
+                    op_need_w = (op1_r == 8'h00) ? 2'd1 : 2'd2;
+                end
+                OP2_UGR_UNARY: begin
+                    op_ok_w   = (op1_r == 8'h00) || (op1_r == 8'h01) || (op1_r == 8'h02) || (op1_r == 8'h04) || (op1_r == 8'h06);
+                    op_need_w = 2'd1;
+                end
+                OP2_FLOW_FRM: begin
+                    op_ok_w   = (op1_r == 8'h29) || (op1_r == 8'h2A) || (op1_r == 8'h09) || (op1_r == 8'h08) || (op1_r == 8'h0A);
+                    op_need_w = (op1_r == 8'h09) ? 2'd1 : 2'd0;
+                end
+                OP2_FLOW_PRED: begin
+                    op_ok_w   = (op1_r == 8'h00) || (op1_r == 8'h01) || (op1_r == 8'h02) || (op1_r == 8'h04) || (op1_r == 8'h05) || (op1_r == 8'h06);
+                    op_need_w = 2'd1;
+                end
+                OP2_FLOW_EXT: begin
+                    op_ok_w   = (op1_r == 8'h00) || (op1_r == 8'h01) || (op1_r == 8'h06) || (op1_r == 8'h0A) || (op1_r == 8'h09) || (op1_r == 8'h22);
+                    op_need_w = (op1_r == 8'h00) ? 2'd0 : 2'd1;
+                end
+                OP2_LIT_EXT: op_ok_w = (op1_r == 8'h01) || (op1_r == 8'h02) || (op1_r == 8'h2A) || (op1_r == 8'h04);
+                OP2_SYS_LIMGC: begin
+                    op_ok_w   = (op1_r == 8'h2A) || (op1_r == 8'h28) || (op1_r == 8'h29) || (op1_r == 8'h21);
+                    op_need_w = (op1_r == 8'h2A || op1_r == 8'h29) ? 2'd1 : 2'd0;
+                end
+                OP2_SYS_DBG: begin
+                    op_ok_w   = (op1_r == 8'h01) || (op1_r == 8'h02) || (op1_r == 8'h04) || (op1_r == 8'h05) || (op1_r == 8'h06) ||
+                                (op1_r == 8'h08) || (op1_r == 8'h09) || (op1_r == 8'h0A) || (op1_r == 8'h10) || (op1_r == 8'h11);
+                    op_need_w = (op1_r == 8'h10 || op1_r == 8'h11) ? 2'd1 : 2'd2;
+                end
+                OP2_SYS_TRAP: begin
+                    op_ok_w   = (op1_r == 8'h01) || (op1_r == 8'h02) || (op1_r == 8'h04) || (op1_r == 8'h05) || (op1_r == 8'h10) || (op1_r == 8'h11) ||
+                                (op1_r == 8'h12) || (op1_r == 8'h14) || (op1_r == 8'h20) || (op1_r == 8'h21) || (op1_r == 8'h22) || (op1_r == 8'h29) || (op1_r == 8'h2A);
+                    op_need_w = (op1_r == 8'h01 || op1_r == 8'h20 || op1_r == 8'h21 || op1_r == 8'h22) ? 2'd1 : 2'd0;
+                end
+                default: op_ok_w = 1'b0;
+            endcase
+        end
+    end
+
+    // Net D-Stack growth. The 5-bit pointers cannot tell 32 cells from 0, so 31 is the most a bank can hold.
+    reg  [1:0] op_grow_w;
+    always @(*) begin
+        op_grow_w = 2'd0;
+        if (!op_is_2b_r) begin
+            case (op0_r)
+                OP_LIT_N1, OP_LIT_0, OP_LIT_P1, OP_LIT_S, OP_LOAD_L, OP_DUP, OP_OVER: op_grow_w = 2'd1;
+                default: ;
+            endcase
+        end else begin
+            case ({op0_r, op1_r})
+                {OP2_STK_EXT, 8'h08}, {OP2_UGR_COMP, 8'h02}: op_grow_w = 2'd2; // DUP2, UNPACK
+                {OP2_STK_EXT, 8'h21}, {OP2_STK_EXT, 8'h14}, {OP2_FLOW_FRM, 8'h08}, {OP2_FLOW_FRM, 8'h0A},
+                {OP2_LIT_EXT, 8'h01}, {OP2_LIT_EXT, 8'h02}, {OP2_LIT_EXT, 8'h2A}, {OP2_LIT_EXT, 8'h04},
+                {OP2_SYS_LIMGC, 8'h28}, {OP2_SYS_LIMGC, 8'h21}, {OP2_SYS_TRAP, 8'h02}, {OP2_SYS_TRAP, 8'h10},
+                {OP2_SYS_TRAP, 8'h11}, {OP2_SYS_TRAP, 8'h12}, {OP2_SYS_TRAP, 8'h14}: op_grow_w = 2'd1;
+                default: ;
+            endcase
+        end
+    end
+    wire ds_full_w = ({1'b0, sp_r[4:0]} + {4'd0, op_grow_w}) > 6'd31;
+    wire rs_full_w = (rsp_r[4:0] == 5'd31);
+
+    // ---- 5. Microcode Decoder & 4-Level Return Stack ----
     wire [3:0]  u_op    = ucode_insn_i[31:28];
     wire [3:0]  u_rd    = ucode_insn_i[27:24];
     wire [3:0]  u_ra    = ucode_insn_i[23:20];
@@ -222,8 +410,15 @@ module tjs_core_3t_wb #(
     localparam [3:0] UOP_TRAP     = 4'hE;
     localparam [3:0] UOP_DONE     = 4'hF;
 
-    reg [9:0] uret_stk [0:1];
+    localparam [3:0] J_NAN = 4'd1; // UOP_JMP sub-op
+    localparam [3:0] P_RAW = 4'd1; // UOP_PACK_RES sub-ops (see tjs_ucode_rom_dp.v)
+    localparam [3:0] P_TRY = 4'd2;
+    localparam [3:0] P_W32 = 4'd3;
+    localparam [9:0] UPC_AUTO_ROUND = 10'h3A0;
+
+    reg [9:0] uret_stk [0:3];
     reg [1:0] uret_sp_r;
+    wire [1:0] uret_top_w = uret_sp_r - 2'd1; // Wraps to 3 when all four levels are in use
     reg       u_nan_r;
     reg [3:0] u_rd_lat_r;
     reg       u_alu_is_div_r;
@@ -235,9 +430,9 @@ module tjs_core_3t_wb #(
     localparam [4:0] S_FETCH_IMM   = 5'd3;
     localparam [4:0] S_FETCH_LITS  = 5'd4;  // Fetch 1D BCT UGR stream for OP_LIT_S
     localparam [4:0] S_EXEC        = 5'd5;
-    localparam [4:0] S_TLA_LOOP    = 5'd6;
+    localparam [4:0] S_STREAM      = 5'd6;  // Stream engine: one output byte per step
     localparam [4:0] S_WB_MEM      = 5'd7;
-    localparam [4:0] S_SHIFT_WB    = 5'd8;
+    localparam [4:0] S_STREAM_FIN  = 5'd8;  // Canonical length, tag and digit limit
     localparam [4:0] S_UCODE_FTCH  = 5'd9;
     localparam [4:0] S_UCODE_EXEC  = 5'd10;
     localparam [4:0] S_UCODE_ALU   = 5'd11;
@@ -250,6 +445,7 @@ module tjs_core_3t_wb #(
     localparam [4:0] S_PACK_COMMIT = 5'd16;
     localparam [4:0] S_VHEAP_WR    = 5'd17;
     localparam [4:0] S_HALT        = 5'd18;
+    localparam [4:0] S_ENTER       = 5'd19; // Zero one local per cycle
 
     reg [4:0]  st_r;
     reg [7:0]  op0_r, op1_r;
@@ -257,8 +453,9 @@ module tjs_core_3t_wb #(
     reg [31:0] imm_r;
     reg signed [31:0] br3_off_n_r, br3_off_z_r, br3_off_p_r;
     reg [1:0]  imm_idx_r;
-    reg [23:0] tla_a_r, tla_b_r, tla_res_r;
-    reg [2:0]  tla_iter_r;
+    reg [1:0]  br3_idx_r;
+    reg        imm_bad_r;        // Immediate longer than 4 bytes or not a BCT integer
+    reg [7:0]  enter_cnt_r;
     reg        wb_is_load_r;
     reg        wb_is_byte_r;
     reg [1:0]  wb_rd_lane_r;
@@ -267,8 +464,8 @@ module tjs_core_3t_wb #(
     // Unpack / Pack / LIT.S Stream Sub-State
     reg        unpk_to_b_r;      // 0 -> R0..2, 1 -> R3..5
     reg [63:0] unpk_desc_r;
-    reg [5:0]  strm_idx_r;
-    reg [5:0]  strm_len_r;
+    reg [6:0]  strm_idx_r;
+    reg [6:0]  strm_len_r;
     reg [1:0]  comp_idx_r;       // 0=Nr, 1=Ni, 2=D
     reg [7:0]  comp_blen_r;
     reg [7:0]  cur_byte_r;
@@ -277,30 +474,44 @@ module tjs_core_3t_wb #(
     reg        lits_ni_nz_r;
     reg        vheap_from_lits_r;
     reg [31:0] vheap_dst_r;
-    reg [5:0]  vheap_widx_r;
+    reg [6:0]  vheap_widx_r;
     reg [7:0]  pack_flags_r;
     reg [7:0]  pack_sgn_r;
     reg signed [159:0] enc_cur_r;
     reg [1:0]  enc_end_comp_r;   // 0=int, 1=gauss_int, 2=general_frac
+    reg [3:0]  pack_mode_r;      // P_RAW, P_TRY or 0
+    reg [9:0]  pack_fail_r;      // Microcode target for P_TRY
+    reg        pack_over_r;      // A component exceeds SET.LIM
+    reg [6:0]  pack_tlen_r [0:2]; // Trit length of Nr, Ni, D (read by U_LDS)
+    wire       pack_over_w = (alu_lim_bytes_r != 16'd0) && ({8'd0, comp_blen_r} >= alu_lim_bytes_r) &&
+                             (pack_mode_r != P_RAW) && (ovf_pol_r != 3'sd2);
 
     // Extract Wishbone read byte at arbitrary address[1:0]
     wire [7:0] wb_rd_byte_pc  = (pc_r[1:0] == 2'd0) ? wb_dat_i[7:0]   :
                                 (pc_r[1:0] == 2'd1) ? wb_dat_i[15:8]  :
                                 (pc_r[1:0] == 2'd2) ? wb_dat_i[23:16] : wb_dat_i[31:24];
-    wire [31:0] unpk_wb_addr  = unpk_desc_r[31:0] + {26'd0, strm_idx_r};
-    wire [31:0] vheap_cur_adr = vheap_dst_r + {26'd0, vheap_widx_r};
+    wire [31:0] unpk_wb_addr  = unpk_desc_r[31:0] + {25'd0, strm_idx_r};
+    wire [31:0] vheap_cur_adr = vheap_dst_r + {25'd0, vheap_widx_r};
     wire [7:0] wb_rd_byte_unp = (unpk_wb_addr[1:0] == 2'd0) ? wb_dat_i[7:0]   :
                                 (unpk_wb_addr[1:0] == 2'd1) ? wb_dat_i[15:8]  :
                                 (unpk_wb_addr[1:0] == 2'd2) ? wb_dat_i[23:16] : wb_dat_i[31:24];
 
     wire signed [4:0] bct_s5;
     wire [1:0] bct_byte_sgn;
+    wire       bct_nan;
+    wire signed [31:0] bct_s32 = {{27{bct_s5[4]}}, bct_s5};
     tjs_tribble_codec u_imm_dec (
         .tribble_in(wb_rd_byte_pc[5:0]), .bin_in_s5(5'd0), .bin_out_s5(bct_s5),
-        .tribble_nan(), .tribble_sign(bct_byte_sgn), .ctz_trits(), .msb_pos(), .is_single_p1(), .tribble_out()
+        .tribble_nan(bct_nan), .tribble_sign(bct_byte_sgn), .ctz_trits(), .msb_pos(), .is_single_p1(), .tribble_out()
     );
 
-    // ISA v0.4 Opcodes
+    wire signed [31:0] imm_next_w = (imm_idx_r == 2'd0) ? bct_s32 :
+                                    (imm_idx_r == 2'd1) ? (imm_acc_r + bct_s32 * 32'sd27) :
+                                    (imm_idx_r == 2'd2) ? (imm_acc_r + bct_s32 * 32'sd729) :
+                                                          (imm_acc_r + bct_s32 * 32'sd19683);
+    wire       imm_err_w  = bct_nan || wb_rd_byte_pc[7] || (imm_idx_r == 2'd3 && wb_rd_byte_pc[6]);
+
+    // ISA v0.6 Opcodes
     localparam OP_HALT       = 8'h2A; localparam OP_NOP        = 8'h28;
     localparam OP_SYS        = 8'h29;
     localparam OP_RET        = 8'h22; localparam OP_BR3        = 8'h20;
@@ -323,6 +534,7 @@ module tjs_core_3t_wb #(
     localparam OP2_SYS_DBG   = 8'h69; localparam OP2_UGR_UNARY = 8'h5A;
     localparam OP2_UGR_COMP  = 8'h58; localparam OP2_UGR_ROUND = 8'h59;
     localparam OP2_SHIFT     = 8'h52; localparam OP2_ARITH_EXT = 8'h51;
+    localparam OP2_STK_EXT   = 8'h4A;
     localparam OP2_TLA_UNARY = 8'h56; localparam OP2_TLA_BIN   = 8'h54;
 
     // Helper: construct a 64-bit inline descriptor
@@ -336,7 +548,19 @@ module tjs_core_3t_wb #(
         end
     endfunction
 
-    // ISA v0.5 Hardware Bridge: 4-byte BCT inline integer <-> 32-bit binary W32
+    // Canonical descriptor of a small integer (|v| <= 265720, 1..4 BCT bytes)
+    function [63:0] mk_int_desc;
+        input signed [31:0] v;
+        reg [31:0] b;
+        begin
+            b = w32_to_bct_inl(v);
+            mk_int_desc = {DESC_INLINE|DESC_INT|DESC_REAL, (v == 32'sd0) ? 8'd0 : (v[31] ? 8'd2 : 8'd1),
+                           (b[31:24] != 8'd0) ? 16'd4 : (b[23:16] != 8'd0) ? 16'd3 : (b[15:8] != 8'd0) ? 16'd2 : 16'd1, b};
+        end
+    endfunction
+    localparam [63:0] ERR_DESC = {DESC_INLINE|DESC_ERR, 8'd3, 16'd1, 32'h0000_00C0};
+
+    // Hardware Bridge (since ISA v0.5): 4-byte BCT inline integer <-> 32-bit binary W32
     function signed [31:0] bct_trb_val;
         input [5:0] trb;
         reg signed [3:0] t0, t1, t2;
@@ -410,7 +634,7 @@ module tjs_core_3t_wb #(
             last_trap_o <= code;
             if (trap_vec_r != 32'd0) begin
                 epc_r    <= pc_r;
-                esp_r    <= sp_r[4:0];
+                esp_r    <= sp0_r[4:0]; // Operands stay on the D-Stack for the handler
                 ersp_r   <= rsp_r[4:0];
                 efp_r    <= fp_r[4:0];
                 eltop_r  <= ltop_r[4:0];
@@ -425,8 +649,73 @@ module tjs_core_3t_wb #(
                 pc_r     <= trap_vec_r;
                 st_r     <= S_IDLE;
             end else begin
+                sp_r     <= sp0_r;
                 halted_r <= 1'b1;
                 st_r     <= S_HALT;
+            end
+        end
+    endtask
+
+    task start_ucode;
+        input [9:0] entry;
+        begin
+            u_nan_r    <= 1'b0;
+            uret_sp_r  <= 2'd0;
+            ucode_pc_o <= entry;
+            st_r       <= S_UCODE_FTCH;
+        end
+    endtask
+
+    task push_desc; // Push one descriptor and finish the instruction
+        input [63:0] d;
+        begin
+            dstack[ds_idx_sp] <= d;
+            sp_r <= sp_r + 8'd1;
+            st_r <= S_IDLE;
+        end
+    endtask
+
+    task start_stream;
+        input [3:0]         op;
+        input [63:0]        a, b;
+        input signed [10:0] aidx;
+        input [9:0]         n;
+        begin
+            se_op_r    <= op;
+            se_a_r     <= a;    se_b_r    <= b;
+            se_aidx_r  <= aidx; se_j_r    <= 10'd0; se_n_r <= n;
+            se_a_ok_r  <= 1'b0; se_b_ok_r <= 1'b0;
+            se_prime_r <= (op == SE_SHF);
+            se_prev_r  <= 6'd0;
+            se_last_r  <= 7'd0; se_top_r  <= 6'd0; se_sgn_r <= 2'b00;
+            st_r       <= S_STREAM;
+        end
+    endtask
+
+    // TLA with two operands (a w for DETP / DETN); an ERR operand wins over TRAP_DOMAIN (THY-001 / THY-003)
+    task exec_tla_bin;
+        input [3:0] op;
+        begin
+            sp_r <= sp_r - 8'd2;
+            if (tos_is_err || nos_is_err) begin
+                dstack[ds_idx_m2] <= ERR_DESC;
+                sp_r <= sp_r - 8'd1; st_r <= S_IDLE;
+            end else if (!tos_is_int || !nos_is_int) begin
+                raise_trap(4'd5);
+            end else if (op != SE_DETP && op != SE_DETN) begin
+                start_stream(op, nos_desc, tos_desc, 11'sd0, (nos_desc[41:32] > tos_desc[41:32]) ? nos_desc[41:32] : tos_desc[41:32]);
+            end else if (tos_int_neg) begin
+                raise_trap(4'd5);
+            end else if (tos_cnt_w > 9'd99) begin
+                raise_trap(4'd2); // The result always has exactly w trits
+            end else if (tos_cnt_w == 9'd0) begin
+                if (nos_desc[55:48] != 8'd0) raise_trap(4'd5);
+                else begin sp_r <= sp_r - 8'd1; st_r <= S_IDLE; end // 0 with w = 0 stays 0
+            end else if (nos_desc[41:32] > {1'b0, (tos_cnt_w + 9'd2) / 9'd3}) begin
+                raise_trap(4'd5);
+            end else begin
+                se_w_r <= tos_cnt_w[6:0];
+                start_stream(op, nos_desc, tos_desc, 11'sd0, {1'b0, (tos_cnt_w + 9'd2) / 9'd3});
             end
         end
     endtask
@@ -435,6 +724,7 @@ module tjs_core_3t_wb #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n || sw_rst_i) begin
             pc_r              <= (CORE_ID == 0) ? RESET_PC : boot_pc_i;
+            sp0_r             <= 8'd0;
             sp_r              <= 8'd0; rsp_r <= 8'd0; fp_r <= 8'd0; ltop_r <= 8'd0;
             bank_r            <= 3'd0;
             epc_r             <= 32'd0;
@@ -447,35 +737,36 @@ module tjs_core_3t_wb #(
             last_trap_o       <= 4'd0;
             vheap_base_r      <= VHEAP_BASE;
             vheap_top_r       <= 32'd0;
-            alu_lim_bytes_r   <= 8'd16; // 48 trits = 1 long snack
+            alu_lim_bytes_r   <= 16'd16; // 48 trits = 1 long snack
             ovf_pol_r         <= -3'sd1; // POL_TRAP
             ucode_pc_o        <= 10'd0;
             uret_sp_r         <= 2'd0;
-            uret_stk[0]       <= 10'd0; uret_stk[1] <= 10'd0;
+            uret_stk[0]       <= 10'd0; uret_stk[1] <= 10'd0; uret_stk[2] <= 10'd0; uret_stk[3] <= 10'd0;
             u_nan_r           <= 1'b0; u_rd_lat_r <= 4'd0; u_alu_is_div_r <= 1'b0;
             st_r              <= S_IDLE;
             wb_adr_o          <= 32'd0; wb_dat_o <= 32'd0; wb_sel_o <= 4'hF;
             wb_we_o           <= 1'b0;  wb_stb_o <= 1'b0;  wb_cyc_o <= 1'b0;
-            alu_clear_r       <= 1'b0;  alu_sub_r <= 1'b0; alu_msb_r <= 1'b0; alu_step_r <= 1'b0;
-            alu_a_r           <= 8'd0;  alu_b_r   <= 8'd0;
+            se_op_r           <= 4'd0;  se_a_r <= 64'd0; se_b_r <= 64'd0; se_aidx_r <= 11'sd0; se_j_r <= 10'd0; se_n_r <= 10'd0;
+            se_w_r            <= 7'd0;  se_tsh_r <= 2'd0; se_prime_r <= 1'b0; se_prev_r <= 6'd0;
+            se_a_byte_r       <= 8'd0;  se_b_byte_r <= 8'd0; se_a_ok_r <= 1'b0; se_b_ok_r <= 1'b0;
+            se_last_r         <= 7'd0;  se_top_r <= 6'd0; se_sgn_r <= 2'd0;
             bn_start_r        <= 1'b0;  bn_op_r <= 4'd0; bn_a_r <= 160'sd0; bn_b_r <= 160'sd0; bn_trib_r <= 6'd0;
             op0_r             <= 8'd0;  op1_r <= 8'd0; op_is_2b_r <= 1'b0;
             imm_r             <= 32'd0; imm_idx_r <= 2'd0;
             br3_off_n_r       <= 32'sd0; br3_off_z_r <= 32'sd0; br3_off_p_r <= 32'sd0;
-            tla_a_r           <= 24'd0; tla_b_r <= 24'd0; tla_res_r <= 24'd0; tla_iter_r <= 3'd0;
+            br3_idx_r         <= 2'd0;  imm_bad_r <= 1'b0; enter_cnt_r <= 8'd0;
             wb_is_load_r      <= 1'b0;
             wb_is_byte_r      <= 1'b0;
             wb_rd_lane_r      <= 2'd0;
             imm_acc_r         <= 32'sd0;
-            sh_data_r         <= 24'd0; sh_k_r <= 4'd0; sh_dir_r <= 1'b0;
+            pack_mode_r       <= 4'd0;  pack_fail_r <= 10'd0; pack_over_r <= 1'b0;
+            pack_tlen_r[0]    <= 7'd0;  pack_tlen_r[1] <= 7'd0; pack_tlen_r[2] <= 7'd1;
             unpk_to_b_r       <= 1'b0;  unpk_desc_r <= 64'd0;
-            strm_idx_r        <= 6'd0;  strm_len_r <= 6'd0; comp_idx_r <= 2'd0; comp_blen_r <= 8'd0;
+            strm_idx_r        <= 7'd0;  strm_len_r <= 7'd0; comp_idx_r <= 2'd0; comp_blen_r <= 8'd0;
             cur_byte_r        <= 8'd0;  lits_comp_r <= 2'd0; lits_sgn_r <= 2'd0; lits_ni_nz_r <= 1'b0;
-            vheap_from_lits_r <= 1'b0;  vheap_dst_r <= 32'd0; vheap_widx_r <= 6'd0;
+            vheap_from_lits_r <= 1'b0;  vheap_dst_r <= 32'd0; vheap_widx_r <= 7'd0;
             pack_flags_r      <= 8'd0;  pack_sgn_r <= 8'd0; enc_cur_r <= 160'sd0; enc_end_comp_r <= 2'd0;
         end else begin
-            alu_clear_r <= 1'b0;
-            alu_step_r  <= 1'b0;
             bn_start_r  <= 1'b0;
 
             if (dbg_step_pulse_i) step_arm_r <= 1'b1;
@@ -484,6 +775,7 @@ module tjs_core_3t_wb #(
                 S_IDLE: begin
                     wb_cyc_o <= 1'b0;
                     wb_stb_o <= 1'b0;
+                    sp0_r    <= sp_r;
                     if (run_en_i && !halted_r && (!dbg_halt_req_i || step_arm_r)) begin
                         step_arm_r <= 1'b0;
                         if (irq_en_r && ext_irq_i && (trap_vec_r != 32'd0)) begin
@@ -517,6 +809,7 @@ module tjs_core_3t_wb #(
                         wb_cyc_o <= 1'b0;
                         wb_stb_o <= 1'b0;
                         op0_r    <= wb_rd_byte_pc;
+                        imm_bad_r <= 1'b0;
                         pc_r     <= pc_r + 32'd1;
                         if (wb_rd_byte_pc[7:6] == 2'b01) begin
                             op_is_2b_r <= 1'b1;
@@ -524,7 +817,7 @@ module tjs_core_3t_wb #(
                         end else begin
                             op_is_2b_r <= 1'b0;
                             if (wb_rd_byte_pc == OP_LIT_S) begin
-                                strm_len_r  <= 6'd0;
+                                strm_len_r  <= 7'd0;
                                 lits_comp_r <= 2'd0;
                                 lits_sgn_r  <= 2'd0;
                                 lits_ni_nz_r <= 1'b0;
@@ -533,7 +826,7 @@ module tjs_core_3t_wb #(
                                          wb_rd_byte_pc == OP_CALL   || wb_rd_byte_pc == OP_BR3 || wb_rd_byte_pc == OP_SYS) begin
                                 imm_r     <= 32'd0;
                                 imm_acc_r <= 32'sd0;
-                                imm_idx_r <= 2'd0;
+                                imm_idx_r <= 2'd0; br3_idx_r <= 2'd0;
                                 st_r      <= S_FETCH_IMM;
                             end else begin
                                 st_r      <= S_EXEC;
@@ -553,6 +846,7 @@ module tjs_core_3t_wb #(
                         if ((op0_r == OP2_FLOW_EXT && (wb_rd_byte_pc == 8'h00 || wb_rd_byte_pc == 8'h0A ||
                                                        wb_rd_byte_pc == 8'h09 || wb_rd_byte_pc == 8'h22)) ||
                             (op0_r == OP2_FLOW_FRM && wb_rd_byte_pc == 8'h29) ||
+                            (op0_r == OP2_SYS_TRAP && wb_rd_byte_pc == 8'h2A) ||
                             (op0_r == OP2_SHIFT    && wb_rd_byte_pc[3:2] == 2'b01) ||
                             (op0_r == OP2_LIT_EXT  && wb_rd_byte_pc == 8'h04)) begin
                             imm_r     <= 32'd0;
@@ -582,32 +876,25 @@ module tjs_core_3t_wb #(
                             endcase
                             if (imm_idx_r == 2'd3) st_r <= S_EXEC;
                             else imm_idx_r <= imm_idx_r + 2'd1;
+                        end else if (imm_err_w) begin
+                            imm_bad_r <= 1'b1;
+                            st_r      <= S_EXEC;
+                        end else if (wb_rd_byte_pc[6]) begin
+                            // Multi-byte BCT signed integer (1..4 bytes -> -265720..+265720)
+                            imm_acc_r <= imm_next_w;
+                            imm_idx_r <= imm_idx_r + 2'd1;
                         end else if (!op_is_2b_r && op0_r == OP_BR3) begin
-                            case (imm_idx_r)
-                                2'd0: br3_off_n_r <= {{27{bct_s5[4]}}, bct_s5};
-                                2'd1: br3_off_z_r <= {{27{bct_s5[4]}}, bct_s5};
-                                2'd2: br3_off_p_r <= {{27{bct_s5[4]}}, bct_s5};
-                                default: ;
+                            case (br3_idx_r)
+                                2'd0:    br3_off_n_r <= imm_next_w;
+                                2'd1:    br3_off_z_r <= imm_next_w;
+                                default: br3_off_p_r <= imm_next_w;
                             endcase
-                            if (imm_idx_r == 2'd2) st_r <= S_EXEC;
-                            else imm_idx_r <= imm_idx_r + 2'd1;
+                            imm_idx_r <= 2'd0;
+                            br3_idx_r <= br3_idx_r + 2'd1;
+                            if (br3_idx_r == 2'd2) st_r <= S_EXEC;
                         end else begin
-                            // Multi-byte BCT signed integer stream (1..3 bytes -> -9841..+9841)
-                            case (imm_idx_r)
-                                2'd0: imm_acc_r <= {{27{bct_s5[4]}}, bct_s5};
-                                2'd1: imm_acc_r <= imm_acc_r + ({{27{bct_s5[4]}}, bct_s5} * 32'sd27);
-                                default: imm_acc_r <= imm_acc_r + ({{27{bct_s5[4]}}, bct_s5} * 32'sd729);
-                            endcase
-                            if (wb_rd_byte_pc[7:6] == 2'b00 || imm_idx_r == 2'd2) begin
-                                case (imm_idx_r)
-                                    2'd0: imm_r <= {{27{bct_s5[4]}}, bct_s5};
-                                    2'd1: imm_r <= imm_acc_r + ({{27{bct_s5[4]}}, bct_s5} * 32'sd27);
-                                    default: imm_r <= imm_acc_r + ({{27{bct_s5[4]}}, bct_s5} * 32'sd729);
-                                endcase
-                                st_r <= S_EXEC;
-                            end else begin
-                                imm_idx_r <= imm_idx_r + 2'd1;
-                            end
+                            imm_r <= imm_next_w;
+                            st_r  <= S_EXEC;
                         end
                     end
                 end
@@ -621,15 +908,15 @@ module tjs_core_3t_wb #(
                         wb_cyc_o <= 1'b0; wb_stb_o <= 1'b0;
                         pc_r     <= pc_r + 32'd1;
                         ugr_buf[strm_len_r] <= wb_rd_byte_pc;
-                        strm_len_r          <= strm_len_r + 6'd1;
+                        strm_len_r          <= strm_len_r + 7'd1;
 
                         if (lits_comp_r == 2'd0 && bct_byte_sgn != 2'b00) lits_sgn_r <= bct_byte_sgn;
                         if (lits_comp_r == 2'd1 && wb_rd_byte_pc[5:0] != 6'd0) lits_ni_nz_r <= 1'b1;
                         if (wb_rd_byte_pc[7:6] == 2'b11) begin
                             // TAG_ERR
-                            dstack[ds_idx_sp] <= mk_inl_desc(32'h0000_00C0, 16'd1, 8'd3, DESC_INLINE|DESC_ERR);
-                            sp_r         <= sp_r + 8'd1;
-                            st_r         <= S_IDLE;
+                            st_r <= S_EXEC; // Push ERR with the PC already behind the literal
+                        end else if (strm_len_r == 7'd127) begin
+                            raise_trap(4'd2); // Longer than any value the core can hold
                         end else if (wb_rd_byte_pc[7:6] == 2'b10) begin
                             // TAG_NEXT -> advance component (Nr -> Ni -> D)
                             lits_comp_r <= lits_comp_r + 2'd1;
@@ -646,10 +933,15 @@ module tjs_core_3t_wb #(
                 end
 
                 S_EXEC: begin
-                    if (!op_is_2b_r) begin
+                    if (!op_ok_w || imm_bad_r) begin
+                        raise_trap(4'd4); // TRAP_ILLEGAL
+                    end else if (sp_r[4:0] < {3'd0, op_need_w} || ds_full_w) begin
+                        raise_trap(4'd3); // TRAP_STACK
+                    end else if (!op_is_2b_r) begin
                         case (op0_r)
                             OP_HALT:   begin halted_r <= 1'b1; st_r <= S_HALT; end
                             OP_NOP:    st_r <= S_IDLE;
+                            OP_LIT_S:  push_desc(ERR_DESC); // Any other literal goes through S_PACK_COMMIT
                             OP_SYS: begin
                                 if (trap_vec_r != 32'd0) begin
                                     epc_r    <= pc_r;
@@ -688,10 +980,10 @@ module tjs_core_3t_wb #(
                             end
                             OP_LOAD_L:  begin dstack[ds_idx_sp] <= lmem[lm_idx_imm]; sp_r <= sp_r + 8'd1; st_r <= S_IDLE; end
                             OP_STORE_L: begin lmem[lm_idx_imm] <= dstack[ds_idx_m1]; sp_r <= sp_r - 8'd1; st_r <= S_IDLE; end
-                            OP_CALL:    begin rstack[rs_idx_rsp] <= pc_r; rsp_r <= rsp_r + 8'd1; pc_r <= pc_r + imm_r; st_r <= S_IDLE; end
+                            OP_CALL:    if (rs_full_w) raise_trap(4'd3); else begin rstack[rs_idx_rsp] <= {32'd0, pc_r}; rsp_r <= rsp_r + 8'd1; pc_r <= pc_r + imm_r; st_r <= S_IDLE; end
                             OP_RET: begin
                                 if (rsp_r[4:0] == 5'd0) begin halted_r <= 1'b1; st_r <= S_HALT; end
-                                else begin pc_r <= rstack[rs_idx_m1]; rsp_r <= rsp_r - 8'd1; st_r <= S_IDLE; end
+                                else begin pc_r <= rtos_desc[31:0]; rsp_r <= rsp_r - 8'd1; st_r <= S_IDLE; end
                             end
                             OP_BR3: begin
                                 sp_r <= sp_r - 8'd1;
@@ -708,33 +1000,23 @@ module tjs_core_3t_wb #(
                                 end
                             end
                             // ---- Full UGR Microcode Entry Points (Shared Dual-Port ROM) ----
-                            OP_ADD: begin u_nan_r <= 1'b0; uret_sp_r <= 2'd0; ucode_pc_o <= 10'h040; st_r <= S_UCODE_FTCH; end
-                            OP_SUB: begin u_nan_r <= 1'b0; uret_sp_r <= 2'd0; ucode_pc_o <= 10'h058; st_r <= S_UCODE_FTCH; end
-                            OP_MUL: begin u_nan_r <= 1'b0; uret_sp_r <= 2'd0; ucode_pc_o <= 10'h070; st_r <= S_UCODE_FTCH; end
-                            OP_DIV: begin u_nan_r <= 1'b0; uret_sp_r <= 2'd0; ucode_pc_o <= 10'h090; st_r <= S_UCODE_FTCH; end
-                            OP_CMP: begin u_nan_r <= 1'b0; uret_sp_r <= 2'd0; ucode_pc_o <= 10'h0D0; st_r <= S_UCODE_FTCH; end
-                            OP_NEG: begin u_nan_r <= 1'b0; uret_sp_r <= 2'd0; ucode_pc_o <= 10'h118; st_r <= S_UCODE_FTCH; end
-                            OP_MOD: begin u_nan_r <= 1'b0; uret_sp_r <= 2'd0; ucode_pc_o <= 10'h250; st_r <= S_UCODE_FTCH; end
-                            // ---- Fast Inline TLA (THY-001 Bochvar + THY-003 Pure-Int) ----
-                            OP_TLA_MIN, OP_TLA_MAX, OP_TLA_MUL: begin
-                                if (tos_is_err || nos_desc[57]) begin
-                                    dstack[ds_idx_m2] <= mk_inl_desc(32'hC0, 16'd1, 8'd3, DESC_INLINE|DESC_ERR);
-                                    sp_r <= sp_r - 8'd1; st_r <= S_IDLE;
-                                end else if (!tos_is_int || !nos_desc[58]) begin
-                                    raise_trap(4'd5); // THY-003 TRAP_DOMAIN
-                                end else begin
-                                    tla_a_r <= {nos_desc[29:24], nos_desc[21:16], nos_desc[13:8], nos_desc[5:0]};
-                                    tla_b_r <= {tos_vptr[29:24], tos_vptr[21:16], tos_vptr[13:8], tos_vptr[5:0]};
-                                    tla_res_r <= 24'd0; alu_clear_r <= 1'b1; alu_sub_r <= 1'b0; tla_iter_r <= 3'd0;
-                                    st_r <= S_TLA_LOOP;
-                                end
-                            end
+                            OP_ADD: start_ucode(10'h040);
+                            OP_SUB: start_ucode(10'h058);
+                            OP_MUL: start_ucode(10'h070);
+                            OP_DIV: start_ucode(10'h090);
+                            OP_CMP: start_ucode(10'h0D0);
+                            OP_NEG: start_ucode(10'h118);
+                            OP_MOD: start_ucode(10'h250);
+                            // ---- TLA (THY-001 Bochvar + THY-003 Pure-Int) ----
+                            OP_TLA_MIN: exec_tla_bin(SE_MIN);
+                            OP_TLA_MAX: exec_tla_bin(SE_MAX);
+                            OP_TLA_MUL: exec_tla_bin(SE_MUL);
                             default: st_r <= S_IDLE;
                         endcase
                     end else begin
                         // ---- 2-Byte (1-Tryte) Instructions ----
                         if (op0_r == OP2_MEM_D || op0_r == OP2_MEM_B) begin
-                            if (op1_r[5:4] == 2'b01) begin
+                            if (op1_r == 8'h18) begin
                                 // LOAD.D / LOAD.B [TOS] -> Wishbone Read
                                 wb_adr_o     <= {tos_vptr[31:2], 2'b00};
                                 wb_sel_o     <= (op0_r == OP2_MEM_B) ? (4'b0001 << tos_vptr[1:0]) : 4'hF;
@@ -743,7 +1025,7 @@ module tjs_core_3t_wb #(
                                 wb_is_byte_r <= (op0_r == OP2_MEM_B);
                                 wb_rd_lane_r <= tos_vptr[1:0];
                                 st_r         <= S_WB_MEM;
-                            end else if (op1_r[5:4] == 2'b10) begin
+                            end else begin
                                 // STORE.D / STORE.B [TOS] -> Wishbone Write
                                 wb_adr_o     <= {tos_vptr[31:2], 2'b00};
                                 wb_dat_o     <= (op0_r == OP2_MEM_B) ? {4{nos_desc[7:0]}} : nos_desc[31:0];
@@ -753,18 +1035,26 @@ module tjs_core_3t_wb #(
                                 wb_is_byte_r <= (op0_r == OP2_MEM_B);
                                 sp_r         <= sp_r - 8'd2;
                                 st_r         <= S_WB_MEM;
-                            end else st_r <= S_IDLE;
+                            end
                         end else if (op0_r == OP2_SYS_DBG) begin
                             // Bare-metal 32-bit binary MMIO/Address ops (BootROM & TJSBEATOS drivers)
                             if (op1_r != 8'h10 && op1_r != 8'h11) sp_r <= sp_r - 8'd1;
+                            st_r <= S_IDLE;
                             case (op1_r)
-                                8'h10: begin // W32.FROM.BCT (unary: BCT inline -> 32-bit binary W32)
-                                    dstack[ds_idx_m1] <= mk_inl_desc(bct_inl_to_w32(tos_vptr), 16'd4,
-                                        (bct_inl_to_w32(tos_vptr) == 32'd0) ? 8'd0 : 8'd1, DESC_INLINE|DESC_INT|DESC_REAL);
+                                8'h10: begin // W32.FROM.BCT (unary: BCT integer -> low 32 bits)
+                                    if (!tos_is_int)      raise_trap(4'd5);
+                                    else if (!tos_is_inl) start_ucode(10'h3F0);
+                                    else dstack[ds_idx_m1] <= mk_inl_desc(tos_int_w, 16'd4,
+                                             (tos_int_w == 32'd0) ? 8'd0 : 8'd1, DESC_INLINE|DESC_INT|DESC_REAL);
                                 end
-                                8'h11: begin // BCT.FROM.W32 (unary: 32-bit binary W32 -> canonical BCT inline)
-                                    dstack[ds_idx_m1] <= mk_inl_desc(w32_to_bct_inl(tos_vptr), 16'd4,
-                                        (tos_vptr == 32'd0) ? 8'd0 : (tos_vptr[31] ? 8'd2 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
+                                8'h11: begin // BCT.FROM.W32 (unary: signed 32-bit binary W32 -> canonical BCT)
+                                    if ($signed(tos_vptr) >= -32'sd265720 && $signed(tos_vptr) <= 32'sd265720) begin
+                                        dstack[ds_idx_m1] <= mk_int_desc(tos_vptr);
+                                    end else begin
+                                        ureg[6] <= {{128{tos_vptr[31]}}, tos_vptr};
+                                        sp_r    <= sp_r - 8'd1;
+                                        start_ucode(10'h3F8);
+                                    end
                                 end
                                 8'h01: begin // W32.ADD
                                     dstack[ds_idx_m2] <= mk_inl_desc(nos_desc[31:0] + tos_vptr, 16'd4,
@@ -800,40 +1090,93 @@ module tjs_core_3t_wb #(
                                 end
                                 default: ;
                             endcase
+                        end else if (op0_r == OP2_STK_EXT) begin
+                            case (op1_r)
+                                8'h08: begin // DUP2
+                                    dstack[ds_idx_sp] <= nos_desc;
+                                    dstack[ds_idx_p1] <= tos_desc;
+                                    sp_r <= sp_r + 8'd2;
+                                end
+                                8'h0A: sp_r <= sp_r - 8'd2; // DROP2
+                                8'h22: begin dstack[ds_idx_m2] <= tos_desc; sp_r <= sp_r - 8'd1; end // NIP
+                                8'h21: begin // TUCK
+                                    dstack[ds_idx_m2] <= tos_desc;
+                                    dstack[ds_idx_m1] <= nos_desc;
+                                    dstack[ds_idx_sp] <= tos_desc;
+                                    sp_r <= sp_r + 8'd1;
+                                end
+                                default: begin dstack[ds_idx_sp] <= mk_int_desc({27'd0, sp_r[4:0]}); sp_r <= sp_r + 8'd1; end // DEPTH
+                            endcase
                             st_r <= S_IDLE;
                         end else if (op0_r == OP2_LIT_EXT) begin
                             if (op1_r == 8'h01)      dstack[ds_idx_sp] <= mk_inl_desc(32'h0000_0180, 16'd2, 8'd3, DESC_INLINE); // +i
                             else if (op1_r == 8'h02) dstack[ds_idx_sp] <= mk_inl_desc(32'h0000_0280, 16'd2, 8'd3, DESC_INLINE); // -i
                             else if (op1_r == 8'h2A) dstack[ds_idx_sp] <= mk_inl_desc(32'h0000_00C0, 16'd1, 8'd3, DESC_INLINE|DESC_ERR);
-                            else if (op1_r == 8'h04) dstack[ds_idx_sp] <= mk_inl_desc(imm_r, 16'd4, 8'd1, DESC_INLINE|DESC_INT|DESC_REAL); // LIT.W32
+                            else if (op1_r == 8'h04) dstack[ds_idx_sp] <= mk_inl_desc(imm_r, 16'd4, (imm_r == 32'd0) ? 8'd0 : 8'd1, DESC_INLINE|DESC_INT|DESC_REAL); // LIT.W32
                             sp_r <= sp_r + 8'd1; st_r <= S_IDLE;
                         end else if (op0_r == OP2_FLOW_EXT) begin
                             if (op1_r == 8'h00) pc_r <= pc_r + imm_r;
                             else if (op1_r == 8'h01) begin pc_r <= tos_vptr; sp_r <= sp_r - 8'd1; end // JMP.IND
-                            else if (op1_r == 8'h06) begin rstack[rs_idx_rsp] <= pc_r; rsp_r <= rsp_r + 8'd1; pc_r <= tos_vptr; sp_r <= sp_r - 8'd1; end // CALL.IND
+                            else if (op1_r == 8'h06 && rs_full_w) raise_trap(4'd3);
+                            else if (op1_r == 8'h06) begin rstack[rs_idx_rsp] <= {32'd0, pc_r}; rsp_r <= rsp_r + 8'd1; pc_r <= tos_vptr; sp_r <= sp_r - 8'd1; end // CALL.IND
                             else if (op1_r == 8'h0A) begin sp_r <= sp_r - 8'd1; if (!tos_is_err && tos_sgn8 == 8'd0) pc_r <= pc_r + imm_r; end
                             else if (op1_r == 8'h09) begin sp_r <= sp_r - 8'd1; if (!tos_is_err && tos_sgn8 != 8'd0) pc_r <= pc_r + imm_r; end
                             else if (op1_r == 8'h22) begin sp_r <= sp_r - 8'd1; if (tos_is_err) pc_r <= pc_r + imm_r; end
                             st_r <= S_IDLE;
                         end else if (op0_r == OP2_FLOW_FRM) begin
-                            if (op1_r == 8'h29) begin fp_r <= ltop_r; ltop_r <= ltop_r + imm_r[7:0]; end
-                            else if (op1_r == 8'h2A) ltop_r <= fp_r;
                             st_r <= S_IDLE;
+                            case (op1_r)
+                                8'h29: begin // ENTER n (locals start as 0)
+                                    if (imm_r[31] || imm_r[30:0] + {26'd0, ltop_r[4:0]} > 31'd31) raise_trap(4'd3);
+                                    else begin
+                                        fp_r        <= ltop_r;
+                                        enter_cnt_r <= imm_r[7:0];
+                                        if (imm_r[7:0] != 8'd0) st_r <= S_ENTER;
+                                    end
+                                end
+                                8'h2A: ltop_r <= fp_r; // LEAVE
+                                8'h09: if (rs_full_w) raise_trap(4'd3); else begin rstack[rs_idx_rsp] <= tos_desc; rsp_r <= rsp_r + 8'd1; sp_r <= sp_r - 8'd1; end // R.PUSH
+                                default: begin // R.PEEK (0x08), R.POP (0x0A)
+                                    if (rsp_r[4:0] == 5'd0) raise_trap(4'd3);
+                                    else begin
+                                        push_desc(rtos_desc);
+                                        if (op1_r == 8'h0A) rsp_r <= rsp_r - 8'd1;
+                                    end
+                                end
+                            endcase
                         end else if (op0_r == OP2_FLOW_PRED) begin
-                            if (op1_r == 8'h04)      dstack[ds_idx_m1] <= mk_inl_desc({26'd0, inl_tlen_bct}, 16'd1, (inl_trit_len!=0 ? 8'd1 : 8'd0), DESC_INLINE|DESC_INT|DESC_REAL);
-                            else if (op1_r == 8'h05) dstack[ds_idx_m1] <= mk_inl_desc({16'd0, tos_blen}, 16'd4, 8'd1, DESC_INLINE|DESC_INT|DESC_REAL);
+                            st_r <= S_IDLE;
+                            if (op1_r == 8'h04) begin // TRIT.LEN of Nr
+                                if (tos_is_int && tos_is_inl) dstack[ds_idx_m1] <= mk_int_desc({27'd0, inl_trit_len});
+                                else if (tos_is_err)          dstack[ds_idx_m1] <= mk_int_desc(32'sd0);
+                                else begin
+                                    sp_r <= sp_r - 8'd1;
+                                    start_stream(SE_TLEN, tos_desc, 64'd0, 11'sd0, 10'd0);
+                                    if (tos_is_int) begin // The top byte alone decides
+                                        se_aidx_r <= {1'b0, tos_blen[9:0]} - 11'd1;
+                                        se_j_r    <= tos_blen[9:0] - 10'd1;
+                                    end
+                                end
+                            end
+                            else if (op1_r == 8'h05) dstack[ds_idx_m1] <= mk_int_desc({16'd0, tos_blen});
                             else if (op1_r == 8'h00) dstack[ds_idx_m1] <= mk_inl_desc((!tos_is_err && tos_sgn8==8'd0) ? 32'd1 : 32'd2, 16'd1, (!tos_is_err && tos_sgn8==8'd0)?8'd1:8'd2, DESC_INLINE|DESC_INT|DESC_REAL);
                             else if (op1_r == 8'h02) dstack[ds_idx_m1] <= mk_inl_desc(tos_is_err ? 32'd1 : 32'd2, 16'd1, tos_is_err?8'd1:8'd2, DESC_INLINE|DESC_INT|DESC_REAL);
                             else if (op1_r == 8'h01) dstack[ds_idx_m1] <= mk_inl_desc(tos_is_int ? 32'd1 : 32'd2, 16'd1, tos_is_int?8'd1:8'd2, DESC_INLINE|DESC_INT|DESC_REAL);
                             else if (op1_r == 8'h06) dstack[ds_idx_m1] <= mk_inl_desc(tos_is_real ? 32'd1 : 32'd2, 16'd1, tos_is_real?8'd1:8'd2, DESC_INLINE|DESC_INT|DESC_REAL);
-                            st_r <= S_IDLE;
                         end else if (op0_r == OP2_SYS_LIMGC) begin
-                            if (op1_r == 8'h2A) begin alu_lim_bytes_r <= (id0 <= 5'sd0) ? 8'd0 : {3'd0, id0}; sp_r <= sp_r - 8'd1; end
-                            else if (op1_r == 8'h28) begin dstack[ds_idx_sp] <= mk_inl_desc({24'd0, alu_lim_bytes_r}, 16'd1, 8'd1, DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end
-                            else if (op1_r == 8'h29) begin ovf_pol_r <= id0[2:0]; sp_r <= sp_r - 8'd1; end
-                            else if (op1_r == 8'h21) begin dstack[ds_idx_sp] <= mk_inl_desc(vheap_top_r, 16'd4, 8'd1, DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end
                             st_r <= S_IDLE;
+                            if (op1_r == 8'h2A) begin // SET.LIM (<= 0: no limit)
+                                alu_lim_bytes_r <= tos_int_neg ? 16'd0 : (tos_is_inl ? tos_int_w[15:0] : 16'hFFFF);
+                                sp_r <= sp_r - 8'd1;
+                            end
+                            else if (op1_r == 8'h28) push_desc(mk_int_desc({16'd0, alu_lim_bytes_r})); // GET.LIM
+                            else if (op1_r == 8'h29) begin // SET.POL (-1..+2)
+                                if (!tos_is_int || !tos_is_inl || tos_int_w < -32'sd1 || tos_int_w > 32'sd2) raise_trap(4'd5);
+                                else begin ovf_pol_r <= tos_int_w[2:0]; sp_r <= sp_r - 8'd1; end
+                            end
+                            else if (op1_r == 8'h21) begin dstack[ds_idx_sp] <= mk_inl_desc(vheap_top_r, 16'd4, (vheap_top_r == 32'd0) ? 8'd0 : 8'd1, DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end
                         end else if (op0_r == OP2_SYS_TRAP) begin
+                            st_r <= S_IDLE;
                             case (op1_r)
                                 8'h01: begin trap_vec_r <= tos_vptr; irq_en_r <= (tos_vptr != 32'd0); sp_r <= sp_r - 8'd1; end // SET.TH
                                 8'h02: begin dstack[ds_idx_sp] <= mk_inl_desc(trap_vec_r, 16'd4, (trap_vec_r==32'd0?8'd0:8'd1), DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end // GET.TH
@@ -862,115 +1205,131 @@ module tjs_core_3t_wb #(
                                     bank_r   <= ebank_r;
                                     irq_en_r <= 1'b1;
                                 end
+                                8'h2A: raise_trap(imm_r[3:0]); // TRAP n
                                 default: ;
                             endcase
-                            st_r <= S_IDLE;
                         end else if (op0_r == OP2_SHIFT) begin
-                            if (tos_is_err) begin
-                                dstack[ds_idx_m1] <= mk_inl_desc(32'hC0, 16'd1, 8'd3, DESC_INLINE|DESC_ERR);
+                            if ((sh_is_tos && !tos_is_int) || sh_neg_w) begin
+                                raise_trap(4'd5); // The count must be an integer >= 0
+                            end else if (sh_a_desc[57]) begin
+                                dstack[sh_a_idx] <= ERR_DESC;
+                                if (sh_is_tos) sp_r <= sp_r - 8'd1;
                                 st_r <= S_IDLE;
-                            end else if (!tos_is_int) begin
+                            end else if (!sh_a_desc[58]) begin
                                 raise_trap(4'd5); // THY-004 TRAP_DOMAIN
                             end else begin
-                                sh_dir_r  <= (op1_r[1:0] == 2'b01);
-                                sh_data_r <= {inl_b3, inl_b2, inl_b1, inl_b0};
-                                sh_k_r    <= (op1_r[3:2] == 2'b01) ? imm_r[3:0] : 4'd1;
-                                st_r      <= S_SHIFT_WB;
+                                sp_r <= sp_r - (sh_is_tos ? 8'd2 : 8'd1);
+                                if (sh_a_desc[55:48] == 8'd0 || (sh_right_w && sh_bytes_w >= sh_a_desc[41:32])) begin
+                                    dstack[sh_a_idx] <= mk_int_desc(32'sd0);
+                                    sp_r <= sh_is_tos ? (sp_r - 8'd1) : sp_r;
+                                    st_r <= S_IDLE;
+                                end else if (sh_right_w) begin
+                                    se_tsh_r <= sh_trits_w;
+                                    start_stream(SE_SHF, sh_a_desc, 64'd0, {1'b0, sh_bytes_w}, sh_a_desc[41:32] - sh_bytes_w);
+                                end else if (sh_a_desc[41:32] + sh_up_w > MAX_COMP_BYTES + 10'd1) begin
+                                    raise_trap(4'd2); // At least 34 significant bytes
+                                end else begin
+                                    se_tsh_r <= (sh_trits_w == 2'd0) ? 2'd0 : (2'd3 - sh_trits_w);
+                                    start_stream(SE_SHF, sh_a_desc, 64'd0, 11'sd0 - {1'b0, sh_up_w}, sh_a_desc[41:32] + sh_up_w);
+                                end
                             end
-                        end else if (op0_r == OP2_TLA_UNARY || (op0_r == OP2_TLA_BIN && op1_r == 8'h00)) begin
-                            if (tos_is_err || (op0_r == OP2_TLA_BIN && nos_desc[57])) begin
-                                if (op0_r == OP2_TLA_BIN) sp_r <= sp_r - 8'd1;
-                                dstack[(op0_r == OP2_TLA_BIN) ? ds_idx_m2 : ds_idx_m1] <= mk_inl_desc(32'hC0, 16'd1, 8'd3, DESC_INLINE|DESC_ERR);
-                                st_r <= S_IDLE;
-                            end else if (!tos_is_int || (op0_r == OP2_TLA_BIN && !nos_desc[58])) begin
+                        end else if (op0_r == OP2_TLA_BIN) begin
+                            case (op1_r)
+                                8'h00:   exec_tla_bin(SE_CONS);
+                                8'h01:   exec_tla_bin(SE_ADD3);
+                                8'h05:   exec_tla_bin(SE_DETP);
+                                default: exec_tla_bin(SE_DETN);
+                            endcase
+                        end else if (op0_r == OP2_TLA_UNARY) begin // TLA.NEG
+                            if (tos_is_err) begin
+                                st_r <= S_IDLE; // ERR stays ERR
+                            end else if (!tos_is_int) begin
                                 raise_trap(4'd5);
                             end else begin
-                                tla_a_r   <= (op0_r == OP2_TLA_BIN) ? {nos_desc[29:24], nos_desc[21:16], nos_desc[13:8], nos_desc[5:0]}
-                                                                    : {inl_b3, inl_b2, inl_b1, inl_b0};
-                                tla_b_r   <= {inl_b3, inl_b2, inl_b1, inl_b0};
-                                tla_res_r <= 24'd0; alu_clear_r <= 1'b1; alu_sub_r <= 1'b0; tla_iter_r <= 3'd0;
-                                st_r      <= S_TLA_LOOP;
+                                sp_r <= sp_r - 8'd1;
+                                start_stream(SE_NEG, tos_desc, 64'd0, 11'sd0, tos_desc[41:32]);
                             end
-                        end else if (op0_r == OP2_UGR_UNARY) begin
-                            u_nan_r <= 1'b0; uret_sp_r <= 2'd0;
-                            if      (op1_r == 8'h00) begin ucode_pc_o <= 10'h0C0; st_r <= S_UCODE_FTCH; end // INV
-                            else if (op1_r == 8'h01) begin ucode_pc_o <= 10'h0F0; st_r <= S_UCODE_FTCH; end // NORM2
-                            else if (op1_r == 8'h02) begin ucode_pc_o <= 10'h108; st_r <= S_UCODE_FTCH; end // CONJ
-                            else if (op1_r == 8'h06) begin ucode_pc_o <= 10'h128; st_r <= S_UCODE_FTCH; end // ABS
-                            else if (op1_r == 8'h04) begin ucode_pc_o <= 10'h140; st_r <= S_UCODE_FTCH; end // SGN
-                            else st_r <= S_IDLE;
-                        end else if (op0_r == OP2_UGR_COMP) begin
-                            u_nan_r <= 1'b0; uret_sp_r <= 2'd0;
-                            if      (op1_r == 8'h29) begin ucode_pc_o <= 10'h158; st_r <= S_UCODE_FTCH; end // RE
-                            else if (op1_r == 8'h21) begin ucode_pc_o <= 10'h168; st_r <= S_UCODE_FTCH; end // IM
-                            else if (op1_r == 8'h25) begin ucode_pc_o <= 10'h178; st_r <= S_UCODE_FTCH; end // NUM
-                            else if (op1_r == 8'h09) begin ucode_pc_o <= 10'h188; st_r <= S_UCODE_FTCH; end // DEN
-                            else if (op1_r == 8'h01) begin ucode_pc_o <= 10'h198; st_r <= S_UCODE_FTCH; end // PACK
-                            else if (op1_r == 8'h02) begin ucode_pc_o <= 10'h1C0; st_r <= S_UCODE_FTCH; end // UNPACK
-                            else st_r <= S_IDLE;
-                        end else if (op0_r == OP2_ARITH_EXT) begin
-                            u_nan_r <= 1'b0; uret_sp_r <= 2'd0;
-                            if      (op1_r == 8'h06) begin ucode_pc_o <= 10'h1E0; st_r <= S_UCODE_FTCH; end // IDIV
-                            else if (op1_r == 8'h02) begin ucode_pc_o <= 10'h1F8; st_r <= S_UCODE_FTCH; end // IREM
-                            else if (op1_r == 8'h04) begin ucode_pc_o <= 10'h238; st_r <= S_UCODE_FTCH; end // DIVMOD
-                            else if (op1_r == 8'h05) begin ucode_pc_o <= 10'h260; st_r <= S_UCODE_FTCH; end // GCD
-                            else st_r <= S_IDLE;
-                        end else if (op0_r == OP2_UGR_ROUND) begin
-                            u_nan_r <= 1'b0; uret_sp_r <= 2'd0;
-                            if      (op1_r == 8'h00) begin ucode_pc_o <= 10'h2B0; st_r <= S_UCODE_FTCH; end // ROUND.N
-                            else if (op1_r == 8'h02) begin ucode_pc_o <= 10'h2C8; st_r <= S_UCODE_FTCH; end // ROUND.T
-                            else st_r <= S_IDLE;
                         end else begin
-                            st_r <= S_IDLE;
+                            // ---- Full UGR Microcode Entry Points (2-byte instructions) ----
+                            case ({op0_r, op1_r})
+                                {OP2_UGR_UNARY, 8'h00}: start_ucode(10'h0C0); // INV
+                                {OP2_UGR_UNARY, 8'h01}: start_ucode(10'h0F0); // NORM2
+                                {OP2_UGR_UNARY, 8'h02}: start_ucode(10'h108); // CONJ
+                                {OP2_UGR_UNARY, 8'h06}: start_ucode(10'h128); // ABS
+                                {OP2_UGR_UNARY, 8'h04}: start_ucode(10'h140); // SGN
+                                {OP2_UGR_COMP,  8'h29}: start_ucode(10'h158); // RE
+                                {OP2_UGR_COMP,  8'h21}: start_ucode(10'h168); // IM
+                                {OP2_UGR_COMP,  8'h25}: start_ucode(10'h178); // NUM
+                                {OP2_UGR_COMP,  8'h09}: start_ucode(10'h188); // DEN
+                                {OP2_UGR_COMP,  8'h01}: start_ucode(10'h198); // PACK
+                                {OP2_UGR_COMP,  8'h02}: start_ucode(10'h1C0); // UNPACK
+                                {OP2_ARITH_EXT, 8'h06}: start_ucode(10'h1E0); // IDIV
+                                {OP2_ARITH_EXT, 8'h02}: start_ucode(10'h1F8); // IREM
+                                {OP2_ARITH_EXT, 8'h04}: start_ucode(10'h238); // DIVMOD
+                                {OP2_ARITH_EXT, 8'h05}: start_ucode(10'h260); // GCD
+                                {OP2_UGR_ROUND, 8'h00}: start_ucode(10'h2B0); // ROUND.N
+                                {OP2_UGR_ROUND, 8'h02}: start_ucode(10'h2C8); // ROUND.T
+                                {OP2_UGR_ROUND, 8'h01}: start_ucode(10'h340); // ROUND.Q
+                                default: raise_trap(4'd4);
+                            endcase
                         end
                     end
                 end
 
-                S_SHIFT_WB: begin
-                    dstack[ds_idx_m1] <= sh_nan_w ?
-                        mk_inl_desc(32'hC0, 16'd1, 8'd3, DESC_INLINE|DESC_ERR) :
-                        mk_inl_desc({2'b00, sh_res_w[23:18], 2'b01, sh_res_w[17:12], 2'b01, sh_res_w[11:6], 2'b01, sh_res_w[5:0]},
-                                    16'd4, 8'd1, DESC_INLINE|DESC_INT|DESC_REAL);
-                    st_r <= S_IDLE;
+                S_ENTER: begin
+                    lmem[{bank_r, ltop_r[4:0]}] <= mk_int_desc(32'sd0);
+                    ltop_r      <= ltop_r + 8'd1;
+                    enter_cnt_r <= enter_cnt_r - 8'd1;
+                    if (enter_cnt_r == 8'd1) st_r <= S_IDLE;
                 end
 
-                S_TLA_LOOP: begin
-                    if (tla_iter_r < 3'd4) begin
-                        alu_a_r    <= {2'b01, tla_a_r[tla_iter_r*6 +: 6]};
-                        alu_b_r    <= {2'b01, tla_b_r[tla_iter_r*6 +: 6]};
-                        alu_msb_r  <= (tla_iter_r == 3'd3);
-                        alu_step_r <= 1'b1;
-                        if (tla_iter_r > 3'd0) begin
-                            if (!op_is_2b_r) begin
-                                case (op0_r)
-                                    OP_TLA_MIN: tla_res_r[(tla_iter_r-3'd1)*6 +: 6] <= alu_min[5:0];
-                                    OP_TLA_MAX: tla_res_r[(tla_iter_r-3'd1)*6 +: 6] <= alu_max[5:0];
-                                    OP_TLA_MUL: tla_res_r[(tla_iter_r-3'd1)*6 +: 6] <= alu_mul[5:0];
-                                    default: ;
-                                endcase
-                            end else if (op0_r == OP2_TLA_BIN) begin
-                                tla_res_r[(tla_iter_r-3'd1)*6 +: 6] <= alu_cons[5:0];
-                            end else begin
-                                tla_res_r[(tla_iter_r-3'd1)*6 +: 6] <= (op1_r == 8'h08) ? alu_neg[5:0] :
-                                                                       (op1_r == 8'h01) ? alu_detp[5:0] : alu_detn[5:0];
-                            end
+                S_STREAM: begin
+                    if (se_a_rd_w || se_b_rd_w) begin
+                        // Operand byte in the V-Heap: one Wishbone read each
+                        if (!wb_cyc_o) begin
+                            wb_adr_o <= {se_adr_w[31:2], 2'b00};
+                            wb_sel_o <= 4'hF; wb_we_o <= 1'b0; wb_cyc_o <= 1'b1; wb_stb_o <= 1'b1;
+                        end else if (wb_ack_i || wb_err_i) begin
+                            wb_cyc_o <= 1'b0; wb_stb_o <= 1'b0;
+                            if (se_a_rd_w) begin se_a_byte_r <= se_wb_byte_w; se_a_ok_r <= 1'b1; end
+                            else           begin se_b_byte_r <= se_wb_byte_w; se_b_ok_r <= 1'b1; end
                         end
-                        tla_iter_r <= tla_iter_r + 3'd1;
                     end else begin
-                        if (alu_nan) begin
-                            dstack[(op_is_2b_r && op0_r == OP2_TLA_UNARY) ? ds_idx_m1 : ds_idx_m2] <=
-                                mk_inl_desc(32'hC0, 16'd1, 8'd3, DESC_INLINE|DESC_ERR);
-                        end else begin
-                            dstack[(op_is_2b_r && op0_r == OP2_TLA_UNARY) ? ds_idx_m1 : ds_idx_m2] <=
-                                mk_inl_desc({2'b00, (op_is_2b_r && op0_r==OP2_TLA_BIN ? alu_cons[5:0] :
-                                                     op_is_2b_r ? (op1_r==8'h08 ? alu_neg[5:0] : (op1_r==8'h01 ? alu_detp[5:0] : alu_detn[5:0])) :
-                                                     (op0_r==OP_TLA_MIN ? alu_min[5:0] : (op0_r==OP_TLA_MAX ? alu_max[5:0] : alu_mul[5:0]))),
-                                             2'b01, tla_res_r[17:12], 2'b01, tla_res_r[11:6], 2'b01, tla_res_r[5:0]},
-                                            16'd4, 8'd1, DESC_INLINE|DESC_INT|DESC_REAL);
+                        se_a_ok_r  <= 1'b0; se_b_ok_r <= 1'b0;
+                        se_aidx_r  <= se_aidx_r + 11'sd1;
+                        se_prev_r  <= se_a_w[5:0];
+                        se_prime_r <= 1'b0;
+                        if (se_op_r == SE_TLEN) begin
+                            se_j_r <= se_j_r + 10'd1;
+                            if (se_a_w[7:6] != 2'b01) push_desc(mk_int_desc({22'd0, se_tlen_w}));
+                        end else if (!se_prime_r) begin
+                            ugr_buf[se_j_r[6:0]] <= {2'b01, se_out_w};
+                            if (se_out_w != 6'd0) begin
+                                se_last_r <= se_j_r[6:0]; se_top_r <= se_out_w; se_sgn_r <= se_out_sgn_w;
+                            end
+                            se_j_r <= se_j_r + 10'd1;
+                            if (se_op_r == SE_DETP || se_op_r == SE_DETN) begin
+                                if ((se_anz_w & ~se_dmask_w) != 3'd0) raise_trap(4'd5); // w < TRIT.LEN(a)
+                                else if (se_j_r + 10'd1 == se_n_r) st_r <= S_STREAM_FIN;
+                            end else if (se_j_r + 10'd1 == se_n_r) begin
+                                st_r <= S_STREAM_FIN;
+                            end
                         end
-                        if (!(op_is_2b_r && op0_r == OP2_TLA_UNARY)) sp_r <= sp_r - 8'd1;
-                        st_r <= S_IDLE;
                     end
+                end
+
+                S_STREAM_FIN: begin
+                    // The top non-zero byte ends the integer; rounding cannot shorten an integer (POL 0 / +1)
+                    ugr_buf[se_last_r] <= {2'b00, se_top_r};
+                    strm_len_r         <= se_last_r + 7'd1;
+                    pack_flags_r       <= DESC_INT | DESC_REAL;
+                    pack_sgn_r         <= {6'd0, se_sgn_r};
+                    vheap_from_lits_r  <= 1'b1;
+                    if ({3'd0, se_last_r} >= MAX_COMP_BYTES ||
+                        (alu_lim_bytes_r != 16'd0 && {9'd0, se_last_r} >= alu_lim_bytes_r && ovf_pol_r != 3'sd2))
+                        raise_trap(4'd2);
+                    else
+                        st_r <= S_PACK_COMMIT;
                 end
 
                 S_WB_MEM: begin
@@ -979,10 +1338,10 @@ module tjs_core_3t_wb #(
                         if (wb_is_load_r) begin
                             if (wb_is_byte_r) begin
                                 case (wb_rd_lane_r)
-                                    2'd0: dstack[ds_idx_m1] <= mk_inl_desc({24'd0, wb_dat_i[7:0]},   16'd1, (wb_dat_i[7:0]==8'd0   ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
-                                    2'd1: dstack[ds_idx_m1] <= mk_inl_desc({24'd0, wb_dat_i[15:8]},  16'd1, (wb_dat_i[15:8]==8'd0  ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
-                                    2'd2: dstack[ds_idx_m1] <= mk_inl_desc({24'd0, wb_dat_i[23:16]}, 16'd1, (wb_dat_i[23:16]==8'd0 ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
-                                    2'd3: dstack[ds_idx_m1] <= mk_inl_desc({24'd0, wb_dat_i[31:24]}, 16'd1, (wb_dat_i[31:24]==8'd0 ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
+                                    2'd0: dstack[ds_idx_m1] <= mk_inl_desc({24'd0, wb_dat_i[7:0]},   16'd4, (wb_dat_i[7:0]==8'd0   ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
+                                    2'd1: dstack[ds_idx_m1] <= mk_inl_desc({24'd0, wb_dat_i[15:8]},  16'd4, (wb_dat_i[15:8]==8'd0  ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
+                                    2'd2: dstack[ds_idx_m1] <= mk_inl_desc({24'd0, wb_dat_i[23:16]}, 16'd4, (wb_dat_i[23:16]==8'd0 ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
+                                    2'd3: dstack[ds_idx_m1] <= mk_inl_desc({24'd0, wb_dat_i[31:24]}, 16'd4, (wb_dat_i[31:24]==8'd0 ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
                                 endcase
                             end else begin
                                 dstack[ds_idx_m1] <= mk_inl_desc(wb_dat_i, 16'd4, (wb_dat_i == 32'd0 ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL);
@@ -1018,7 +1377,7 @@ module tjs_core_3t_wb #(
                                 ucode_pc_o <= ucode_pc_o + 10'd1;
                                 st_r       <= S_UCODE_FTCH;
                             end else begin
-                                strm_idx_r <= 6'd0;
+                                strm_idx_r <= 7'd0;
                                 comp_idx_r <= 2'd0;
                                 bn_op_r    <= BN_DEC_INIT;
                                 bn_start_r <= 1'b1;
@@ -1026,10 +1385,22 @@ module tjs_core_3t_wb #(
                             end
                         end
 
-                        UOP_PACK_RES: begin
+                        UOP_PACK_RES: if (u_sub == P_W32) begin
+                            if (ureg[6][159:63] != {97{ureg[6][63]}}) raise_trap(4'd5);
+                            else begin
+                                dstack[ds_idx_sp] <= mk_inl_desc(ureg[6][31:0], 16'd4, (ureg[6][31:0] == 32'd0) ? 8'd0 : 8'd1, DESC_INLINE|DESC_INT|DESC_REAL);
+                                sp_r       <= sp_r + 8'd1;
+                                ucode_pc_o <= ucode_pc_o + 10'd1;
+                                st_r       <= S_UCODE_FTCH;
+                            end
+                        end else begin
                             // Encode (R6=Nr, R7=Ni, R8=D) into canonical 1D BCT stream
                             vheap_from_lits_r <= 1'b0;
-                            strm_len_r        <= 6'd0;
+                            strm_len_r        <= 7'd0;
+                            pack_mode_r       <= u_sub;
+                            pack_fail_r       <= u_imm12[9:0];
+                            pack_over_r       <= 1'b0;
+                            pack_tlen_r[0]    <= 7'd0; pack_tlen_r[1] <= 7'd0; pack_tlen_r[2] <= 7'd1;
                             comp_idx_r        <= 2'd0;
                             comp_blen_r       <= 8'd0;
                             enc_cur_r         <= ureg[6];
@@ -1067,6 +1438,8 @@ module tjs_core_3t_wb #(
                                 4'd2: ureg[u_rd] <= -ureg[u_ra];
                                 4'd3: ureg[u_rd] <= (ureg[u_ra] == 160'sd0) ? 160'sd0 : (ureg[u_ra][159] ? -160'sd1 : 160'sd1);
                                 4'd4: ureg[u_rd] <= {{148{u_imm12[11]}}, u_imm12};
+                                4'd6: ureg[u_rd] <= (u_imm12[2:0] == 3'd3) ? {144'd0, alu_lim_bytes_r} :
+                                                    (u_imm12[2:0] == 3'd4) ? {{157{ovf_pol_r[2]}}, ovf_pol_r} : {153'd0, pack_tlen_r[u_imm12[1:0]]};
                                 4'd5: ureg[u_rd] <= (ureg[u_ra] < ureg[u_rb]) ? -160'sd1 : ((ureg[u_ra] > ureg[u_rb]) ? 160'sd1 : 160'sd0);
                                 default: ;
                             endcase
@@ -1078,21 +1451,21 @@ module tjs_core_3t_wb #(
                         UOP_BR_NZ:  begin ucode_pc_o <= (ureg[u_ra] != 160'sd0) ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
                         UOP_BR_NEG: begin ucode_pc_o <= ureg[u_ra][159]         ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
                         UOP_BR_EQ1: begin ucode_pc_o <= (ureg[u_ra] == 160'sd1) ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
-                        UOP_JMP:    begin ucode_pc_o <= u_imm12[9:0]; st_r <= S_UCODE_FTCH; end
+                        UOP_JMP:    begin ucode_pc_o <= (u_sub != J_NAN || u_nan_r) ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
                         UOP_CALL: begin
-                            uret_stk[uret_sp_r[0]] <= ucode_pc_o + 10'd1;
+                            uret_stk[uret_sp_r]    <= ucode_pc_o + 10'd1;
                             uret_sp_r              <= uret_sp_r + 2'd1;
                             ucode_pc_o             <= u_imm12[9:0];
                             st_r                   <= S_UCODE_FTCH;
                         end
                         UOP_RET: begin
                             uret_sp_r  <= uret_sp_r - 2'd1;
-                            ucode_pc_o <= uret_stk[(uret_sp_r - 2'd1) & 2'd1];
+                            ucode_pc_o <= uret_stk[uret_top_w];
                             st_r       <= S_UCODE_FTCH;
                         end
                         UOP_CHK_NAN: begin
                             if (u_nan_r) begin
-                                dstack[ds_idx_sp] <= mk_inl_desc(32'hC0, 16'd1, 8'd3, DESC_INLINE|DESC_ERR);
+                                dstack[ds_idx_sp] <= ERR_DESC;
                                 sp_r         <= sp_r + 8'd1;
                                 st_r         <= S_IDLE;
                             end else begin
@@ -1109,6 +1482,10 @@ module tjs_core_3t_wb #(
                     if (bn_done_w) begin
                         if (u_alu_is_div_r && bn_div0_w) begin
                             raise_trap(4'd1); // TRAP_DIV_ZERO
+                        end else if (bn_ovf_w) begin
+                            // Beyond 160 bits: microcode fallback if it gave a target, else TRAP_DIGIT_LIMIT
+                            if (u_imm12 != 12'd0) begin ucode_pc_o <= u_imm12[9:0]; st_r <= S_UCODE_FTCH; end
+                            else raise_trap(4'd2);
                         end else begin
                             ureg[u_rd_lat_r] <= bn_res_w;
                             if (u_alu_is_div_r) ureg[15] <= bn_rem_w;
@@ -1153,13 +1530,15 @@ module tjs_core_3t_wb #(
                 S_UNPK_DEC: begin
                     // While bn_start_r is high the done pulse still belongs to BN_DEC_INIT
                     if (bn_done_w && !bn_start_r) begin
-                        if (bn_nan_w || cur_byte_r[7:6] == 2'b11) begin
+                        if (bn_ovf_w) begin
+                            raise_trap(4'd2); // Component longer than 33 bytes
+                        end else if (bn_nan_w || cur_byte_r[7:6] == 2'b11) begin
                             u_nan_r    <= 1'b1;
                             ucode_pc_o <= ucode_pc_o + 10'd1;
                             st_r       <= S_UCODE_FTCH;
                         end else if (cur_byte_r[7:6] == 2'b01) begin
                             // TAG_CONT -> next byte of same component
-                            strm_idx_r <= strm_idx_r + 6'd1;
+                            strm_idx_r <= strm_idx_r + 7'd1;
                             st_r       <= S_UNPK_RD;
                         end else begin
                             // TAG_NEXT (10) or TAG_END (00) -> commit decoded component!
@@ -1175,7 +1554,7 @@ module tjs_core_3t_wb #(
                             if (cur_byte_r[7:6] == 2'b10) begin
                                 // Advance to next component (Nr -> Ni -> D)
                                 comp_idx_r <= comp_idx_r + 2'd1;
-                                strm_idx_r <= strm_idx_r + 6'd1;
+                                strm_idx_r <= strm_idx_r + 7'd1;
                                 bn_op_r    <= BN_DEC_INIT;
                                 bn_start_r <= 1'b1;
                                 st_r       <= S_UNPK_RD;
@@ -1199,25 +1578,36 @@ module tjs_core_3t_wb #(
 
                 S_PACK_ENC: begin
                     if (bn_done_w) begin
-                        // Check alu_lim_bytes_r (default 16B = 48 trits)
-                        if (alu_lim_bytes_r != 8'd0 && (comp_blen_r >= alu_lim_bytes_r) && ovf_pol_r == -3'sd1) begin
+                        // Check alu_lim_bytes_r (default 16B = 48 trits). POL 0 / +1 encodes to the end to measure the value.
+                        if (pack_over_w) pack_over_r <= 1'b1;
+                        if ({2'd0, comp_blen_r} >= MAX_COMP_BYTES || (pack_over_w && ovf_pol_r == -3'sd1)) begin
                             raise_trap(4'd2); // TRAP_DIGIT_LIMIT!
                         end else if (bn_res_w != 160'sd0) begin
                             // More bytes in this component -> emit with TAG_CONT (01)
                             ugr_buf[strm_len_r] <= {2'b01, bn_trib_out_w};
-                            strm_len_r          <= strm_len_r + 6'd1;
+                            strm_len_r          <= strm_len_r + 7'd1;
                             comp_blen_r         <= comp_blen_r + 8'd1;
                             enc_cur_r           <= bn_res_w;
                             st_r                <= S_PACK_PREP;
                         end else begin
                             // Final byte of this component -> TAG_NEXT (10) or TAG_END (00)
                             ugr_buf[strm_len_r] <= {(comp_idx_r < enc_end_comp_r ? 2'b10 : 2'b00), bn_trib_out_w};
-                            strm_len_r          <= strm_len_r + 6'd1;
+                            strm_len_r          <= strm_len_r + 7'd1;
+                            pack_tlen_r[comp_idx_r] <= ({comp_blen_r[5:0], 1'b0} + {1'b0, comp_blen_r[5:0]}) + {5'd0, tribble_msb(bn_trib_out_w)};
                             if (comp_idx_r < enc_end_comp_r) begin
                                 comp_idx_r  <= comp_idx_r + 2'd1;
                                 comp_blen_r <= 8'd0;
                                 enc_cur_r   <= (comp_idx_r == 2'd0) ? ureg[7] : ureg[8];
                                 st_r        <= S_PACK_PREP;
+                            end else if (pack_over_r || pack_over_w) begin
+                                if (pack_mode_r == P_TRY) begin
+                                    ucode_pc_o <= pack_fail_r;
+                                end else begin // Automatic rounding returns behind this PACK
+                                    uret_stk[uret_sp_r] <= ucode_pc_o + 10'd1;
+                                    uret_sp_r           <= uret_sp_r + 2'd1;
+                                    ucode_pc_o          <= UPC_AUTO_ROUND;
+                                end
+                                st_r <= S_UCODE_FTCH;
                             end else begin
                                 st_r        <= S_PACK_COMMIT;
                             end
@@ -1226,14 +1616,16 @@ module tjs_core_3t_wb #(
                 end
 
                 S_PACK_COMMIT: begin
-                    if (strm_len_r <= 6'd4) begin
+                    if (vheap_from_lits_r && sp_r[4:0] == 5'd31) begin
+                        raise_trap(4'd3); // LIT.S on a full D-Stack (results of other instructions popped first)
+                    end else if (strm_len_r <= 7'd4) begin
                         // Fast Inline Descriptor (0 Wishbone cycles!)
                         dstack[ds_idx_sp] <= mk_inl_desc(
-                            {(strm_len_r >= 6'd4 ? ugr_buf[3] : 8'd0),
-                             (strm_len_r >= 6'd3 ? ugr_buf[2] : 8'd0),
-                             (strm_len_r >= 6'd2 ? ugr_buf[1] : 8'd0),
+                            {(strm_len_r >= 7'd4 ? ugr_buf[3] : 8'd0),
+                             (strm_len_r >= 7'd3 ? ugr_buf[2] : 8'd0),
+                             (strm_len_r >= 7'd2 ? ugr_buf[1] : 8'd0),
                              ugr_buf[0]},
-                            {10'd0, strm_len_r}, pack_sgn_r, (pack_flags_r | DESC_INLINE)
+                            {9'd0, strm_len_r}, pack_sgn_r, (pack_flags_r | DESC_INLINE)
                         );
                         sp_r <= sp_r + 8'd1;
                         if (vheap_from_lits_r) begin
@@ -1242,13 +1634,13 @@ module tjs_core_3t_wb #(
                             ucode_pc_o <= ucode_pc_o + 10'd1;
                             st_r       <= S_UCODE_FTCH;
                         end
-                    end else if ((vheap_top_r + {26'd0, strm_len_r}) > VHEAP_SIZE) begin
+                    end else if ((vheap_top_r + {25'd0, strm_len_r}) > VHEAP_SIZE) begin
                         raise_trap(4'd6); // TRAP_OOM -> TJSBEATOS runs DMA-L Cheney GC!
                     end else begin
                         // Allocate in Wishbone V-Heap & write stream bytes
                         vheap_dst_r  <= vheap_base_r + vheap_top_r;
-                        vheap_top_r  <= vheap_top_r + {26'd0, strm_len_r};
-                        vheap_widx_r <= 6'd0;
+                        vheap_top_r  <= vheap_top_r + {25'd0, strm_len_r};
+                        vheap_widx_r <= 7'd0;
                         st_r         <= S_VHEAP_WR;
                     end
                 end
@@ -1263,9 +1655,9 @@ module tjs_core_3t_wb #(
                         wb_stb_o <= 1'b1;
                     end else if (wb_ack_i || wb_err_i) begin
                         wb_cyc_o <= 1'b0; wb_stb_o <= 1'b0;
-                        if (vheap_widx_r + 6'd1 == strm_len_r) begin
+                        if (vheap_widx_r + 7'd1 == strm_len_r) begin
                             // Push V-Heap 64-bit TjsDesc!
-                            dstack[ds_idx_sp] <= {pack_flags_r, pack_sgn_r, 10'd0, strm_len_r, vheap_dst_r};
+                            dstack[ds_idx_sp] <= {pack_flags_r, pack_sgn_r, 9'd0, strm_len_r, vheap_dst_r};
                             sp_r         <= sp_r + 8'd1;
                             if (vheap_from_lits_r) begin
                                 st_r <= S_IDLE;
@@ -1274,7 +1666,7 @@ module tjs_core_3t_wb #(
                                 st_r       <= S_UCODE_FTCH;
                             end
                         end else begin
-                            vheap_widx_r <= vheap_widx_r + 6'd1;
+                            vheap_widx_r <= vheap_widx_r + 7'd1;
                         end
                     end
                 end

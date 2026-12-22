@@ -924,7 +924,11 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
                 if (!tjs_ugr_is_int(&ku) || !tjs_int_to_i64(&ku.nr, &k) || k < 0)
                     return vm_raise_trap(vm, TJS_TRAP_DOMAIN, fault_pc);
                 if (k > VM_MAX_TRIT_COUNT) k = VM_MAX_TRIT_COUNT;
-                if (tjs_ugr_round_t(&res, &a, (uint32_t)k) != TJS_OK) return vm_raise_trap(vm, TJS_TRAP_ILLEGAL, fault_pc);
+                TjsStatus st = tjs_ugr_round_t(&res, &a, (uint32_t)k);
+                if (st != TJS_OK) {
+                    vm->sp = saved_sp;
+                    return vm_raise_trap(vm, st == TJS_ERR_OVERFLOW ? TJS_TRAP_DIGIT_LIMIT : TJS_TRAP_ILLEGAL, fault_pc);
+                }
                 return vm_commit_ugr_result(vm, &res, fault_pc, saved_sp);
             }
             if (b1 == 0x01u) { /* ROUND.Q: (val max_den -- approx) */
@@ -1032,6 +1036,7 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
                 TjsUgr q, r;
                 TjsStatus st = tjs_ugr_divmod(&a, &b, &q, &r);
                 if (st == TJS_ERR_DIV_ZERO) { vm->sp = saved_sp; return vm_raise_trap(vm, TJS_TRAP_DIV_ZERO, fault_pc); }
+                if (st == TJS_ERR_OVERFLOW) { vm->sp = saved_sp; return vm_raise_trap(vm, TJS_TRAP_DIGIT_LIMIT, fault_pc); }
                 if (st != TJS_OK) { vm->sp = saved_sp; return vm_raise_trap(vm, TJS_TRAP_ILLEGAL, fault_pc); }
                 st = vm_commit_ugr_result(vm, &q, fault_pc, saved_sp);
                 if (st != TJS_OK) return st;
