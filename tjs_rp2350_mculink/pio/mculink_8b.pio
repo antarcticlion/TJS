@@ -1,0 +1,51 @@
+; =============================================================================
+; mculink_8b.pio — RP2350B 22-Pin Full-Duplex 8b+8b MCULINK PIO State Machines
+; Matches Tang Nano 20K `tjs_wb_mculink.v` (v0.5) 4-phase self-timed handshake!
+;
+; Throughput: ~9 MB/s per direction (18 MB/s aggregate) @ 54 MHz FPGA + 150-302MHz RP2350B
+; Zero CDC metastability, zero clock-ratio coupling, DMA-driven autopull/autopush.
+;
+; Pin Assignment (22 GPIOs on RP2350B, contiguous 8-bit banks for single-cycle OUT/IN):
+;   TX Bank (RP2350B -> FPGA RX_*):
+;     OUT pins [0..7] : GPIO 16..23 -> FPGA mculink_rx_d_i[7:0]
+;     SIDESET  [0]    : GPIO 24     -> FPGA mculink_rx_stb_i   (4-phase REQ)
+;     WAIT/IN  pin 0  : GPIO 25     <- FPGA mculink_rx_rdy_o   (4-phase RDY/nACK)
+;     SW GPIO         : GPIO 26     -> FPGA mculink_rx_frame_i (Frame / IRQ)
+;
+;   RX Bank (FPGA TX_* -> RP2350B):
+;     IN pins  [0..7] : GPIO 27..34 <- FPGA mculink_tx_d_o[7:0]
+;     WAIT/IN  pin 8  : GPIO 35     <- FPGA mculink_tx_stb_o   (4-phase REQ)
+;     SIDESET  [0]    : GPIO 36     -> FPGA mculink_tx_rdy_i   (4-phase ACK)
+;     SW GPIO         : GPIO 37     <- FPGA mculink_tx_frame_o (Frame / IRQ)
+; =============================================================================
+
+.program mculink_tx
+.side_set 1 opt
+
+; Autopull enabled (threshold=8, shift_right=true)
+; Side-set pin = TX_STB (GPIO 24, init LOW)
+; OUT pins     = TX_D[7:0] (GPIO 16..23)
+; IN base      = TX_RDY (GPIO 25) -> `wait 1 pin 0` / `wait 0 pin 0`
+.wrap_target
+    wait 1 pin 0        side 0  ; 1. Wait for FPGA RX_RDY == 1 (space available)
+    out  pins, 8        side 0  ; 2. Drive 8-bit byte onto TX_D[7:0] (blocks if TX FIFO empty)
+    nop                 side 1  ; 3. Assert TX_STB = 1 (4-phase REQ, 1 cycle setup margin)
+    wait 0 pin 0        side 1  ; 4. Wait for FPGA RX_RDY == 0 (4-phase ACK: byte latched!)
+    nop                 side 0  ; 5. Deassert TX_STB = 0 -> complete 4-phase cycle
+.wrap
+
+
+.program mculink_rx
+.side_set 1 opt
+
+; Autopush enabled (threshold=8, shift_right=false)
+; Side-set pin = RX_RDY/ACK (GPIO 36, init LOW)
+; IN pins      = RX_D[7:0] (GPIO 27..34), plus RX_STB at pin index 8 (GPIO 35)!
+; Note: RP2350 PIO `wait 1 pin 8` directly polls IN_BASE + 8 = GPIO 35!
+.wrap_target
+    wait 1 pin 8        side 0  ; 1. Wait for FPGA TX_STB == 1 (valid byte on RX_D[7:0])
+    in   pins, 8        side 0  ; 2. Sample RX_D[7:0] & autopush to RX FIFO -> DMA
+    nop                 side 1  ; 3. Assert RX_RDY(ACK) = 1 (4-phase ACK to FPGA)
+    wait 0 pin 8        side 1  ; 4. Wait for FPGA TX_STB == 0 (FPGA popped TX FIFO)
+    nop                 side 0  ; 5. Deassert RX_RDY(ACK) = 0 -> ready for next byte
+.wrap

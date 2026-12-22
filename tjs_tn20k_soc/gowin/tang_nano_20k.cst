@@ -1,0 +1,79 @@
+// =============================================================================
+// tang_nano_20k.cst — Sipeed Tang Nano 20K (GW2AR-LV18QN88C8/I7) Pin Constraints
+// Top Module: tjs_tn20k_board_top
+// IMPORTANT : In Gowin EDA -> Place & Route -> Dual-Purpose Pin, enable:
+//             "Use MSPI as regular IO" (handled automatically by gowin/build_tn20k.tcl)
+// NOTE      : GW2AR-18 embedded 64Mbit 32-bit SDRAM ports (O_sdram_*, IO_sdram_dq)
+//             are auto-bound internally by Gowin EDA and require NO IO_LOC lines.
+// =============================================================================
+
+// ---- Clock (27 MHz Crystal) & Onboard Buttons / LEDs ----
+IO_LOC  "clk_27m" 4;
+IO_PORT "clk_27m" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+
+IO_LOC  "btn_s1" 88;
+IO_PORT "btn_s1" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC  "btn_s2" 87;
+IO_PORT "btn_s2" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+IO_LOC  "led_n[0]" 15; IO_PORT "led_n[0]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "led_n[1]" 16; IO_PORT "led_n[1]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "led_n[2]" 17; IO_PORT "led_n[2]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "led_n[3]" 18; IO_PORT "led_n[3]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "led_n[4]" 19; IO_PORT "led_n[4]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "led_n[5]" 20; IO_PORT "led_n[5]" IO_TYPE=LVCMOS33 DRIVE=8;
+
+// ---- UART0 (Onboard BL616 USB-UART: 0 header pins consumed) ----
+IO_LOC  "uart0_tx_o" 69; IO_PORT "uart0_tx_o" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "uart0_rx_i" 70; IO_PORT "uart0_rx_i" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// ---- Onboard 8 MB QSPI NOR Flash (MSPI Dual-Purpose Pins on GW2AR-18QN88) ----
+IO_LOC  "qspi_cs_n_o" 60; IO_PORT "qspi_cs_n_o" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "qspi_sck_o"  59; IO_PORT "qspi_sck_o"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "qspi_io[0]"  61; IO_PORT "qspi_io[0]"  IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8; // MOSI/IO0
+IO_LOC  "qspi_io[1]"  62; IO_PORT "qspi_io[1]"  IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8; // MISO/IO1
+IO_LOC  "qspi_io[2]"  63; IO_PORT "qspi_io[2]"  IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8; // WP/IO2
+IO_LOC  "qspi_io[3]"  64; IO_PORT "qspi_io[3]"  IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8; // HOLD/IO3
+
+// ---- UART1 (External Header: 2 pins) ----
+IO_LOC  "uart1_tx_o" 73; IO_PORT "uart1_tx_o" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "uart1_rx_i" 74; IO_PORT "uart1_rx_i" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// ---- SWD Debug Bridge (External Header: 2 pins) ----
+IO_LOC  "swclk_i"  75; IO_PORT "swclk_i"  IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC  "swdio_io" 85; IO_PORT "swdio_io" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+
+// ---- MCULINK 22-Pin Full-Duplex (8b TX + 8b RX + 6b Flow/Sync -> RP2350B) ----
+IO_LOC  "mculink_tx_d_o[0]"  25; IO_PORT "mculink_tx_d_o[0]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_d_o[1]"  26; IO_PORT "mculink_tx_d_o[1]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_d_o[2]"  27; IO_PORT "mculink_tx_d_o[2]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_d_o[3]"  28; IO_PORT "mculink_tx_d_o[3]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_d_o[4]"  29; IO_PORT "mculink_tx_d_o[4]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_d_o[5]"  30; IO_PORT "mculink_tx_d_o[5]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_d_o[6]"  31; IO_PORT "mculink_tx_d_o[6]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_d_o[7]"  41; IO_PORT "mculink_tx_d_o[7]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_stb_o"   42; IO_PORT "mculink_tx_stb_o"   IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_tx_rdy_i"   48; IO_PORT "mculink_tx_rdy_i"   IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC  "mculink_tx_frame_o" 49; IO_PORT "mculink_tx_frame_o" IO_TYPE=LVCMOS33 DRIVE=8;
+
+IO_LOC  "mculink_rx_d_i[0]"  51; IO_PORT "mculink_rx_d_i[0]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "mculink_rx_d_i[1]"  52; IO_PORT "mculink_rx_d_i[1]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "mculink_rx_d_i[2]"  53; IO_PORT "mculink_rx_d_i[2]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "mculink_rx_d_i[3]"  54; IO_PORT "mculink_rx_d_i[3]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "mculink_rx_d_i[4]"  55; IO_PORT "mculink_rx_d_i[4]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "mculink_rx_d_i[5]"  56; IO_PORT "mculink_rx_d_i[5]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "mculink_rx_d_i[6]"  71; IO_PORT "mculink_rx_d_i[6]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "mculink_rx_d_i[7]"  72; IO_PORT "mculink_rx_d_i[7]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "mculink_rx_stb_i"   76; IO_PORT "mculink_rx_stb_i"   IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC  "mculink_rx_rdy_o"   77; IO_PORT "mculink_rx_rdy_o"   IO_TYPE=LVCMOS33 DRIVE=8;
+IO_LOC  "mculink_rx_frame_i" 80; IO_PORT "mculink_rx_frame_i" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+// ---- External Header GPIO[7:0] (Remaining 8 free 2x20 header pins) ----
+IO_LOC  "gpio_ext[0]" 86; IO_PORT "gpio_ext[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "gpio_ext[1]" 79; IO_PORT "gpio_ext[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "gpio_ext[2]" 50; IO_PORT "gpio_ext[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "gpio_ext[3]" 38; IO_PORT "gpio_ext[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "gpio_ext[4]" 39; IO_PORT "gpio_ext[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "gpio_ext[5]" 40; IO_PORT "gpio_ext[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "gpio_ext[6]" 13; IO_PORT "gpio_ext[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "gpio_ext[7]" 14; IO_PORT "gpio_ext[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;

@@ -1,0 +1,80 @@
+; 03_hanoi.tja - Recursive Tower of Hanoi (N = 4, 15 moves)
+; Exercises CALL / RET / ENTER / LEAVE / local frames / BR3
+.name "hanoi4"
+.entry main
+
+.bdata
+hdr:    .ascii "=== Tower of Hanoi (N=4) on TJS ===\n"
+m_move: .ascii "Move disk "
+m_from: .ascii " : "
+m_to:   .ascii " -> "
+nl:     .ascii "\n"
+
+.code
+main:
+    LIT.S hdr
+    LIT.S hdr.len
+    SYS SYS_PUTS
+
+    ; hanoi(n=4, from='A', aux='B', to='C')
+    LIT.S 4
+    LIT.S 'A'
+    LIT.S 'B'
+    LIT.S 'C'
+    CALL hanoi
+    HALT
+
+; hanoi(n, from, aux, to) -> pops 4 args into locals 0..3
+hanoi:
+    ENTER 4
+    STORE.L 3               ; to
+    STORE.L 2               ; aux
+    STORE.L 1               ; from
+    STORE.L 0               ; n
+
+    LOAD.L 0
+    BR3 h_done, h_done, h_rec   ; if n <= 0 return
+
+h_rec:
+    ; hanoi(n - 1, from, to, aux)
+    LOAD.L 0
+    LIT.P1
+    SUB
+    LOAD.L 1
+    LOAD.L 3
+    LOAD.L 2
+    CALL hanoi
+
+    ; Print "Move disk <n> : <from> -> <to>\n"
+    LIT.S m_move
+    LIT.S m_move.len
+    SYS SYS_PUTS
+    LOAD.L 0
+    LIT.S FMT_EXACT
+    SYS SYS_PUT_UGR
+    LIT.S m_from
+    LIT.S m_from.len
+    SYS SYS_PUTS
+    LOAD.L 1
+    SYS SYS_PUTC
+    LIT.S m_to
+    LIT.S m_to.len
+    SYS SYS_PUTS
+    LOAD.L 3
+    SYS SYS_PUTC
+    LIT.S nl
+    LIT.S nl.len
+    SYS SYS_PUTS
+
+    ; hanoi(n - 1, aux, from, to)
+    LOAD.L 0
+    LIT.P1
+    SUB
+    LOAD.L 2
+    LOAD.L 1
+    LOAD.L 3
+    CALL hanoi
+
+h_done:
+    LEAVE
+    RET

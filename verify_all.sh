@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+TMPB="${TJS_TMP_BUILD:-/tmp/tjs_verify_build}"
+mkdir -p "$TMPB"
+
+echo "=== [1/7] TJS SW Toolchain (tjsvm 260 tests + tjsas + tjsdis + sgtcc + 18 C99 samples + Math Labs 3-10 + Chaos Tradeoff) ==="
+if command -v make >/dev/null 2>&1; then
+  (cd "$ROOT/tjs_sgx" && make all mock test samples samples_c)
+  BM_TJS="$ROOT/tjs_sgx/build_c/10_tn20k_baremetal.tjs"
+else
+  (cd "$ROOT/tjs_sgx" && \
+    FL="-std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc" && \
+    CO="src/tjs_bct.c src/tjs_ugr.c src/tjs_vm.c" && \
+    gcc $FL -o "$TMPB/tjsvm"  $CO src/tjs_hal_host.c src/tjs_vm_app.c && \
+    gcc $FL -o "$TMPB/tjsas"  $CO src/tjs_isa.c src/tjs_hal_host.c src/tjsas.c && \
+    gcc $FL -o "$TMPB/tjsdis" $CO src/tjs_isa.c src/tjs_hal_host.c src/tjsdis.c && \
+    gcc $FL -o "$TMPB/sgtcc"  $CO src/sgtcc_parse.c src/sgtcc_codegen.c src/tjs_hal_host.c && \
+    "$TMPB/tjsvm" --test && \
+    for f in samples_c/*.c; do
+      base="$(basename "$f" .c)"
+      "$TMPB/sgtcc" -Iinclude "$f" -o "$TMPB/$base.tja"
+      "$TMPB/tjsas" "$TMPB/$base.tja" -o "$TMPB/$base.tjs"
+      if [ "$base" = "10_tn20k_baremetal" ]; then
+        "$TMPB/tjsdis" --emit-tja "$TMPB/$base.tjs" > /dev/null
+      else
+        "$TMPB/tjsvm" --stdio "$TMPB/$base.tjs" > /dev/null
+      fi
+    done && \
+    echo "  [PASS] All 10/18 C99 samples + Math Labs 3-10 + Chaos Tradeoff compiled, assembled, and verified (gcc fallback)")
+  BM_TJS="$TMPB/10_tn20k_baremetal.tjs"
+fi
+
+
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab3.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab3" && "$TMPB/tjs_math_lab3" > /dev/null && echo "  [PASS] tjs_math_lab3 (8 Advanced Math Domains vs IEEE-754 double): 30/30 PASS!")
+
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab4.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab4" && "$TMPB/tjs_math_lab4" > /dev/null && gcc -std=c99 -D_POSIX_C_SOURCE=199309L -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_chaos_tradeoff.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_chaos_tradeoff" && "$TMPB/tjs_chaos_tradeoff" > /dev/null && echo "  [PASS] tjs_math_lab4 (Domains 9..14: 17/17 PASS) & tjs_chaos_tradeoff (ROUND.T vs ROUND.Q) PASS!")
+
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab5.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab5" && "$TMPB/tjs_math_lab5" > /dev/null && echo "  [PASS] tjs_math_lab5 (Frontier Domains 15..20: 14/14 PASS — Total 20 Math Domains Verified!)")
+
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab6.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab6" && "$TMPB/tjs_math_lab6" > /dev/null && echo "  [PASS] tjs_math_lab6 (Synthesis Domains 21..26: 9/9 PASS — Total 26 Math Domains Verified!)")
+
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab7.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab7" && "$TMPB/tjs_math_lab7" > /dev/null && echo "  [PASS] tjs_math_lab7 (Culmination Domains 27..32: 9/9 PASS — Total 32 Math Domains Verified!)")
+
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab8.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab8" && "$TMPB/tjs_math_lab8" > /dev/null && echo "  [PASS] tjs_math_lab8 (Domains 33..38: 7/7 PASS — Total 38 Math & Physics Domains Verified!)")
+
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab9.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab9" && "$TMPB/tjs_math_lab9" > /dev/null && echo "  [PASS] tjs_math_lab9 (Domains 39..44: 8/8 PASS — Total 44 Math & Physics Domains Verified!)")
+
+(cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab10.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab10" && "$TMPB/tjs_math_lab10" > /dev/null && echo "  [PASS] tjs_math_lab10 (Domains 45..50: 6/6 PASS — GRAND MILESTONE 50 Math & Physics Domains Verified!)")
+
+echo "=== [2/7] TJSBEATOS v0.2 C99 SMP Kernel + MCULINK Client (56 tests + TN20K HAL check) ==="
+if command -v make >/dev/null 2>&1; then
+  (cd "$ROOT/tjs_beatos" && make test check_tn20k)
+else
+  (cd "$ROOT/tjs_beatos" && \
+    FL="-std=c99 -O2 -Wall -Wextra -Werror -pedantic -Iinclude" && \
+    gcc $FL -DTJS_TARGET_SIM -o "$TMPB/test_beatos" src/tjs_beatos_kernel.c src/tjs_beatos_hal_sim.c src/tjs_mculink_proto.c src/tjs_beatos_mculink.c tests/test_tjs_beatos_smp.c && \
+    "$TMPB/test_beatos" && \
+    for s in src/tjs_beatos_hal_tn20k.c src/tjs_beatos_kernel.c src/tjs_mculink_proto.c src/tjs_beatos_mculink.c; do
+      gcc $FL -DTJS_TARGET_TN20K -c "$s" -o "$TMPB/$(basename "$s" .c).o"
+    done)
+fi
+
+echo "=== [3/7] RP2350B 22-Pin MCULINK Bridge (13 L2 tests + Standalone RAMDisk Bridge test) ==="
+(cd "$ROOT/tjs_rp2350_mculink" && \
+  gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Iinclude src/tjs_mculink_proto.c src/rp2350_mculink_drv.c tests/test_mculink_bridge.c -o "$TMPB/tjs_test_ml" && "$TMPB/tjs_test_ml" && \
+  gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Iinclude src/tjs_mculink_proto.c src/rp2350_mculink_drv.c src/main_rp2350_bridge.c -o "$TMPB/tjs_test_rp_main" && "$TMPB/tjs_test_rp_main")
+
+echo "=== [4/7] Tang Nano 20K Firmware Builders (BootROM, Demo, TJSBEATOS, tjssh) & QSPI Packer ==="
+(cd "$ROOT/tjs_tn20k_soc" && \
+  python3 bootrom/build_bootrom.py && \
+  python3 firmware/tjsbeatos_tn20k_demo/build_tn20k_demo.py && \
+  python3 firmware/tjsbeatos_tn20k_kernel/build_tjsbeatos_kernel.py && \
+  python3 firmware/tjssh_tn20k/build_tjssh.py && \
+  python3 tools/tjs_pack_qspi.py --tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs -o "$TMPB/tjs_qspi_chk.bin" --verify && \
+  python3 tools/tjs_pack_qspi.py --tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -o "$TMPB/tjs_qspi_sh.bin" --verify)
+
+echo "=== [5/7] Fast C99 Tang Nano 20K Dual-Core SoC Emulator (tn20k_sim: 5 Cold-Boot Tests) ==="
+(cd "$ROOT/tjs_tn20k_soc" && \
+  gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I../tjs_sgx/src -I../tjs_rp2350_mculink/include \
+      sim/tn20k_sim.c ../tjs_sgx/src/tjs_bct.c ../tjs_sgx/src/tjs_ugr.c ../tjs_rp2350_mculink/src/tjs_mculink_proto.c -o "$TMPB/tjs_tn20k_sim" && \
+  "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjsbeatos_tn20k_demo/boot_demo_smp.tjs > "$TMPB/s1.txt" && grep -q "SMP OK! C0+C1 PASS" "$TMPB/s1.txt" && \
+  "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs > "$TMPB/s2.txt" && grep -q "TJSBEATOS SMP+MCULINK PASS" "$TMPB/s2.txt" && \
+  "$TMPB/tjs_tn20k_sim" --uart-tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs > "$TMPB/s3.txt" && grep -q "TJSBEATOS SMP+MCULINK PASS" "$TMPB/s3.txt" && \
+  "$TMPB/tjs_tn20k_sim" --qspi-tjs "$BM_TJS" > "$TMPB/s4.txt" && grep -q "C99!" "$TMPB/s4.txt" && \
+  "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs --rx "h\ni\np\nb\nu\nl\ni\nq\n" > "$TMPB/s5.txt" && \
+  grep -q "RP2350 PONG VER=0x52500235" "$TMPB/s5.txt" && \
+  grep -q "RP2350 BLK0 MAGIC=0x544A5346" "$TMPB/s5.txt" && \
+  grep -q "SMP UGR=0x01648499 TLEN=0x0000000A" "$TMPB/s5.txt" && \
+  grep -q "LED=0x00003F00 TRIT=0x0000FF09" "$TMPB/s5.txt" && \
+  grep -q "BYE" "$TMPB/s5.txt" && \
+  echo "  [PASS] All 5 cold-boot tests (Demo, TJSBEATOS QSPI/UART, Pure C99, tjssh interactive) PASSED!")
+
+if command -v iverilog >/dev/null 2>&1; then
+  echo "=== [6/7] Tang Nano 20K Verilog-2001 RTL Simulations (sim_tn20k, sim_boot, sim_os_boot) ==="
+  (cd "$ROOT/tjs_tn20k_soc" && \
+    iverilog -g2001 -Wall -o "$TMPB/sim_tn20k" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_soc.v && vvp "$TMPB/sim_tn20k" && \
+    iverilog -g2001 -Wall -o "$TMPB/sim_boot" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v && vvp "$TMPB/sim_boot" && \
+    iverilog -g2001 -Wall -o "$TMPB/sim_os_boot" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_os_boot.v && vvp "$TMPB/sim_os_boot")
+
+  echo "=== [7/7] AG32 AHB-Lite Accelerator Verilog Simulation ==="
+  (cd "$ROOT/tjs_ag32_rtl" && \
+    iverilog -g2001 -Wall -o "$TMPB/sim_ag32" rtl/*.v tb/tb_tjs_ag32.v && vvp "$TMPB/sim_ag32")
+else
+  echo "[INFO] iverilog not installed; skipped stages 6-7 (install via: sudo apt install iverilog)"
+fi
+
+echo "=== ALL VERIFICATIONS COMPLETED ==="

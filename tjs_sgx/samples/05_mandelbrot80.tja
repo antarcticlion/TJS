@@ -1,0 +1,119 @@
+; 05_mandelbrot80.tja - 80x24 ASCII Mandelbrot Set in Native Complex UGR!
+; Uses ROUND.T(k=9 trits = 3B, 100% INLINE in 64-bit descriptor -> ZERO V-Heap GC!)
+.name "mandelbrot80"
+.lim 16
+.pol POL_ROUND_FAST
+
+.const WIDTH   80
+.const HEIGHT  24
+.const MAX_IT  16
+.const K_TRITS 9            ; 3^9 = 19,683 resolution (~4.3 dec digits, 4B inline fast!)
+
+.bdata
+palette: .ascii " .:-=+*#%@&$MWB#@"
+
+.code
+main:
+    ENTER 5
+    LIT.0
+    STORE.L 0               ; py = 0
+
+row_loop:
+    LOAD.L 0
+    LIT.S HEIGHT
+    CMP
+    BR3 row_body, done, done
+
+row_body:
+    LIT.0
+    STORE.L 1               ; px = 0
+
+col_loop:
+    LOAD.L 1
+    LIT.S WIDTH
+    CMP
+    BR3 col_body, row_end, row_end
+
+col_body:
+    ; c = (-2 + px * 3/79) + (-1 + py * 2/23) * i
+    LIT.S -2
+    LOAD.L 1
+    LIT.S 3/79
+    MUL
+    ADD                     ; cr
+    LIT.S -1i
+    LOAD.L 0
+    LIT.S 2/23i
+    MUL
+    ADD                     ; ci
+    ADD                     ; c = cr + ci
+    LIT.S K_TRITS
+    ROUND.T                 ; keep c compact (3^9 denominator -> 3^k shift fast path!)
+    STORE.L 2
+
+    LIT.0
+    STORE.L 3               ; z = 0
+    LIT.0
+    STORE.L 4               ; it = 0
+
+iter_loop:
+    LOAD.L 4
+    LIT.S MAX_IT
+    CMP
+    BR3 iter_body, emit_px, emit_px
+
+iter_body:
+    ; if |z|^2 > 4 -> escaped!
+    LOAD.L 3
+    NORM2
+    LIT.S 4
+    CMP
+    BR3 iter_step, iter_step, emit_px
+
+iter_step:
+    ; z = ROUND.T(z * z + c, K_TRITS)
+    LOAD.L 3
+    DUP
+    MUL
+    LOAD.L 2
+    ADD
+    LIT.S K_TRITS
+    ROUND.T
+    STORE.L 3
+
+    ; it = it + 1
+    LOAD.L 4
+    LIT.P1
+    ADD
+    STORE.L 4
+    JMP iter_loop
+
+emit_px:
+    ; putc(palette[it])
+    LIT.S palette
+    LOAD.L 4
+    ADD
+    LOAD.B [TOS]
+    SYS SYS_PUTC
+
+    ; px = px + 1
+    LOAD.L 1
+    LIT.P1
+    ADD
+    STORE.L 1
+    JMP col_loop
+
+row_end:
+    LIT.S '\n'
+    SYS SYS_PUTC
+
+    ; py = py + 1
+    LOAD.L 0
+    LIT.P1
+    ADD
+    STORE.L 0
+    JMP row_loop
+
+done:
+    LEAVE
+    HALT

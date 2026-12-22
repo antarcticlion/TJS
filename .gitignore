@@ -1,0 +1,22 @@
+# Windows / macOS metadata
+*:Zone.Identifier
+.DS_Store
+
+# Host build outputs (tjs_sgx)
+tjs_sgx/build/
+tjs_sgx/build_samples/
+tjs_sgx/build_c/
+tjs_sgx/tjsvm
+tjs_sgx/tjsas
+tjs_sgx/tjsdis
+tjs_sgx/sgtcc
+tjs_sgx/tjsvm_mock
+tjs_sgx/tjsas_mock
+tjs_sgx/tjsdis_mock
+tjs_sgx/sgtcc_mock
+
+# Host test binaries / Python cache
+tjs_beatos/test_tjs_beatos_smp
+tjs_tn20k_soc/tn20k_sim
+__pycache__/
+*.pyc

@@ -1,0 +1,62 @@
+; 01_harmonic10.tja - Exact Harmonic Number H_10 = 7381/2520
+.name "harmonic10"
+.lim 16
+.pol POL_TRAP
+
+.bdata
+lbl_exact:   .ascii "H_10 exact   = "
+lbl_trenary: .ascii "\nH_10 trenary = "
+lbl_dec:     .ascii "\nH_10 decimal = "
+nl:          .ascii "\n"
+
+.code
+main:
+    ENTER 2                 ; local 0 = sum, local 1 = i
+    LIT.0
+    STORE.L 0               ; sum = 0
+    LIT.S 10
+    STORE.L 1               ; i = 10
+
+loop:
+    LOAD.L 0
+    LIT.P1
+    LOAD.L 1
+    DIV                     ; 1 / i (exact UGR!)
+    ADD
+    STORE.L 0               ; sum += 1 / i
+
+    LOAD.L 1
+    LIT.P1
+    SUB
+    DUP
+    STORE.L 1               ; i = i - 1
+    BR3 done, done, loop    ; if i > 0 -> loop, else done
+
+done:
+    LIT.S lbl_exact
+    LIT.S lbl_exact.len
+    SYS SYS_PUTS
+    LOAD.L 0
+    LIT.S FMT_EXACT
+    SYS SYS_PUT_UGR
+
+    LIT.S lbl_trenary
+    LIT.S lbl_trenary.len
+    SYS SYS_PUTS
+    LOAD.L 0
+    LIT.S FMT_TRENARY
+    SYS SYS_PUT_UGR
+
+    LIT.S lbl_dec
+    LIT.S lbl_dec.len
+    SYS SYS_PUTS
+    LOAD.L 0
+    LIT.S FMT_DEC
+    SYS SYS_PUT_UGR
+
+    LIT.S nl
+    LIT.S nl.len
+    SYS SYS_PUTS
+
+    LEAVE
+    HALT

@@ -1,0 +1,12 @@
+ID,カテゴリ,検討項目,ステータス,優先度,基本方針・設計案,未決事項・検討課題,決定事項・設計方針
+C99-001,型システム,トレナリ固有型（trit / ugr）の定義,実装済（v0.1）,高,_Trit(trit)と_Ugr(ugr)をsgtccに実装。T_FALSE(-1)/T_UNK(0)/T_TRUE(+1)および仮想標準ヘッダ(<tla.h>/<ugr.h>)を認識。,v0.2で物理ヘッダ同梱・typedef対応を拡充,
+C99-002,型システム,標準C型（int / float / double / _Complex / char）の対応,実装済（v0.1）,高,int/longは任意精度整数UGR(int/int→IDIV、int%int→IREM)、float/double/_ComplexはUGR、char[]/char*はB-Mem。固定幅整数(int8_t〜uint64_t)は明示的な2進マスク・2の補数ラップを実装。,符号なし任意精度long等の追加は必要に応じて拡張,
+C99-003,リテラル,トレナリ・分数・虚数リテラル拡張,実装済（v0.1）,中,0t+0-トレナリ、0x/0b、厳密小数(0.1→1/10)、厳密有理サフィックスq(1q/3)、虚数サフィックスi(2qi/23)およびコンパイル時UGR定数畳み込みを実装。,科学表記(1e-3等)はv0.2で検討,
+C99-004,制御構造,標準C真偽(0/非0)とTLA 3値分岐(branch3)の分離共存,実装済（v0.2）,高,標準C if/while/do/for/switch-case-default/&&/||/! (0偽・非0真)を維持しつつ、BR3直結のbranch3(expr){neg: zero: pos: err:}を文脈キーワード化して実装(pos/err等の識別子衝突ゼロ)。,式形式branch3は必要に応じて将来検討,
+C99-005,演算子,3値比較演算子(<=>)およびTLA演算子・組み込み関数,実装済（v0.1）,中,"<=>をCMPへ直結。TLA演算は組み込み関数ベース(tla_min/max/mul/cons/detp/detn/neg)で確定し、C標準2進ビット演算(&,|,^,~,<<,>>)と完全分離して両立。",29件の結合テストで全通過済,
+C99-006,演算子,UGR成分抽出・構築（RE/IM/NUM/DEN/CONJ/PACK）,実装済（v0.1）,中,ugr_re/im/num/den/conj/norm2/inv/abs/sgn/pack/gcd/round_n/round_t/round_qおよび述語組み込み関数をVM命令へ1対1展開。,イミュータブル右辺値専用として安定稼働,
+C99-007,精度・例外,桁数上限トラップ・丸めポリシーの言語制御,実装済（v0.1）,高,#pragma tjs limit(N)/policy(trap|round_fast|round_best|bignum)、動的tjs_set_limit/policy/trap_handler、および純Cの__trapハンドラ修飾子(RET.TRAP出力)を実装し04_trap_bignum.cで実証。,スコープ自動復元ブロックはv0.2で追加検討,
+C99-008,メモリ・ABI,ポインタ・配列・構造体・関数呼び出し規約,実装済（v0.2）,高,D-Stack左→右引数渡し・ENTER/LEAVEローカルフレームに加え、再入可能D-Memフレームスタック(__gd_dsp)による&local/ローカル構造体/ローカル配列、struct/typedef/./->/sizeof/ポインタストライド、グローバル＆ローカル配列・構造体初期化子リストを実装(06_struct_ptr_macro.c 19/19 PASS)。,可変長引数(va_list)・関数ポインタ間接呼び出しはv0.3で検討,
+C99-009,コンパイラ,sgtcc コンパイラアーキテクチャとパイプライン,実装済（v0.2）,中,sgtcc v0.2(実ファイル#include/-I検索・#ifndef/#ifdef/#else/#endif・引数付き関数マクロ・AST/UGR定数畳み込み・到達可能関数DCE)→.tja出力→tjsas連携を構築。ホスト版sgtccとsgnanoセルフ版sgtcc.sgx双方で稼働。,sgnano実機でのセルフコンパイル速度計測・最適化,
+C99-010,標準ライブラリ,ランタイム＆最小標準ライブラリ（libtjs）,実装済（v0.2）,低,libtjs標準数学ライブラリ(include/tjsmath.h)を整備：除算不要の乗算型逆平方根/平方根(9^kレンジ縮小+ROUND.T)、系統A(スペクトル解析向け複素有理8点FFT/IFFT)、系統B-1(3進シフト専用16点NTT mod 3281・回転因子乗算ゼロ)、系統B-2(4Bインライン素数139969 NTT＋多桁乗算)を実装し07_libtjs_fft_ntt.c(8/8 PASS)で実証。,三角関数有理近似・N=32/64拡張・ファイルI/O SYS追加は次段階,
+C99-011,Tang Nano 20K ベアメタル拡張,ISA v0.5 ベアメタル組込関数（LIT.W32 / MMIO / W32.* / IRQ / 8バンクCTX）,実装済（v0.3 / SGX v0.9: W32<->BCT対応）,高,,,include/tn20k.h(uart0_putc/getc)＋tjs_mmio_rd32/wr32/rd8/wr8・tjs_w32_*・tjs_w32_from_bct/bct_from_w32・tjs_irq_*・tjs_ctx_*をsgtcc/tjsas/tjsdisへ統合し、10_tn20k_baremetal.cのコンパイル・往復逆アセンブル・bootrom.hex経由tn20k_sim実実行('C99!'+SRAM+LED+TRIT)を検証済。

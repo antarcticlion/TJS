@@ -1,0 +1,5 @@
+# AG32VF407 / AGRV2K Supra Pin/Bus Template for tjs_ag32_ahb_top
+# Add tjs_ag32_ahb_top.v and rtl/*.v to Supra custom IP / analog_ip wrapper,
+# connecting native mem_ahb_* ports (0x6000_0000 aperture) to sys_clock & resetn.
+# No external FPGA GPIO pins are required for pure AHB accelerator operation!
+SYSCLK 248

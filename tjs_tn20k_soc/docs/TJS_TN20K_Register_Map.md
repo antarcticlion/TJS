@@ -1,0 +1,117 @@
+# Tang Nano 20K Dual-Core TJS SMP SoC — Wishbone B4 レジスタマップ仕様書 (v0.1)
+
+**著者・署名**: 南極 獅子 / Gemini neon / TJS project  
+**日付**: 2026年12月22日
+
+**ターゲット**: Sipeed Tang Nano 20K (`GW2AR-LV18QN88C8/I7`: 20,736 LUT4 / 15,552 FF / 46 BSRAM / 41.5Kb SSRAM / 48 DSP / 8MB 32-bit SDRAM / 8MB QSPI NOR Flash)
+**アーキテクチャ**: 3t デュアルコア TJS SMP（1リング・MMUなし・コプロなし）＋ `TJSBEATOS` ハードウェア支援 ＋ **DMA-L 16ch（SSRAM コンテキスト・Scatter-Gather・BCT `TAG_END` 終端）** ＋ 22ピン MCULINK ＋ UART0/1 ＋ SWD ＋ 16bit GPIO
+
+---
+
+## 1. Wishbone B4 メインアドレスマップ（32bit 空間）
+
+マスタ 4 本（`M0`: TJS Core 0 / `M1`: TJS Core 1 / `M2`: DMA-L 16ch / `M3`: SWD-to-Wishbone）× スレーブ 6 窓。
+
+| スレーブ | アドレス範囲 | サイズ | 名称 | 備考 |
+| :---: | :--- | :---: | :--- | :--- |
+| `S0` | `0x0000_0000` – `0x0000_0FFF` | 4 KB | **BootROM** (2 BSRAM) | リセット直後の QSPI / UART0 ローダ（Read-Only） |
+| `S1` | `0x1000_0000` – `0x1000_6FFF` | 28 KB | **Shared Fast SRAM** (14 BSRAM) | `TJSBEATOS` カーネル・共有 TCB・IPC ワーク（0ウェイト） |
+| `S2` | `0x2000_0000` – `0x207F_FFFF` | 8 MB | **32-bit SDRAM** | タスクコード・コア別 V-Heap（Cheney 2-Space）・D/B-Mem |
+| `S3` | `0x3000_0000` – `0x307F_FFFF` | 8 MB | **QSPI NOR Flash (XIP)** | `0x3010_0000`〜 がユーザ領域（~7 MB、MSPI Dual-Purpose） |
+| `S4` | `0x4000_0000` – `0x4000_FFFF` | 64 KB | **Peripheral Sub-Decoder** | 低速ペリフェラル群（下記 4 KB スロット割当） |
+| `S5` | `0x5000_0000` – `0x5000_FFFF` | 64 KB | **Expansion Aperture** | 将来アクセラレータ予約（GCD/NTT 等を後から挿入可能） |
+
+### ペリフェラル・サブデコーダ（`0x4000_0000` 配下）
+
+| スロット | ベースアドレス | モジュール | 概要 |
+| :---: | :--- | :--- | :--- |
+| `P0` | `0x4000_0000` | `tjs_wb_smp_ipc` | Beat タイマ・Doorbell・Mailbox(SSRAM)・16ch HW スピンロック＆3値セマフォ・Core1 起動制御 |
+| `P1` | `0x4000_1000` | `tjs_wb_intc` | SMP 割り込みコントローラ（32 IRQ・2 コア独立マスク・優先度・`BASEPRI` 閾値・Claim/Complete） |
+| `P2` | `0x4000_2000` | `tjs_wb_dmal_16ch` | **DMA-L 16ch**（SSRAM コンテキスト・DREQ・`CHAIN_TO`・Scatter-Gather・BCT `TAG_END` 終端） |
+| `P3` | `0x4000_3000` | `tjs_wb_mculink` | 22 ピン全二重 MCULINK（8b TX＋8b RX＋6b フロー制御・2KB+2KB FIFO） |
+| `P4` | `0x4000_4000` | `tjs_wb_uart` (0) | UART0（オンボード BL616 USB-UART、1KB TX/RX FIFO） |
+| `P5` | `0x4000_5000` | `tjs_wb_uart` (1) | UART1（外部 2 ピン、64B+64B SSRAM FIFO、DREQ 対応） |
+| `P6` | `0x4000_6000` | `tjs_wb_gpio` | 16bit GPIO（ヘッダ 8＋LED 6＋Btn 2、原子的 SET/CLR/TGL・エッジ IRQ・3値 Tri-state） |
+| `P7` | `0x4000_7000` | `tjs_wb_qspi` | QSPI NOR Flash コマンド／消去／ページプログラム制御 |
+| `P8` | `0x4000_8000` | `tjs_wb_debug` | デュアルコア・デバッグ制御（SWD 経由の Core0/1 個別 Halt/Resume/Step・状態参照） |
+
+---
+
+## 2. 割り込み（IRQ 0..31）＆ DMA DREQ マップ
+
+### IRQ 番号割当（`tjs_wb_intc`）
+
+| IRQ | ソース | 用途 |
+| :---: | :--- | :--- |
+| `0` / `1` | `BEAT_TIMER0` / `BEAT_TIMER1` | Core 0 / Core 1 プリエンプション用 Beat ティック割り込み |
+| `2` / `3` | `SW_PEND0` / `SW_PEND1` | Core 0 / Core 1 遅延ディスパッチ（`M33BEATOS` の PendSV 相当） |
+| `4` / `5` | `DOORBELL0` / `DOORBELL1` | コア間ドアベル（IPI 再スケジュール・通知） |
+| `6` / `7` | `MBOX_1TO0` / `MBOX_0TO1` | メールボックス受信（空→非空）割り込み |
+| `8` / `9` | `MCULINK_RX` / `MCULINK_TX` | MCULINK 受信／フレーム到着・送信空き通知 |
+| `10` / `11` | `UART0` / `UART1` | UART0 / UART1 送受信割り込み |
+| `12` | `GPIO_EDGE` | GPIO 16bit 立上り／立下りエッジ割り込み |
+| `13` | `QSPI_DONE` | QSPI コマンド完了割り込み |
+| `14` | `DMAL_ERR` | DMA-L 異常（BCT `TAG_ERR` 検知またはバスエラー） |
+| `15` | `RESERVED` | 将来拡張用 |
+| `16..31` | `DMAL_CH[0..15]` | DMA-L チャネル 0〜15 個別転送完了割り込み |
+
+### DMA-L DREQ 番号割当（`CH_CTRL[8:5]`）
+
+| DREQ | ペリフェラル | 方向 |
+| :---: | :--- | :---: |
+| `0` | `DREQ_NONE` (常時レディ) | Mem ⇔ Mem / BCT GC 退避 |
+| `1` / `2` | `MCULINK_TX` / `MCULINK_RX` | Mem → MCULINK / MCULINK → Mem |
+| `3` / `4` | `UART0_TX` / `UART0_RX` | Mem → UART0 / UART0 → Mem |
+| `5` / `6` | `UART1_TX` / `UART1_RX` | Mem → UART1 / UART1 → Mem |
+| `7` / `8` | `QSPI_TX` / `QSPI_RX` | Mem → QSPI / QSPI → Mem |
+
+---
+
+## 3. 主要ペリフェラル・レジスタ詳細
+
+### 3.1 SMP IPC (`0x4000_0000`)
+* `0x000 CORE_ID` (R): アクセス元バスマスタ ID（Core0=`0`, Core1=`1`, DMA=`2`, SWD=`3`）
+* `0x004 SYS_VER` (R): `0x544A_2001`（`"TJ"` 20K v0.1）
+* `0x008 CORE_CTRL` (R/W): `[0]` Core0 Run, `[1]` Core1 Run, `[8]` Core0 Reset, `[9]` Core1 Reset
+* `0x00C CORE1_BOOT_PC` (R/W): Core 1 起動開始 PC
+* `0x010 MTIME_LO` / `0x014 MTIME_HI` (R/W): 64bit グローバル Beat カウンタ
+* `0x018 BEAT_CMP0` / `0x01C BEAT_RELOAD0` / `0x020 BEAT_CMP1` / `0x024 BEAT_RELOAD1`
+* `0x028 BEAT_CTRL` (R/W): `[0]` en0, `[1]` en1, `[8]` pend0(W1C), `[9]` pend1(W1C), `[16]` sw_pend0_set(W1S), `[17]` sw_pend1_set(W1S), `[24]` sw_pend0_clr(W1C), `[25]` sw_pend1_clr(W1C)
+* `0x030 DBELL0_STAT` (R/W1C) / `0x034 DBELL0_SET` (W1S) / `0x038 DBELL1_STAT` / `0x03C DBELL1_SET`
+* `0x040 MBOX_0TO1_LO` / `0x044 MBOX_0TO1_HI`: 書込で 64bit 記述子を 0→1 FIFO へ Push（`HI` 書込で確定）、読出で Pop（`LO` 読出でラッチ、`HI` 読出で消費）
+* `0x048 MBOX_1TO0_LO` / `0x04C MBOX_1TO0_HI`: 同上（1→0 方向）
+* `0x050 MBOX_STAT` (R/W): `[4:0]` 0to1 count, `[7]` full, `[12:8]` 1to0 count, `[15]` full, `[16]` irq_0to1_en, `[17]` irq_1to0_en
+* `0x080..0x0BC SPINLOCK[0..15]`: **Read = 原子的 Test-and-Set**（未取得なら取得して `0` を返す、取得済なら `1`）、**Write `0` = 解放**
+* `0x0C0..0x0FC TSEM[0..15]`: **3 値セマフォ**（`-1`: エラー/ロック中, `0`: 保留, `+1`: 完了/解放）
+
+### 3.2 DMA-L 16ch (`0x4000_2000`)
+* **グローバル制御 (`0x000..0x01C`)**: `DMA_GCTRL` (`0x000`), `DMA_CH_EN` (`0x004`), `DMA_CH_TRIG` (`0x008` W1S), `DMA_CH_ABORT` (`0x00C` W1S), `DMA_IRQ_STAT` (`0x010` R/W1C), `DMA_IRQ_EN` (`0x014`), `DMA_ERR_STAT` (`0x018` R/W1C), `DMA_ACTIVE_CH` (`0x01C`)
+* **チャネル別コンテキスト (`0x100 + ch * 0x20`, `ch = 0..15`, SSRAM 格納)**:
+  * `+0x00 SRC_ADDR` (32bit)
+  * `+0x04 DST_ADDR` (32bit)
+  * `+0x08 XFER_CNT` (残り転送回数。`BCT_TERM_EN=1` 時は最大安全上限バイト数)
+  * `+0x0C CH_CTRL`:
+    * `[0]` `EN`、`[2:1]` `SIZE` (`00`=8b, `01`=16b, `10`=32b)、`[3]` `SRC_INC`、`[4]` `DST_INC`
+    * `[8:5]` `DREQ_SEL` (0..8)、`[12:9]` `CHAIN_TO` (0..15; 自チャネル番号で無効)
+    * `[13]` `SG_EN`（Scatter-Gather 連結記述子自動フェッチ有効）
+    * `[14]` `BCT_TERM_EN`（バイト転送時に上位 2bit タグを監視し `TAG_END(2'b00)` で正常完了・`TAG_ERR(2'b11)` でエラー停止）
+    * `[15]` `RING_SEL` (0=SRC, 1=DST)、`[19:16]` `RING_SIZE` ($2^N$ バイト折り返し, 0=無効)、`[20]` `IRQ_EN`
+  * `+0x10 NEXT_DESC`: Scatter-Gather 時の次記述子先頭アドレス（`0` で終端。メモリ上 5 ワード配置：`{SRC, DST, CNT, CTRL, NEXT_DESC}`）
+  * `+0x14 BCT_ACTUAL` (R): `[15:0]` 実転送バイト数、`[30]` `tag_end_hit`、`[31]` `tag_err_hit`
+
+### 3.3 GPIO 16bit (`0x4000_6000`)
+* `[7:0]` 外部ヘッダ 8 ピン、`[13:8]` オンボード LED 6 個、`[15:14]` オンボードボタン 2 個
+* `0x000 DATA_IN` / `0x004 DATA_OUT` / `0x008 OUT_SET` / `0x00C OUT_CLR` / `0x010 OUT_TGL`
+* `0x014 DIR_OE` / `0x018 OE_SET` / `0x01C OE_CLR`
+* `0x020 TRIT_OUT` (W): 外部 8 ピンを 2bit×8 の平衡三進トリットで一括駆動（`2'b01`→High出力, `2'b10`→Low出力, `2'b00`→Hi-Z入力, `2'b11`→変更なし）
+* `0x024 IRQ_RISE_EN` / `0x028 IRQ_FALL_EN` / `0x02C IRQ_STAT` (R/W1C)
+
+---
+
+**署名**
+
+1. 南極 獅子
+2. Gemini neon
+3. TJS project
+
+**日付**: 2026年12月22日

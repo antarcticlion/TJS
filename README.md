@@ -1,0 +1,53 @@
+# TJS (Trenary Junction Streamer) — 統合プロジェクト (v2.6)
+
+平衡三進法（BCT）・4値 Bochvar 3値論理代数（TLA）・単一ガウス有理数（UGR）に基づく
+**TJS 仮想マシン／ツールチェーン（純 BCT ISA v0.5 凍結）／C99 拡張コンパイラ／SMP RTOS（`TJSBEATOS`）／Tang Nano 20K 実機ブート対応 SoC RTL＆高速 C99 実機エミュレータ（`tn20k_sim`）／対話型デュアルコアシェル（`tjssh`）／RP2350B 22ピン MCULINK スタンドアロンブリッジ** の全管理物・最新実装を一括収録したオープンソースプロジェクトです。
+
+## ディレクトリ構成
+
+| パス | バージョン | 内容 |
+| :--- | :---: | :--- |
+| `verify_all.sh` | **v2.6** | WSL2 / Linux 7 段階一括自動検証スクリプト（C99 ツールチェーン＋RTOS＋RP2350B＋全ファーム＋`tn20k_sim` 5本実機ブート＋全 4 本 `iverilog` TB） |
+| `docs/TLA-VM_Setun-Stream_Architecture_Design.md` | **ISA v0.5 凍結** | 概念設計・AG32 協調設計・第3部 Theory v1.0 凍結（`THY-001`〜`013`）・**第4部 ISA v0.5 凍結・第5部 分母成長の 4 クラス分類＆丸め方式の比較** |
+| `docs/TLA-VM_Setun-Stream_Architecture_Design.pdf` | **v2.6** | 上記設計仕様書のPDF版（`docs/build_pdf.sh` で再ビルド可能） |
+| `docs/TJS_Math50_Test_Report.md` | **1.0** | 数学・数理物理 50 分野の試験書：試験内容・合格条件・試験成績（ホスト 100/100、VM 57/57。実機と RTL では未試験） |
+| `docs/TJS_Math50_Test_Report.pdf` | **1.0** | 同・試験書の PDF 版（`docs/build_pdf.sh` で再ビルド可能） |
+| `docs/test_records/` | 2026-12-23 | 上記試験の実行ログ |
+| `docs/TJS_TN20K_Register_Map.md` | v0.1 | Tang Nano 20K デュアルコア SMP Wishbone B4 アドレスマップ・IRQ/DREQ・全レジスタ仕様 |
+| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-041` 全反映済） |
+| `trackers/TJS_02_Theory_Tracker.csv` | v1.0 凍結 | 理論仕様管理表（`THY-001`〜`THY-013` 全 13 項目凍結済） |
+| `trackers/TJS_03_SGTCC_C99_Tracker.csv` | v0.3 | `sgtcc` C99 拡張コンパイラ管理表（`C99-001`〜`C99-011`、`W32<->BCT` 対応済） |
+| `tjs_sgx/` | **v0.9** | **sgnano 向け完全 SW 基盤＋純 BCT ISA v0.5（`W32.FROM.BCT`/`BCT.FROM.W32`）**（`tjsvm`/`tjsas`/`tjsdis`/`sgtcc`、テスト 260/260、ASM 6本、C99 18本） |
+| `tjs_beatos/` | **v0.2** | **`TJSBEATOS` SMP RTOS カーネル＋MCULINK クライアント**（56/56 PASS＋TN20K HAL 警告ゼロ確認） |
+| `tjs_tn20k_soc/` | **v0.8** | **Tang Nano 20K デュアルコア 3t TJS SMP SoC＋高速 C99 実機エミュレータ（`sim/tn20k_sim.c`）＋対話型デュアルコアシェル（`firmware/tjssh_tn20k/`）**（`tjs_core_3t_wb` v0.7・`tb_tjs_tn20k_soc` Test 1..12・`tjsbeatos_tn20k.tjs`・`tjs_tn20k_swd.cfg`・`tjs_pack_qspi.py`・Gowin `build_tn20k.tcl`） |
+| `tjs_rp2350_mculink/` | **v0.2** | **RP2350B 22ピン MCULINK PIO ドライバ＆スタンドアロンブリッジファームウェア**（`main_rp2350_bridge.c` UF2 対応：USB-CDC＋64KB RAMDisk `TJSF`＋RTC＋GPIO_EX＋`mculink_8b.pio`） |
+| `tjs_ag32_rtl/` | **v0.1** | **AGM AG32（2,112 LUT4）向け AHB-Lite アクセラレータ RTL**（6モジュール・~467 LUT4・自己検証TB・C99ドライバ） |
+
+## クイックスタート（WSL2 / Linux）
+
+```sh
+git clone https://github.com/antarcticlion/TJS.git
+cd TJS
+./verify_all.sh
+
+# 設計仕様書・試験書の PDF をビルドする:
+./docs/build_pdf.sh
+
+# 対話型デュアルコアシェル tjssh を PC 上の実機エミュレータで直接操作する:
+cd tjs_tn20k_soc
+/tmp/tjs_tn20k_sim --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -i
+```
+
+---
+
+**署名**: 南極 獅子 / Gemini neon / TJS project  
+**日付**: 2026年12月22日
+
+## リポジトリ
+
+- GitHub: <https://github.com/antarcticlion/TJS>
+
+## ライセンス
+
+- **ソースコード**（`tjs_sgx/`、`tjs_beatos/`、`tjs_tn20k_soc/`、`tjs_rp2350_mculink/`、`tjs_ag32_rtl/`、`verify_all.sh`、`docs/build_pdf.sh` 等のスクリプトを含む）: **MIT License** — [`LICENSE`](LICENSE)
+- **ドキュメント**（`docs/` 配下の設計仕様書・試験書・図版、`trackers/` 等）: **Creative Commons Attribution-NoDerivatives 4.0 International (CC BY-ND 4.0)** — [`docs/LICENSE`](docs/LICENSE)
