@@ -1,0 +1,31 @@
+
+4. Printing statistics.
+
+=== tjs_bignum_160 ===
+
+        +----------Local Count, excluding submodules.
+        | 
+    12258 wires
+    24635 wire bits
+    12258 public wires
+    24635 public wire bits
+       14 ports
+      663 port bits
+    13009 cells
+        1   $scopeinfo
+     3095   ALU
+        6   DFFC
+     1483   DFFCE
+        1   DFFP
+        2   DFFPE
+        1   GND
+      503   LUT1
+      831   LUT2
+     2023   LUT3
+     4071   LUT4
+        1   MULT18X18
+      837   MUX2_LUT5
+      109   MUX2_LUT6
+       44   MUX2_LUT7
+        1   VCC
+

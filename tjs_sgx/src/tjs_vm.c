@@ -357,7 +357,7 @@ TjsStatus tjs_vm_load_ugr(const TjsVm *vm, const TjsDesc *desc, TjsUgr *out_u) {
 
     TjsStreamReader sr;
     tjs_sr_init(&sr, src, desc->byte_len, 0);
-    return tjs_ugr_decode_stream(&sr, out_u, 0);
+    return tjs_ugr_decode_stored(&sr, out_u);
 }
 
 static TjsStatus vm_push_desc(TjsVm *vm, TjsDesc d) {

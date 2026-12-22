@@ -1,0 +1,112 @@
+{
+ "add_bct": {
+  "cells": {
+   "LUT1": 147,
+   "LUT2": 88,
+   "LUT3": 22,
+   "LUT4": 256,
+   "MUX2_LUT5": 187,
+   "MUX2_LUT6": 84,
+   "MUX2_LUT7": 42,
+   "MUX2_LUT8": 20
+  },
+  "lut_and_alu": 513,
+  "lut4_area": 200
+ },
+ "add_t20": {
+  "cells": {
+   "ALU": 128,
+   "LUT1": 3,
+   "LUT2": 68,
+   "LUT3": 4,
+   "LUT4": 1,
+   "MUX2_LUT5": 2,
+   "MUX2_LUT6": 1
+  },
+  "lut_and_alu": 204
+ },
+ "add_b2": {
+  "cells": {
+   "ALU": 33
+  },
+  "lut_and_alu": 33
+ },
+ "neg_bct": {
+  "cells": {},
+  "lut_and_alu": 0
+ },
+ "neg_t20": {
+  "cells": {
+   "ALU": 32
+  },
+  "lut_and_alu": 32
+ },
+ "min_bct": {
+  "cells": {
+   "LUT2": 40
+  },
+  "lut_and_alu": 40
+ },
+ "conv_t20_bct": {
+  "cells": {
+   "ALU": 166,
+   "DFF": 16,
+   "DFFE": 72,
+   "DFFR": 9,
+   "DFFRE": 2,
+   "DFFS": 1,
+   "DFFSE": 3,
+   "LUT1": 21,
+   "LUT2": 21,
+   "LUT3": 77,
+   "LUT4": 43,
+   "MUX2_LUT5": 53,
+   "MUX2_LUT6": 6,
+   "MUX2_LUT7": 2,
+   "MUX2_LUT8": 1
+  },
+  "lut_and_alu": 328
+ },
+ "conv_bct_t20": {
+  "cells": {
+   "ALU": 37,
+   "DFFE": 38,
+   "DFFRE": 36,
+   "DFFS": 1,
+   "DFFSE": 3,
+   "LUT1": 2,
+   "LUT2": 65,
+   "LUT3": 39,
+   "LUT4": 1
+  },
+  "lut_and_alu": 144
+ },
+ "mul_b2": {
+  "cells": {
+   "ALU": 64,
+   "LUT1": 375,
+   "LUT2": 574,
+   "LUT3": 772,
+   "LUT4": 4046,
+   "MUX2_LUT5": 2042,
+   "MUX2_LUT6": 775,
+   "MUX2_LUT7": 328,
+   "MUX2_LUT8": 113
+  },
+  "lut_and_alu": 5831
+ },
+ "mul_t20": {
+  "cells": {
+   "ALU": 261,
+   "LUT1": 666,
+   "LUT2": 960,
+   "LUT3": 1552,
+   "LUT4": 6658,
+   "MUX2_LUT5": 3495,
+   "MUX2_LUT6": 1313,
+   "MUX2_LUT7": 569,
+   "MUX2_LUT8": 229
+  },
+  "lut_and_alu": 10097
+ }
+}

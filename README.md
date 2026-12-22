@@ -1,6 +1,6 @@
 # TJS (Trenary Junction Streamer) — 統合プロジェクト (v2.6)
 
-**厳密有理数を第一級の型とする VM の設計と、三進符号化の損得の測定**を主題とするプロジェクトです。二進符号化との比較は【未測定】です。
+**厳密有理数を第一級の型とする VM の設計と、三進符号化の損得の測定**を主題とするプロジェクトです。二進符号化との比較は `docs/TJS_Radix_Comparison_Report.md` にまとめました。
 
 平衡三進法（BCT）・3値論理代数（TLA、`NaN` は Bochvar 型の厳格伝播）・単一ガウス有理数（UGR）に基づく
 **TJS 仮想マシン／ツールチェーン（純 BCT ISA v0.6）／C99 拡張コンパイラ／SMP RTOS（`TJSBEATOS`）／Tang Nano 20K 実機ブート対応 SoC RTL＆高速 C99 実機エミュレータ（`tn20k_sim`）／対話型デュアルコアシェル（`tjssh`）／RP2350B 22ピン MCULINK スタンドアロンブリッジ** の全管理物・最新実装を一括収録したオープンソースプロジェクトです。
@@ -10,6 +10,7 @@
 | パス | バージョン | 内容 |
 | :--- | :---: | :--- |
 | `verify_all.sh` | **v2.6** | WSL2 / Linux 8 段階一括自動検証スクリプト（C99 ツールチェーン＋RTOS＋RP2350B＋全ファーム＋`tn20k_sim` 5本実機ブート＋全 4 本 `iverilog` TB） |
+| `tjs_radix_bench/` | **1.0** | 三進と二進の比較実験：同じ VM で格納形式と整数演算だけを替えて測る。結果は `docs/TJS_Radix_Comparison_Report.md` |
 | `tjs_conformance/` | **1.0** | ISA 適合試験：VM・RTL・`tn20k_sim` を、独立した Python の期待値と照合する。既知の不一致は `known_mismatches.csv` に理由つきで登録 |
 | `docs/TLA-VM_Setun-Stream_Architecture_Design.md` | **ISA v0.6 / Theory v1.1** | 概念設計・AG32 協調設計（v0.x の記録）・第3部 Theory v1.1（`THY-001`〜`013`）・第4部 ISA v0.6・第5部 分母成長の代表的な 4 パターンと丸め方式の比較 |
 | `docs/TLA-VM_Setun-Stream_Architecture_Design.pdf` | **ISA v0.6 / Theory v1.1** | 上記設計仕様書のPDF版（`docs/build_pdf.sh` で再ビルド可能） |

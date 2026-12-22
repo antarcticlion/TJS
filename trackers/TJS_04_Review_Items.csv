@@ -11,7 +11,7 @@ C-02,clear_carry の戻し手順,対応済み,現行 RTL は書き込み時の 1
 C-03,TLA のタグとキャリー,対応済み,現行 RTL は入力のタグだけから作る。旧コードは記録扱い,tjs_stream_alu.v の tag_bin・tag_un
 C-04,上位の 0 バイト,対応済み,現行ドライバは取り除いている。旧コードは記録扱い,fw/tjs_ag32_hw.h の tjs_ag32_add_sub
 C-05,y_cons の出力の重複,保留,式の重複は実コードにもある。合成ツールは共通の式をまとめることが多く、効果を測れないため変更していない,tjs_tla_slice.v
-C-06,全加算器の LUT 数,保留,合成ツールがなく【未測定】。LUT 数は見積もりと明記,tjs_ag32_rtl/README.md
+C-06,全加算器の LUT 数,対応済み,yosys 0.72 の面積優先の割り当てで 1 個あたり LUT4 16 個（見積もり）。手計算の約 10 個より多い。README に注記,tjs_ag32_rtl/README.md
 C-07,レディマップと GC,該当なし,C99 カーネルは uint64_t、TN20K のカーネルは TCB の走査で選び、どちらも V-Heap を使わない。samples_c/09 は VM 上の例題であり、対象外,tjs_beatos_kernel.c、build_tjsbeatos_kernel.py
 C-08,tn20k_sim は RTL を実行しない,対応済み,VM・RTL・tn20k_sim を同じ命令列で比べる適合試験を追加。全件一致,tjs_conformance/
 C-09,MCULINK の約 9 MB/s,対応済み,見積もりと明記。実機は【未測定】,設計仕様書 第4部 3

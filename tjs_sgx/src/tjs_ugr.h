@@ -48,6 +48,9 @@ TjsStatus tjs_ugr_enforce_limit(TjsUgr *z, uint16_t limit_bytes, TjsLimitPolicy 
 /* 1D self-contained BCT stream encode / decode */
 TjsStatus tjs_ugr_encode_stream(const TjsUgr *z, uint8_t *out, size_t cap, size_t *out_len);
 TjsStatus tjs_ugr_decode_stream(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_bytes);
+/* For values the VM itself stored (always in lowest terms): the same, without reducing again.
+ * Literals and .DATA may be unreduced and must go through tjs_ugr_decode_stream. */
+TjsStatus tjs_ugr_decode_stored(TjsStreamReader *sr, TjsUgr *out);
 
 /* Core UGR arithmetic */
 TjsStatus tjs_ugr_add(TjsUgr *out, const TjsUgr *a, const TjsUgr *b);

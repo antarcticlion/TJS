@@ -251,7 +251,7 @@ static TjsStatus read_component(TjsStreamReader *sr, TjsInt *out_int,
     }
 }
 
-TjsStatus tjs_ugr_decode_stream(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_bytes) {
+static TjsStatus read_ugr(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_bytes, bool reduce) {
     tjs_ugr_zero(out);
     uint8_t tag = 0;
     TjsStatus st = read_component(sr, &out->nr, max_comp_bytes, &tag);
@@ -268,7 +268,15 @@ TjsStatus tjs_ugr_decode_stream(TjsStreamReader *sr, TjsUgr *out, uint16_t max_c
     if (st != TJS_OK) return st;
     if (tag == TJS_TAG_ERR) { tjs_ugr_err(out); return TJS_OK; }
     if (tag != TJS_TAG_END) return TJS_ERR_ILLEGAL;
-    return tjs_ugr_normalize(out);
+    return reduce ? tjs_ugr_normalize(out) : TJS_OK;
+}
+
+TjsStatus tjs_ugr_decode_stream(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_bytes) {
+    return read_ugr(sr, out, max_comp_bytes, true);
+}
+
+TjsStatus tjs_ugr_decode_stored(TjsStreamReader *sr, TjsUgr *out) {
+    return read_ugr(sr, out, 0, false);
 }
 
 static TjsStatus ugr_add_sub(TjsUgr *out, const TjsUgr *a, const TjsUgr *b, bool is_sub) {
