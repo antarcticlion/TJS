@@ -22,15 +22,17 @@ uint32_t tjs_hal_core_id(void);
 void     tjs_hal_spin_lock(uint32_t lock_id);
 void     tjs_hal_spin_unlock(uint32_t lock_id);
 
-/* Doorbell IPI & SW-Pend (P0 + P1) */
-void     tjs_hal_ring_doorbell(uint32_t target_core, uint8_t mask);
-uint8_t  tjs_hal_read_clear_doorbell(uint32_t core_id);
+/* SW-Pend (P0 + P1) */
 void     tjs_hal_trigger_sw_pend(uint32_t core_id);
 void     tjs_hal_clear_sw_pend(uint32_t core_id);
 
-/* 64-bit UGR Descriptor Mailbox (P0 SSRAM FIFO) */
+#ifndef TJS_TARGET_TN20K
+/* Between cores only: doorbell IPI and 64-bit UGR descriptor mailbox. The one-core TN20K SoC has neither. */
+void     tjs_hal_ring_doorbell(uint32_t target_core, uint8_t mask);
+uint8_t  tjs_hal_read_clear_doorbell(uint32_t core_id);
 bool     tjs_hal_mbox_send(uint32_t src_core, uint64_t desc64);
 bool     tjs_hal_mbox_recv(uint32_t dst_core, uint64_t *out_desc64);
+#endif
 
 /* Beat Timer & Global Tick (P0 + P1) */
 uint64_t tjs_hal_mtime(void);
@@ -39,7 +41,9 @@ void     tjs_hal_intc_set_threshold(uint32_t core_id, uint32_t thresh);
 uint32_t tjs_hal_intc_claim(uint32_t core_id);
 void     tjs_hal_intc_complete(uint32_t core_id, uint32_t irq_id);
 
-/* DMA-L 16ch BCT TAG_END Evacuation (P2: Cheney 2-Space V-Heap GC Helper) */
+#define TJS_HAL_DMA_CHANNELS 8u
+
+/* DMA-L 8ch BCT TAG_END Evacuation (P2: Cheney 2-Space V-Heap GC Helper) */
 int      tjs_hal_dmal_bct_evacuate(uint32_t ch, const uint8_t *src, uint8_t *dst,
                                    uint32_t max_bytes, bool *out_tag_err);
 

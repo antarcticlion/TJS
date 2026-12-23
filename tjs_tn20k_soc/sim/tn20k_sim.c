@@ -5,9 +5,9 @@
  *   - 0x1000_0000 : 32 KB Shared Fast SRAM
  *   - 0x2000_0000 : 8 MB SDRAM
  *   - 0x3000_0000 : 8 MB QSPI NOR Flash XIP (User partition @ 0x3010_0000)
- *   - 0x4000_0000 : P0 IPC (MTIME, Beat0, Doorbell0/1, 64b Mailbox01/10, 16x Spinlock)
+ *   - 0x4000_0000 : P0 IPC (MTIME, Beat0, 16x Spinlock)
  *   - 0x4000_1000 : P1 INTC (32 IRQs, ENABLE & CLAIM/COMPLETE)
- *   - 0x4000_2000 : P2 DMA-L 16ch (linear & BCT TAG_END copy)
+ *   - 0x4000_2000 : P2 DMA-L 8ch (linear & BCT TAG_END copy)
  *   - 0x4000_3000 : P3 22-Pin MCULINK (wired live to in-process RP2350B Bridge Server!)
  *   - 0x4000_4000 : P4 UART0 (BL616 USB-UART: interactive TTY or scripted --rx / --uart-tjs)
  *   - 0x4000_6000 : P6 GPIO (Buttons S1/S2, 6 LEDs, 3-state TRIT_OUT)
@@ -63,7 +63,6 @@ typedef struct {
 } TjsHwCore;
 
 typedef struct { uint32_t src, dst, cnt, ctrl, next_desc; } DmaCh;
-typedef struct { uint64_t buf[32]; uint32_t rptr, wptr, cnt, wr_lo_latch; uint64_t rd_latch; } Mailbox64;
 
 typedef struct {
     uint8_t  disk[128][512];
@@ -81,11 +80,9 @@ typedef struct {
     uint64_t   mtime;
     uint32_t   beat_cmp, beat_rel;
     bool       beat_en, beat_pend;
-    uint8_t    dbell[2];
-    Mailbox64  mb01, mb10;
     uint8_t    spinlock[16];
-    uint32_t   intc_en, intc_in_svc;
-    DmaCh      dma[16];
+    uint32_t   intc_en, intc_in_svc, intc_soft_pend;
+    DmaCh      dma[8];
     uint32_t   ml_ctrl;
     uint8_t    ml_rx_fifo[2048];
     size_t     ml_rx_r, ml_rx_w, ml_rx_cnt;
@@ -165,10 +162,8 @@ static inline void wr_le32(uint8_t *p, uint32_t v) {
 }
 
 static uint32_t soc_raw_irq_vec(const Tn20kSoc *s) {
-    uint32_t v = 0;
+    uint32_t v = s->intc_soft_pend;
     if (s->beat_pend) v |= (1u << 0);
-    if (s->dbell[0])     v |= (1u << 4);
-    if (s->dbell[1])     v |= (1u << 5);
     return v & ~s->intc_in_svc;
 }
 
@@ -225,14 +220,6 @@ static uint32_t soc_rd32(Tn20kSoc *s, uint32_t addr) {
             case 0x18u: return s->beat_cmp;
             case 0x1Cu: return s->beat_rel;
             case 0x28u: return (s->beat_en ? 1u : 0u) | (s->beat_pend ? (1u << 8) : 0u);
-            case 0x30u: return s->dbell[0];
-            case 0x38u: return s->dbell[1];
-            case 0x40u: s->mb01.rd_latch = (s->mb01.cnt > 0) ? s->mb01.buf[s->mb01.rptr] : 0ULL; return (uint32_t)(s->mb01.rd_latch & 0xFFFFFFFFu);
-            case 0x44u: if (s->mb01.cnt > 0) { s->mb01.rptr = (s->mb01.rptr + 1u) & 31u; s->mb01.cnt--; } return (uint32_t)(s->mb01.rd_latch >> 32);
-            case 0x48u: s->mb10.rd_latch = (s->mb10.cnt > 0) ? s->mb10.buf[s->mb10.rptr] : 0ULL; return (uint32_t)(s->mb10.rd_latch & 0xFFFFFFFFu);
-            case 0x4Cu: if (s->mb10.cnt > 0) { s->mb10.rptr = (s->mb10.rptr + 1u) & 31u; s->mb10.cnt--; } return (uint32_t)(s->mb10.rd_latch >> 32);
-            case 0x50u: return (s->mb01.cnt & 0x3Fu) | ((s->mb10.cnt & 0x3Fu) << 8);
-            default:    return 0u;
         }
     }
     if ((addr & 0xFFFFF000u) == 0x40001000u) {
@@ -242,7 +229,7 @@ static uint32_t soc_rd32(Tn20kSoc *s, uint32_t addr) {
         if (off == 0x14u) {
             uint32_t cand = soc_raw_irq_vec(s) & s->intc_en;
             for (int i = 31; i >= 0; i--) {
-                if (cand & (1u << i)) { s->intc_in_svc |= (1u << i); return (uint32_t)i; }
+                if (cand & (1u << i)) { s->intc_in_svc |= (1u << i); s->intc_soft_pend &= ~(1u << i); return (uint32_t)i; }
             }
             return 0xFFFFFFFFu;
         }
@@ -252,7 +239,7 @@ static uint32_t soc_rd32(Tn20kSoc *s, uint32_t addr) {
         uint32_t off = addr & 0xFFFu;
         if (off == 0x04u) {
             uint32_t m = 0;
-            for (int i = 0; i < 16; i++) if (s->dma[i].ctrl & 1u) m |= (1u << i);
+            for (int i = 0; i < 8; i++) if (s->dma[i].ctrl & 1u) m |= (1u << i);
             return m;
         }
         return 0u;
@@ -328,24 +315,6 @@ static void soc_wr32(Tn20kSoc *s, uint32_t addr, uint32_t val) {
                 s->beat_en = (val & 1u) != 0u;
                 if (val & (1u << 8)) s->beat_pend = false;
                 break;
-            case 0x30u: s->dbell[0] &= (uint8_t)(~(val & 0xFFu)); break;
-            case 0x34u: s->dbell[0] |= (uint8_t)(val & 0xFFu); break;
-            case 0x38u: s->dbell[1] &= (uint8_t)(~(val & 0xFFu)); break;
-            case 0x3Cu: s->dbell[1] |= (uint8_t)(val & 0xFFu); break;
-            case 0x40u: s->mb01.wr_lo_latch = val; break;
-            case 0x44u:
-                if (s->mb01.cnt < 32u) {
-                    s->mb01.buf[s->mb01.wptr] = ((uint64_t)val << 32) | s->mb01.wr_lo_latch;
-                    s->mb01.wptr = (s->mb01.wptr + 1u) & 31u; s->mb01.cnt++;
-                }
-                break;
-            case 0x48u: s->mb10.wr_lo_latch = val; break;
-            case 0x4Cu:
-                if (s->mb10.cnt < 32u) {
-                    s->mb10.buf[s->mb10.wptr] = ((uint64_t)val << 32) | s->mb10.wr_lo_latch;
-                    s->mb10.wptr = (s->mb10.wptr + 1u) & 31u; s->mb10.cnt++;
-                }
-                break;
             default: break;
         }
         return;
@@ -354,11 +323,12 @@ static void soc_wr32(Tn20kSoc *s, uint32_t addr, uint32_t val) {
         uint32_t off = addr & 0xFFFu;
         if (off == 0x04u) s->intc_en = val;
         else if (off == 0x14u) s->intc_in_svc &= ~(1u << (val & 31u));
+        else if (off == 0x1Cu) s->intc_soft_pend |= val;
         return;
     }
     if ((addr & 0xFFFFF000u) == 0x40002000u) {
         uint32_t off = addr & 0xFFFu;
-        if (off >= 0x100u && off < 0x300u) {
+        if (off >= 0x100u && off < 0x200u) {
             int ch = (int)((off - 0x100u) >> 5);
             uint32_t ro = off & 0x1Fu;
             if (ro == 0x00u) s->dma[ch].src = val;
@@ -1017,7 +987,7 @@ int main(int argc, char **argv) {
                 s->gpio_out, s->gpio_trit_out, s->rp.con_log);
         fprintf(stderr, "[tn20k_sim] SRAM 0x10000300: w0=0x%08X w1=0x%08X w2=0x%08X\n",
                 rd_le32(s->sram + 0x0300), rd_le32(s->sram + 0x0304), rd_le32(s->sram + 0x0308));
-        fprintf(stderr, "[tn20k_sim] SRAM 0x10001000: tick=%u ctx_sw=%u pi=%u done=%u db1_irq=%u\n",
+        fprintf(stderr, "[tn20k_sim] SRAM 0x10001000: tick=%u ctx_sw=%u pi=%u done=%u msg_irq=%u\n",
                 rd_le32(s->sram + 0x1004), rd_le32(s->sram + 0x1008), rd_le32(s->sram + 0x100C),
                 rd_le32(s->sram + 0x1018), rd_le32(s->sram + 0x101C));
         fprintf(stderr, "[tn20k_sim] SRAM 0x10001200: ugr=0x%08X con=0x%02X/%u blk=0x%02X/0x%08X tlen=0x%02X mb=0x%08X_%08X\n",

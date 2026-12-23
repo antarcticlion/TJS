@@ -518,7 +518,7 @@ VM・RTL・レジスタモデル（`tn20k_sim`）が同じ結果を返すこと�
 
 **コアは 1 個とする。** 2 個では、多倍長演算器だけで FPGA の LUT の上限を超えるためである（`見積もり`）。**1 個でも、現在の RTL は GW2AR-18 に収まらない見込みである。** 根拠は `tjs_tn20k_soc/README.md` に示す。本節の動作は、RTL とレジスタモデルのシミュレーションで確かめた。
 
-- **SoC 規模（GW2AR-LV18QN88C8/I7）**：3t TJS 1コア（マイクロコード ROM 2 BSRAM）、4 KB BootROM（QSPI DMA-L Ch0 自動起動＋UART0 `'TJ'` ローダ）、28 KB 共有高速 SRAM、8 MB 32bit 内蔵 SDRAM（54 MHz `rPLL` 同期＋180°位相反転 `O_sdram_clk`）、16ch DMA-L、IPC（16×原子的 HW スピンロック・64bit SSRAM メールボックス・ドアベル・Beat タイマ）、ADIv5 SWD ブリッジ。
+- **SoC 規模（GW2AR-LV18QN88C8/I7）**：3t TJS 1コア（マイクロコード ROM 2 BSRAM）、4 KB BootROM（QSPI DMA-L Ch0 自動起動＋UART0 `'TJ'` ローダ）、28 KB 共有高速 SRAM、8 MB 32bit 内蔵 SDRAM（54 MHz `rPLL` 同期＋180°位相反転 `O_sdram_clk`）、8ch DMA-L、IPC（16×原子的 HW スピンロック・3値セマフォ・Beat タイマ）、ADIv5 SWD ブリッジ。
 - **22 ピン 4 相セルフタイミング全二重 MCULINK**：`tjs_wb_mculink.v`（v0.5）と RP2350B `mculink_8b.pio`（GPIO 16〜37 上位バンク、`pio_set_gpio_base(pio, 16)`、各方向 5 命令）を REQ/ACK 4 相ハンドシェイクで接続し、クロック比非依存・取りこぼしゼロ（片方向 ~9 MB/s、`見積もり`）で CRC-16/CCITT 保護 L2 フレーム（`PING` / `CON_WRITE` / `CON_READ` / 512B `BLK_INFO/READ/WRITE` / `RTC_GET` / `GPIO_EX`）を交換する。
 
 

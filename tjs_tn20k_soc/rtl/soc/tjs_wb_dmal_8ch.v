@@ -1,11 +1,11 @@
 // =============================================================================
-// tjs_wb_dmal_16ch.v — DMA-L 16-Channel Wishbone B4 Engine (SSRAM Context)
+// tjs_wb_dmal_8ch.v — DMA-L 8-Channel Wishbone B4 Engine (SSRAM Context)
 // Base Address: 0x4000_2000 (Peripheral Slot P2)
 // Features:
-//   - 16 channels backed in distributed SSRAM (~3.2 Kb / 41.5 Kb available)
+//   - 8 channels (contexts: 6 tables x 8 x 32 bits). 0x200..0xFFF and the mask bits of channels 8..15 read 0
 //   - 8/16/32-bit transfers, INC/FIXED addressing, Ring Wrap (2^N bytes)
 //   - 9-source DREQ pacing (0=always, 1..8=MCULINK/UART0/UART1/QSPI)
-//   - CHAIN_TO hardware channel chaining (ping-pong without CPU IRQ)
+//   - CHAIN_TO hardware channel chaining (ping-pong without CPU IRQ); its own number or 8..15 = no chain
 //   - Scatter-Gather Linked Descriptor auto-fetch (5 words: SRC,DST,CNT,CTRL,NEXT)
 //   - TJS-native BCT_TERM_EN: sniffs upper 2-bit BCT tag during byte copy!
 //       TAG_END (2'b00) -> completes transfer cleanly & logs actual byte length
@@ -13,7 +13,7 @@
 // =============================================================================
 `timescale 1ns/1ps
 
-module tjs_wb_dmal_16ch (
+module tjs_wb_dmal_8ch (
     input  wire        clk,
     input  wire        rst_n,
 
@@ -41,25 +41,25 @@ module tjs_wb_dmal_16ch (
     input  wire [15:0] dreq_i,
 
     // Interrupts to SMP INTC
-    output wire [15:0] irq_ch_done_o,
+    output wire [7:0]  irq_ch_done_o,
     output wire        irq_err_o
 );
-    // ---- SSRAM Channel Context Tables (16 entries x 32-bit each) ----
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_src  [0:15];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_dst  [0:15];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_cnt  [0:15];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_ctrl [0:15];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_next [0:15];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_act  [0:15];
+    // ---- SSRAM Channel Context Tables (8 entries x 32-bit each) ----
+    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_src  [0:7];
+    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_dst  [0:7];
+    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_cnt  [0:7];
+    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_ctrl [0:7];
+    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_next [0:7];
+    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_act  [0:7];
 
     // Fast status bitmaps in FFs (for zero-cycle scheduling & IRQ generation)
     reg        global_en_r;
     reg [7:0]  max_burst_r;
-    reg [15:0] ch_active_r;
-    reg [15:0] irq_stat_r;
-    reg [15:0] irq_en_r;
-    reg [15:0] err_stat_r;
-    reg [3:0]  ch_dreq_map [0:15]; // Cached 4-bit DREQ per channel for instant scheduling
+    reg [7:0]  ch_active_r;
+    reg [7:0]  irq_stat_r;
+    reg [7:0]  irq_en_r;
+    reg [7:0]  err_stat_r;
+    reg [3:0]  ch_dreq_map [0:7];  // Cached 4-bit DREQ per channel for instant scheduling
 
     assign irq_ch_done_o = irq_stat_r & irq_en_r;
     assign irq_err_o     = |err_stat_r;
@@ -73,8 +73,8 @@ module tjs_wb_dmal_16ch (
     localparam ST_SG_FETCH = 4'd5;
 
     reg [3:0]  fsm_r;
-    reg [3:0]  cur_ch_r;
-    reg [3:0]  rr_ptr_r;
+    reg [2:0]  cur_ch_r;
+    reg [2:0]  rr_ptr_r;
     reg [7:0]  burst_rem_r;
     reg [2:0]  sg_idx_r;
 
@@ -147,24 +147,24 @@ module tjs_wb_dmal_16ch (
     wire       bct_is_err  = c_bct_term && (c_size == 2'd0) && (bct_tag == 2'b11);
 
     // Ready channel bitmap: active & DREQ asserted
-    reg [15:0] ch_ready;
+    reg [7:0] ch_ready;
     integer r_i;
     always @(*) begin
-        for (r_i = 0; r_i < 16; r_i = r_i + 1) begin
+        for (r_i = 0; r_i < 8; r_i = r_i + 1) begin
             ch_ready[r_i] = ch_active_r[r_i] & ((ch_dreq_map[r_i] == 4'd0) | dreq_i[ch_dreq_map[r_i]]);
         end
     end
 
     // Round-robin channel picker
     reg       found_ch;
-    reg [3:0] pick_ch;
+    reg [2:0] pick_ch;
     integer   p_i;
-    reg [3:0] idx_tmp;
+    reg [2:0] idx_tmp;
     always @(*) begin
         found_ch = 1'b0;
         pick_ch  = rr_ptr_r;
-        for (p_i = 0; p_i < 16; p_i = p_i + 1) begin
-            idx_tmp = rr_ptr_r + p_i[3:0];
+        for (p_i = 0; p_i < 8; p_i = p_i + 1) begin
+            idx_tmp = rr_ptr_r + p_i[2:0];
             if (!found_ch && ch_ready[idx_tmp]) begin
                 found_ch = 1'b1;
                 pick_ch  = idx_tmp;
@@ -177,8 +177,9 @@ module tjs_wb_dmal_16ch (
 
     // Wishbone Slave decode
     wire wbs_req   = wbs_cyc_i & wbs_stb_i & (~wbs_ack_o);
-    wire is_ch_win = (wbs_adr_i[11:8] >= 4'h1) && (wbs_adr_i[11:8] <= 4'h2);
-    wire [3:0] cfg_ch  = wbs_adr_i[8:5] - 4'h8; // 0x100..0x2FC -> ch 0..15
+    wire is_global = (wbs_adr_i[11:8] == 4'h0);
+    wire is_ch_win = (wbs_adr_i[11:8] == 4'h1);
+    wire [2:0] cfg_ch  = wbs_adr_i[7:5]; // 0x100..0x1FC -> ch 0..7
     wire [2:0] cfg_reg = wbs_adr_i[4:2];
 
     integer k;
@@ -194,13 +195,13 @@ module tjs_wb_dmal_16ch (
             wbm_cyc_o      <= 1'b0;
             global_en_r    <= 1'b1;
             max_burst_r    <= 8'd16;
-            ch_active_r    <= 16'd0;
-            irq_stat_r     <= 16'd0;
-            irq_en_r       <= 16'd0;
-            err_stat_r     <= 16'd0;
+            ch_active_r    <= 8'd0;
+            irq_stat_r     <= 8'd0;
+            irq_en_r       <= 8'd0;
+            err_stat_r     <= 8'd0;
             fsm_r          <= ST_IDLE;
-            cur_ch_r       <= 4'd0;
-            rr_ptr_r       <= 4'd0;
+            cur_ch_r       <= 3'd0;
+            rr_ptr_r       <= 3'd0;
             burst_rem_r    <= 8'd0;
             sg_idx_r       <= 3'd0;
             cur_src_r      <= 32'd0; cur_dst_r <= 32'd0; cur_cnt_r <= 32'd0;
@@ -208,36 +209,36 @@ module tjs_wb_dmal_16ch (
             xfer_data_r    <= 32'd0;
             ch_done_flag_r <= 1'b0;
             ch_err_flag_r  <= 1'b0;
-            for (k = 0; k < 16; k = k + 1) ch_dreq_map[k] <= 4'd0;
+            for (k = 0; k < 8; k = k + 1) ch_dreq_map[k] <= 4'd0;
         end else begin
             wbs_ack_o <= wbs_req;
 
             // ---- 1. Slave Register Access ----
             if (wbs_req) begin
-                if (!is_ch_win) begin
+                if (is_global) begin
                     if (wbs_we_i) begin
                         case (wbs_adr_i[7:2])
                             6'h00: begin global_en_r <= wbs_dat_i[0]; max_burst_r <= wbs_dat_i[15:8]; end
-                            6'h01: ch_active_r <= wbs_dat_i[15:0];
-                            6'h02: ch_active_r <= ch_active_r |  wbs_dat_i[15:0]; // W1S trig
-                            6'h03: ch_active_r <= ch_active_r & ~wbs_dat_i[15:0]; // W1S abort
-                            6'h04: irq_stat_r  <= irq_stat_r  & ~wbs_dat_i[15:0]; // W1C
-                            6'h05: irq_en_r    <= wbs_dat_i[15:0];
-                            6'h06: err_stat_r  <= err_stat_r  & ~wbs_dat_i[15:0]; // W1C
+                            6'h01: ch_active_r <= wbs_dat_i[7:0];
+                            6'h02: ch_active_r <= ch_active_r |  wbs_dat_i[7:0]; // W1S trig
+                            6'h03: ch_active_r <= ch_active_r & ~wbs_dat_i[7:0]; // W1S abort
+                            6'h04: irq_stat_r  <= irq_stat_r  & ~wbs_dat_i[7:0]; // W1C
+                            6'h05: irq_en_r    <= wbs_dat_i[7:0];
+                            6'h06: err_stat_r  <= err_stat_r  & ~wbs_dat_i[7:0]; // W1C
                             default: ;
                         endcase
                     end else begin
                         case (wbs_adr_i[7:2])
                             6'h00: wbs_dat_o <= {16'd0, max_burst_r, 7'd0, global_en_r};
-                            6'h01: wbs_dat_o <= {16'd0, ch_active_r};
-                            6'h04: wbs_dat_o <= {16'd0, irq_stat_r};
-                            6'h05: wbs_dat_o <= {16'd0, irq_en_r};
-                            6'h06: wbs_dat_o <= {16'd0, err_stat_r};
-                            6'h07: wbs_dat_o <= {24'd0, fsm_r, cur_ch_r};
+                            6'h01: wbs_dat_o <= {24'd0, ch_active_r};
+                            6'h04: wbs_dat_o <= {24'd0, irq_stat_r};
+                            6'h05: wbs_dat_o <= {24'd0, irq_en_r};
+                            6'h06: wbs_dat_o <= {24'd0, err_stat_r};
+                            6'h07: wbs_dat_o <= {24'd0, fsm_r, 1'b0, cur_ch_r};
                             default: wbs_dat_o <= 32'd0;
                         endcase
                     end
-                end else begin
+                end else if (is_ch_win) begin
                     // Per-channel context window (0x100 + ch * 0x20)
                     if (wbs_we_i) begin
                         case (cfg_reg)
@@ -266,6 +267,8 @@ module tjs_wb_dmal_16ch (
                             default: wbs_dat_o <= 32'd0;
                         endcase
                     end
+                end else if (!wbs_we_i) begin
+                    wbs_dat_o <= 32'd0;
                 end
             end
 
@@ -276,7 +279,7 @@ module tjs_wb_dmal_16ch (
                     wbm_stb_o <= 1'b0;
                     if (global_en_r && found_ch) begin
                         cur_ch_r       <= pick_ch;
-                        rr_ptr_r       <= pick_ch + 4'd1;
+                        rr_ptr_r       <= pick_ch + 3'd1;
                         burst_rem_r    <= (max_burst_r == 8'd0) ? 8'd1 : max_burst_r;
                         ch_done_flag_r <= 1'b0;
                         ch_err_flag_r  <= 1'b0;
@@ -402,7 +405,7 @@ module tjs_wb_dmal_16ch (
                         end else begin
                             ch_active_r[cur_ch_r] <= 1'b0;
                             if (c_irq_en) irq_stat_r[cur_ch_r] <= 1'b1;
-                            if (c_chain != cur_ch_r) ch_active_r[c_chain] <= 1'b1; // CHAIN_TO trigger!
+                            if (!c_chain[3] && c_chain[2:0] != cur_ch_r) ch_active_r[c_chain[2:0]] <= 1'b1; // CHAIN_TO trigger!
                             fsm_r <= ST_IDLE;
                         end
                     end else begin

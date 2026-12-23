@@ -30,53 +30,12 @@ uint32_t tjs_hal_core_id(void)               { return TJS_IPC->CORE_ID & 1u; }
 void     tjs_hal_spin_lock(uint32_t id)      { tjs_spin_lock(id); }
 void     tjs_hal_spin_unlock(uint32_t id)    { tjs_spin_unlock(id); }
 
-void tjs_hal_ring_doorbell(uint32_t target_core, uint8_t mask) {
-    tjs_ring_doorbell(target_core, mask);
-}
-
-uint8_t tjs_hal_read_clear_doorbell(uint32_t core_id) {
-    uint8_t v;
-    if (core_id == 0u) { v = (uint8_t)TJS_IPC->DBELL0_STAT; TJS_IPC->DBELL0_STAT = v; }
-    else               { v = (uint8_t)TJS_IPC->DBELL1_STAT; TJS_IPC->DBELL1_STAT = v; }
-    return v;
-}
-
 void tjs_hal_trigger_sw_pend(uint32_t core_id) {
     TJS_IPC->BEAT_CTRL = (core_id == 0u) ? (1u << 16) : (1u << 17);
 }
 
 void tjs_hal_clear_sw_pend(uint32_t core_id) {
     TJS_IPC->BEAT_CTRL = (core_id == 0u) ? (1u << 24) : (1u << 25);
-}
-
-bool tjs_hal_mbox_send(uint32_t src_core, uint64_t desc64) {
-    uint32_t st = TJS_IPC->MBOX_STAT;
-    if (src_core == 0u) {
-        if (st & (1u << 7)) return false;
-        TJS_IPC->MBOX_0TO1_LO = (uint32_t)(desc64 & 0xFFFFFFFFULL);
-        TJS_IPC->MBOX_0TO1_HI = (uint32_t)(desc64 >> 32);
-    } else {
-        if (st & (1u << 15)) return false;
-        TJS_IPC->MBOX_1TO0_LO = (uint32_t)(desc64 & 0xFFFFFFFFULL);
-        TJS_IPC->MBOX_1TO0_HI = (uint32_t)(desc64 >> 32);
-    }
-    return true;
-}
-
-bool tjs_hal_mbox_recv(uint32_t dst_core, uint64_t *out_desc64) {
-    uint32_t st = TJS_IPC->MBOX_STAT;
-    if (dst_core == 0u) {
-        if (((st >> 8) & 0x1Fu) == 0u) return false;
-        uint32_t lo = TJS_IPC->MBOX_1TO0_LO;
-        uint32_t hi = TJS_IPC->MBOX_1TO0_HI;
-        *out_desc64 = ((uint64_t)hi << 32) | lo;
-    } else {
-        if ((st & 0x1Fu) == 0u) return false;
-        uint32_t lo = TJS_IPC->MBOX_0TO1_LO;
-        uint32_t hi = TJS_IPC->MBOX_0TO1_HI;
-        *out_desc64 = ((uint64_t)hi << 32) | lo;
-    }
-    return true;
 }
 
 uint64_t tjs_hal_mtime(void) {
@@ -116,7 +75,6 @@ void tjs_hal_intc_complete(uint32_t core_id, uint32_t irq_id) {
 
 int tjs_hal_dmal_bct_evacuate(uint32_t ch, const uint8_t *src, uint8_t *dst,
                               uint32_t max_bytes, bool *out_tag_err) {
-    ch &= 15u;
     tjs_dmal_start_bct_gc(ch, (uint32_t)(uintptr_t)src, (uint32_t)(uintptr_t)dst, max_bytes);
     while ((TJS_DMAL->CH_EN & (1u << ch)) != 0u) {}
     uint32_t act = TJS_DMAL->CH[ch].BCT_ACTUAL;

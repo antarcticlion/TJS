@@ -150,7 +150,7 @@ void tjs_hal_intc_complete(uint32_t core_id, uint32_t irq_id) {
     if (irq_id < 32u) g_hw.intc_in_service &= ~(1u << irq_id);
 }
 
-/* Exact behavioral mirror of tjs_wb_dmal_16ch.v BCT_TERM_EN sniffer */
+/* Exact behavioral mirror of tjs_wb_dmal_8ch.v BCT_TERM_EN sniffer */
 int tjs_hal_dmal_bct_evacuate(uint32_t ch, const uint8_t *src, uint8_t *dst,
                               uint32_t max_bytes, bool *out_tag_err) {
     (void)ch;

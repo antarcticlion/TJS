@@ -8,8 +8,8 @@
 /*
  * tjs_tn20k_regs.h — Tang Nano 20K 3t TJS (one core) Wishbone B4 SoC Header
  * Target: GW2AR-LV18QN88C8/I7 (20,736 LUT4 / 46 BSRAM / 48 DSP / 8MB SDRAM / 8MB QSPI)
- * OS    : TJSBEATOS (1-ring, no-MMU, Doorbell/Mailbox/Spinlock, INTC, DMA-L 16ch)
- * The registers marked "reserved" belonged to a second core: they read 0 and ignore writes.
+ * OS    : TJSBEATOS (1-ring, no-MMU, Spinlock, INTC, DMA-L 8ch)
+ * The registers marked "reserved" belonged to a second core, the doorbells or the mailboxes: they read 0 and ignore writes.
  */
 
 /* ---- Main Wishbone B4 Address Map ---- */
@@ -36,10 +36,7 @@
 #define TJS_IRQ_BEAT1         1u  /* reserved */
 #define TJS_IRQ_SW_PEND0      2u
 #define TJS_IRQ_SW_PEND1      3u  /* reserved */
-#define TJS_IRQ_DBELL0        4u
-#define TJS_IRQ_DBELL1        5u
-#define TJS_IRQ_MBOX_1TO0     6u
-#define TJS_IRQ_MBOX_0TO1     7u
+#define TJS_IRQ_SOFT(n)       (4u + ((uint32_t)(n) & 3u)) /* 4..7: no device; set through INTC SOFT_SET */
 #define TJS_IRQ_MCULINK_RX    8u
 #define TJS_IRQ_MCULINK_TX    9u
 #define TJS_IRQ_UART0         10u
@@ -47,7 +44,7 @@
 #define TJS_IRQ_GPIO          12u
 #define TJS_IRQ_QSPI          13u
 #define TJS_IRQ_DMAL_ERR      14u
-#define TJS_IRQ_DMAL_CH(n)    (16u + ((uint32_t)(n) & 15u))
+#define TJS_IRQ_DMAL_CH(n)    (16u + ((uint32_t)(n) & 7u))
 
 /* ---- DMA-L DREQ Assignments ---- */
 #define TJS_DREQ_NONE         0u
@@ -73,17 +70,7 @@ typedef struct {
     volatile uint32_t BEAT_CMP1;     /* 0x020 reserved */
     volatile uint32_t BEAT_RELOAD1;  /* 0x024 reserved */
     volatile uint32_t BEAT_CTRL;     /* 0x028 (RW) en/pend/sw_pend */
-    volatile uint32_t _rsv0;         /* 0x02C */
-    volatile uint32_t DBELL0_STAT;   /* 0x030 (RW1C) 8-bit doorbell 0 vector -> IRQ4 */
-    volatile uint32_t DBELL0_SET;    /* 0x034 (W1S)  Ring doorbell 0 */
-    volatile uint32_t DBELL1_STAT;   /* 0x038 (RW1C) 8-bit doorbell 1 vector -> IRQ5 */
-    volatile uint32_t DBELL1_SET;    /* 0x03C (W1S)  Ring doorbell 1 */
-    volatile uint32_t MBOX_0TO1_LO;  /* 0x040 (RW) 64-bit descriptor FIFO 0->1 low */
-    volatile uint32_t MBOX_0TO1_HI;  /* 0x044 (RW) 64-bit descriptor FIFO 0->1 high */
-    volatile uint32_t MBOX_1TO0_LO;  /* 0x048 (RW) 64-bit descriptor FIFO 1->0 low */
-    volatile uint32_t MBOX_1TO0_HI;  /* 0x04C (RW) 64-bit descriptor FIFO 1->0 high */
-    volatile uint32_t MBOX_STAT;     /* 0x050 (RW) counts, full/empty, IRQ enable */
-    volatile uint32_t _rsv1[11];     /* 0x054..0x07C */
+    volatile uint32_t _rsv0[21];     /* 0x02C..0x07C reserved */
     volatile uint32_t SPINLOCK[16];  /* 0x080..0x0BC R=Test&Set(0=acquired,1=busy), W0=release */
     volatile uint32_t TSEM[16];      /* 0x0C0..0x0FC 3-valued semaphore (-1/0/+1) */
 } TjsSmpIpcRegs;
@@ -101,7 +88,9 @@ typedef struct {
     volatile uint32_t PRIO[4];       /* 0x020..0x02C 8x3-bit priorities per word (0..31) */
 } TjsIntcRegs;
 
-/* ---- P2: DMA-L 16ch Controller (0x4000_2000) ---- */
+/* ---- P2: DMA-L 8ch Controller (0x4000_2000) ---- */
+#define TJS_DMAL_CHANNELS     8u
+
 typedef struct {
     volatile uint32_t SRC_ADDR;      /* +0x00 */
     volatile uint32_t DST_ADDR;      /* +0x04 */
@@ -114,15 +103,15 @@ typedef struct {
 
 typedef struct {
     volatile uint32_t GCTRL;         /* 0x000 [0]=en, [15:8]=max_burst */
-    volatile uint32_t CH_EN;         /* 0x004 16-bit active channel mask */
+    volatile uint32_t CH_EN;         /* 0x004 8-bit active channel mask */
     volatile uint32_t CH_TRIG;       /* 0x008 (W1S) multi-channel trigger */
     volatile uint32_t CH_ABORT;      /* 0x00C (W1S) abort channel */
-    volatile uint32_t IRQ_STAT;      /* 0x010 (RW1C) 16-bit completion status */
-    volatile uint32_t IRQ_EN;        /* 0x014 (RW)   16-bit completion IRQ enable */
-    volatile uint32_t ERR_STAT;      /* 0x018 (RW1C) 16-bit BCT TAG_ERR / bus error */
-    volatile uint32_t ACTIVE_CH;     /* 0x01C (R)    [3:0]=ch, [7:4]=fsm_state */
+    volatile uint32_t IRQ_STAT;      /* 0x010 (RW1C) 8-bit completion status */
+    volatile uint32_t IRQ_EN;        /* 0x014 (RW)   8-bit completion IRQ enable */
+    volatile uint32_t ERR_STAT;      /* 0x018 (RW1C) 8-bit BCT TAG_ERR / bus error */
+    volatile uint32_t ACTIVE_CH;     /* 0x01C (R)    [2:0]=ch, [7:4]=fsm_state */
     volatile uint32_t _rsv[56];      /* 0x020..0x0FC */
-    TjsDmalChanRegs   CH[16];        /* 0x100..0x2FC (16 x 32B, SSRAM-backed) */
+    TjsDmalChanRegs   CH[TJS_DMAL_CHANNELS]; /* 0x100..0x1FC (8 x 32B) */
 } TjsDmalRegs;
 
 /* In-memory Scatter-Gather Descriptor (5 x 32-bit words, 4-byte aligned) */
@@ -207,12 +196,12 @@ static inline void tjs_spin_lock(uint32_t id) {
 static inline void tjs_spin_unlock(uint32_t id) {
     TJS_IPC->SPINLOCK[id & 15u] = 0u;
 }
-static inline void tjs_ring_doorbell(uint32_t target_core, uint8_t mask) {
-    if (target_core == 0u) TJS_IPC->DBELL0_SET = mask;
-    else                   TJS_IPC->DBELL1_SET = mask;
+/* Notify a task or a handler: set an interrupt by software. A claim clears it. */
+static inline void tjs_raise_irq(uint32_t irq) {
+    TJS_INTC->SOFT_SET = 1u << (irq & 31u);
 }
 static inline void tjs_dmal_start_bct_gc(uint32_t ch, uint32_t src, uint32_t dst, uint32_t max_bytes) {
-    ch &= 15u;
+    if (ch >= TJS_DMAL_CHANNELS) return;
     TJS_DMAL->CH[ch].SRC_ADDR  = src;
     TJS_DMAL->CH[ch].DST_ADDR  = dst;
     TJS_DMAL->CH[ch].XFER_CNT  = max_bytes;

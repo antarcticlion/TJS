@@ -1,6 +1,6 @@
 // =============================================================================
 // tjs_wb_xbar.v — Wishbone B4 3-Master x 6-Slave Shared-Bus Arbiter & Decoder
-// Masters: M0=TJS Core, M2=DMA-L 16ch, M3=SWD Debug Bridge
+// Masters: M0=TJS Core, M2=DMA-L 8ch, M3=SWD Debug Bridge
 // Slaves : S0=0x0xxx BootROM, S1=0x1xxx Fast SRAM, S2=0x2xxx 8MB SDRAM,
 //          S3=0x3xxx 8MB QSPI XIP, S4=0x4xxx Peripherals, S5=0x5xxx Expansion
 //          (master ID 1 is unused; the IDs of M2 and M3 stay fixed for software)
@@ -24,7 +24,7 @@ module tjs_wb_xbar (
     output wire        m0_ack_o,
     output wire        m0_err_o,
 
-    // Master 2 (DMA-L 16ch)
+    // Master 2 (DMA-L 8ch)
     input  wire [31:0] m2_adr_i,
     input  wire [31:0] m2_dat_i,
     output wire [31:0] m2_dat_o,

@@ -1214,12 +1214,12 @@ module tjs_core_3t_wb #(
                             st_r <= S_IDLE;
                             case (op1_r)
                                 8'h01: begin trap_vec_r <= tos_vptr; irq_en_r <= (tos_vptr != 32'd0); sp_r <= sp_r - 8'd1; end // SET.TH
-                                8'h02: begin dstack[ds_idx_sp] <= mk_inl_desc(trap_vec_r, 16'd4, (trap_vec_r==32'd0?8'd0:8'd1), DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end // GET.TH
+                                8'h02: begin dstack[ds_idx_sp] <= mk_inl_desc(trap_vec_r, 16'd4, (trap_vec_r==32'd0 ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end // GET.TH
                                 8'h04: begin irq_en_r <= 1'b0; end // IRQ.DIS (Pure BCT 0t0+0)
                                 8'h05: begin irq_en_r <= 1'b1; end // IRQ.EN  (Pure BCT 0t0++)
-                                8'h10: begin dstack[ds_idx_sp] <= mk_inl_desc(epc_r, 16'd4, (epc_r==32'd0?8'd0:8'd1), DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end // CTX.GET.EPC
+                                8'h10: begin dstack[ds_idx_sp] <= mk_inl_desc(epc_r, 16'd4, (epc_r==32'd0 ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end // CTX.GET.EPC
                                 8'h11: begin dstack[ds_idx_sp] <= mk_inl_desc(ctx_sp_pack, 16'd4, 8'd1, DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end // CTX.GET.SP
-                                8'h12: begin dstack[ds_idx_sp] <= mk_inl_desc({24'd0, ecause_r}, 16'd4, (ecause_r==8'd0?8'd0:8'd1), DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end // CTX.GET.CAUSE
+                                8'h12: begin dstack[ds_idx_sp] <= mk_inl_desc({24'd0, ecause_r}, 16'd4, (ecause_r==8'd0 ? 8'd0 : 8'd1), DESC_INLINE|DESC_INT|DESC_REAL); sp_r <= sp_r + 8'd1; end // CTX.GET.CAUSE
                                 8'h14: begin dstack[ds_idx_sp] <= dstack[eb_ds_m1]; sp_r <= sp_r + 8'd1; end // CTX.GET.ARG (Pure BCT 0t++0)
                                 8'h20: begin epc_r <= tos_vptr; sp_r <= sp_r - 8'd1; end // CTX.SET.EPC
                                 8'h21: begin // CTX.SET.SP (unpack {bank[22:20], ltop[19:15], fp[14:10], rsp[9:5], sp[4:0]})

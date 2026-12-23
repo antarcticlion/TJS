@@ -204,8 +204,8 @@ int main(void) {
         CHECK(tjs_os_dispatch_core(0) == tA, "tA preempts tB after Beat wakeup");
     }
 
-    /* [Test 6] DMA-L 16ch Task-Local Cheney 2-Space V-Heap BCT TAG_END GC Evacuation */
-    printf("[Test 6] DMA-L 16ch BCT TAG_END GC Evacuation (Good UGR & TAG_ERR Abort)\n");
+    /* [Test 6] DMA-L 8ch Task-Local Cheney 2-Space V-Heap BCT TAG_END GC Evacuation */
+    printf("[Test 6] DMA-L 8ch BCT TAG_END GC Evacuation (Good UGR & TAG_ERR Abort)\n");
     {
         tjs_sim_hw_reset();
         tjs_os_init();
@@ -230,6 +230,7 @@ int main(void) {
 
         int n2 = tjs_os_gc_evacuate_ugr(tid, 7u, 16u, &new_off, &tag_err);
         CHECK(n2 < 0 && tag_err, "DMA-L aborted safely on TAG_ERR (0xC0)");
+        CHECK(tjs_os_gc_evacuate_ugr(tid, TJS_HAL_DMA_CHANNELS, 4u, &new_off, &tag_err) < 0, "DMA-L channel 8 is refused");
     }
 
     /* [Test 7] TJSBEATOS <-> RP2350B MCULINK L2 Console & 512B Block Storage */

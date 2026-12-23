@@ -4,13 +4,13 @@
 **日付**: 2026年12月23日（v0.2：2コアから1コアへ変更）
 
 **ターゲット**: Sipeed Tang Nano 20K (`GW2AR-LV18QN88C8/I7`: 20,736 LUT4 / 15,552 FF / 46 BSRAM / 41.5Kb SSRAM / 48 DSP / 8MB 32-bit SDRAM / 8MB QSPI NOR Flash)
-**アーキテクチャ**: 3t TJS 1コア（1リング・MMUなし・コプロなし）＋ `TJSBEATOS` ハードウェア支援 ＋ **DMA-L 16ch（SSRAM コンテキスト・Scatter-Gather・BCT `TAG_END` 終端）** ＋ 22ピン MCULINK ＋ UART0/1 ＋ SWD ＋ 16bit GPIO
+**アーキテクチャ**: 3t TJS 1コア（1リング・MMUなし・コプロなし）＋ `TJSBEATOS` ハードウェア支援 ＋ **DMA-L 8ch（チャネル別コンテキスト・Scatter-Gather・BCT `TAG_END` 終端）** ＋ 22ピン MCULINK ＋ UART0/1 ＋ SWD ＋ 16bit GPIO
 
 ---
 
 ## 1. Wishbone B4 メインアドレスマップ（32bit 空間）
 
-マスタ 3 本（`M0`: TJS コア / `M2`: DMA-L 16ch / `M3`: SWD-to-Wishbone。`M1` は欠番）× スレーブ 6 窓。
+マスタ 3 本（`M0`: TJS コア / `M2`: DMA-L 8ch / `M3`: SWD-to-Wishbone。`M1` は欠番）× スレーブ 6 窓。
 
 **予約レジスタ**：以前の版で2つ目のコアに使っていたレジスタとビットは、アドレスを変えずに予約とした。読むと `0` を返し、書き込みは無視される。
 
@@ -27,9 +27,9 @@
 
 | スロット | ベースアドレス | モジュール | 概要 |
 | :---: | :--- | :--- | :--- |
-| `P0` | `0x4000_0000` | `tjs_wb_smp_ipc` | Beat タイマ・Doorbell・Mailbox(SSRAM)・16ch HW スピンロック＆3値セマフォ |
+| `P0` | `0x4000_0000` | `tjs_wb_smp_ipc` | Beat タイマ・16ch HW スピンロック＆3値セマフォ |
 | `P1` | `0x4000_1000` | `tjs_wb_intc` | 割り込みコントローラ（32 IRQ・マスク・優先度・`BASEPRI` 閾値・Claim/Complete） |
-| `P2` | `0x4000_2000` | `tjs_wb_dmal_16ch` | **DMA-L 16ch**（SSRAM コンテキスト・DREQ・`CHAIN_TO`・Scatter-Gather・BCT `TAG_END` 終端） |
+| `P2` | `0x4000_2000` | `tjs_wb_dmal_8ch` | **DMA-L 8ch**（チャネル別コンテキスト・DREQ・`CHAIN_TO`・Scatter-Gather・BCT `TAG_END` 終端） |
 | `P3` | `0x4000_3000` | `tjs_wb_mculink` | 22 ピン全二重 MCULINK（8b TX＋8b RX＋6b フロー制御・2KB+2KB FIFO） |
 | `P4` | `0x4000_4000` | `tjs_wb_uart` (0) | UART0（オンボード BL616 USB-UART、1KB TX/RX FIFO） |
 | `P5` | `0x4000_5000` | `tjs_wb_uart` (1) | UART1（外部 2 ピン、64B+64B SSRAM FIFO、DREQ 対応） |
@@ -48,15 +48,14 @@
 | :---: | :--- | :--- |
 | `0` | `BEAT_TIMER0` | プリエンプション用 Beat ティック割り込み（`1` は予約） |
 | `2` | `SW_PEND0` | 遅延ディスパッチ（`3` は予約。`M33BEATOS` の PendSV 相当） |
-| `4` / `5` | `DOORBELL0` / `DOORBELL1` | ドアベル 0 / 1（タスク間・SWD ホストからの通知） |
-| `6` / `7` | `MBOX_1TO0` / `MBOX_0TO1` | メールボックス受信（空→非空）割り込み |
+| `4..7` | （周辺の割り当てなし） | タスク間・SWD ホストからの通知用。INTC の `SOFT_PEND` で立て、Claim で消える |
 | `8` / `9` | `MCULINK_RX` / `MCULINK_TX` | MCULINK 受信／フレーム到着・送信空き通知 |
 | `10` / `11` | `UART0` / `UART1` | UART0 / UART1 送受信割り込み |
 | `12` | `GPIO_EDGE` | GPIO 16bit 立上り／立下りエッジ割り込み |
 | `13` | `QSPI_DONE` | QSPI コマンド完了割り込み |
 | `14` | `DMAL_ERR` | DMA-L 異常（BCT `TAG_ERR` 検知またはバスエラー） |
 | `15` | `RESERVED` | 将来拡張用 |
-| `16..31` | `DMAL_CH[0..15]` | DMA-L チャネル 0〜15 個別転送完了割り込み |
+| `16..23` | `DMAL_CH[0..7]` | DMA-L チャネル 0〜7 個別転送完了割り込み（`24..31` は予約） |
 
 ### DMA-L DREQ 番号割当（`CH_CTRL[8:5]`）
 
@@ -80,22 +79,19 @@
 * `0x010 MTIME_LO` / `0x014 MTIME_HI` (R/W): 64bit グローバル Beat カウンタ
 * `0x018 BEAT_CMP0` / `0x01C BEAT_RELOAD0`（`0x020`・`0x024` は予約）
 * `0x028 BEAT_CTRL` (R/W): `[0]` en0, `[8]` pend0(W1C), `[16]` sw_pend0_set(W1S), `[24]` sw_pend0_clr(W1C)
-* `0x030 DBELL0_STAT` (R/W1C) / `0x034 DBELL0_SET` (W1S) / `0x038 DBELL1_STAT` / `0x03C DBELL1_SET`
-* `0x040 MBOX_0TO1_LO` / `0x044 MBOX_0TO1_HI`: 書込で 64bit 記述子を 0→1 FIFO へ Push（`HI` 書込で確定）、読出で Pop（`LO` 読出でラッチ、`HI` 読出で消費）
-* `0x048 MBOX_1TO0_LO` / `0x04C MBOX_1TO0_HI`: 同上（1→0 方向）
-* `0x050 MBOX_STAT` (R/W): `[4:0]` 0to1 count, `[7]` full, `[12:8]` 1to0 count, `[15]` full, `[16]` irq_0to1_en, `[17]` irq_1to0_en
+* `0x02C..0x07C`: 予約（ドアベルとメールボックスは撤去した。通知は INTC の `SOFT_PEND`（`0x4000_101C`、W1S）、データの受け渡しは共有 SRAM とスピンロックで行う）
 * `0x080..0x0BC SPINLOCK[0..15]`: **Read = 原子的 Test-and-Set**（未取得なら取得して `0` を返す、取得済なら `1`）、**Write `0` = 解放**
 * `0x0C0..0x0FC TSEM[0..15]`: **3 値セマフォ**（`-1`: エラー/ロック中, `0`: 保留, `+1`: 完了/解放）
 
-### 3.2 DMA-L 16ch (`0x4000_2000`)
+### 3.2 DMA-L 8ch (`0x4000_2000`)
 * **グローバル制御 (`0x000..0x01C`)**: `DMA_GCTRL` (`0x000`), `DMA_CH_EN` (`0x004`), `DMA_CH_TRIG` (`0x008` W1S), `DMA_CH_ABORT` (`0x00C` W1S), `DMA_IRQ_STAT` (`0x010` R/W1C), `DMA_IRQ_EN` (`0x014`), `DMA_ERR_STAT` (`0x018` R/W1C), `DMA_ACTIVE_CH` (`0x01C`)
-* **チャネル別コンテキスト (`0x100 + ch * 0x20`, `ch = 0..15`, SSRAM 格納)**:
+* **チャネル別コンテキスト (`0x100 + ch * 0x20`, `ch = 0..7`)**（`0x200` 以降は予約で、読むと 0、書いても無視）:
   * `+0x00 SRC_ADDR` (32bit)
   * `+0x04 DST_ADDR` (32bit)
   * `+0x08 XFER_CNT` (残り転送回数。`BCT_TERM_EN=1` 時は最大安全上限バイト数)
   * `+0x0C CH_CTRL`:
     * `[0]` `EN`、`[2:1]` `SIZE` (`00`=8b, `01`=16b, `10`=32b)、`[3]` `SRC_INC`、`[4]` `DST_INC`
-    * `[8:5]` `DREQ_SEL` (0..8)、`[12:9]` `CHAIN_TO` (0..15; 自チャネル番号で無効)
+    * `[8:5]` `DREQ_SEL` (0..8)、`[12:9]` `CHAIN_TO` (0..7; 自チャネル番号と 8..15 は無効)
     * `[13]` `SG_EN`（Scatter-Gather 連結記述子自動フェッチ有効）
     * `[14]` `BCT_TERM_EN`（バイト転送時に上位 2bit タグを監視し `TAG_END(2'b00)` で正常完了・`TAG_ERR(2'b11)` でエラー停止）
     * `[15]` `RING_SEL` (0=SRC, 1=DST)、`[19:16]` `RING_SIZE` ($2^N$ バイト折り返し, 0=無効)、`[20]` `IRQ_EN`

@@ -2,9 +2,9 @@
 // tjs_tn20k_soc_top.v (v0.4) — Tang Nano 20K (GW2AR-18) Single-Core 3t TJS SoC
 //   - 1x 3-trit TJS Core (v0.4: 64b TjsDesc, V-Heap 48t UGR, 160b DSP/Bignum,
 //     uCode ROM, JMP.IND/CALL.IND, LOAD.B/STORE.B, W32.*)
-//   - IPC (Beat Timer, Doorbells, 16x64b SSRAM Mailbox, 16ch Spinlock/TSem)
+//   - IPC (Beat Timer, SW-Pend, 16ch Spinlock/TSem)
 //   - Interrupt Controller (32 IRQs, priority/threshold, Claim/Complete)
-//   - DMA-L 16ch (SSRAM context, DREQ, CHAIN_TO, Scatter-Gather, BCT TAG_END GC)
+//   - DMA-L 8ch (SSRAM context, DREQ, CHAIN_TO, Scatter-Gather, BCT TAG_END GC)
 //   - 22-pin MCULINK (8b TX + 8b RX + 6b Flow/Sync -> RP2350B)
 //   - UART0 (BL616 USB-UART) + UART1 (External 2-pin)
 //   - SWD (2-pin ADIv5 DP+MEM-AP -> Wishbone Master + Core Debug)
@@ -95,12 +95,12 @@ module tjs_tn20k_soc_top #(
 
     // ---- 32 IRQ Bus ----
     wire        irq_beat0, irq_swp0;
-    wire        irq_db0, irq_db1, irq_mb10, irq_mb01;
     wire        irq_mcu_rx, irq_mcu_tx, irq_u0, irq_u1, irq_gpio, irq_qspi, irq_dma_err;
-    wire [15:0] irq_dma_ch;
+    wire [7:0]  irq_dma_ch;
 
     wire [31:0] irq_vec = {
-        irq_dma_ch,     // [31:16] DMA-L ch 0..15
+        8'd0,           // [31:24] Reserved
+        irq_dma_ch,     // [23:16] DMA-L ch 0..7
         1'b0,           // [15]    Reserved
         irq_dma_err,    // [14]    DMA-L Error / BCT TAG_ERR
         irq_qspi,       // [13]    QSPI Done
@@ -109,10 +109,7 @@ module tjs_tn20k_soc_top #(
         irq_u0,         // [10]    UART0
         irq_mcu_tx,     // [9]     MCULINK TX
         irq_mcu_rx,     // [8]     MCULINK RX
-        irq_mb01,       // [7]     Mailbox 01
-        irq_mb10,       // [6]     Mailbox 10
-        irq_db1,        // [5]     Doorbell 1
-        irq_db0,        // [4]     Doorbell 0
+        4'd0,           // [7:4]   No device: for INTC SOFT_PEND (messages between tasks, SWD host)
         1'b0,           // [3]     Reserved
         irq_swp0,       // [2]     SW-Pend
         1'b0,           // [1]     Reserved
@@ -249,9 +246,7 @@ module tjs_tn20k_soc_top #(
         .wb_adr_i(s_adr[11:0]), .wb_dat_i(s_dat), .wb_dat_o(p0_dat),
         .wb_we_i(s_we), .wb_stb_i(p_stb_p0), .wb_cyc_i(s_cyc), .wb_ack_o(p0_ack),
         .core0_run_o(c0_run), .core0_sw_rst_o(c0_sw_rst),
-        .irq_beat0_o(irq_beat0), .irq_sw_pend0_o(irq_swp0),
-        .irq_dbell0_o(irq_db0), .irq_dbell1_o(irq_db1),
-        .irq_mbox_1to0_o(irq_mb10), .irq_mbox_0to1_o(irq_mb01)
+        .irq_beat0_o(irq_beat0), .irq_sw_pend0_o(irq_swp0)
     );
 
     // P1: Interrupt Controller (32 IRQs)
@@ -262,8 +257,8 @@ module tjs_tn20k_soc_top #(
         .irq_src_i(irq_vec), .core0_irq_o(c0_irq)
     );
 
-    // P2: DMA-L 16-Channel Engine (Master M2 + Slave P2)
-    tjs_wb_dmal_16ch u_dmal (
+    // P2: DMA-L 8-Channel Engine (Master M2 + Slave P2)
+    tjs_wb_dmal_8ch u_dmal (
         .clk(sys_clk), .rst_n(rst_n),
         .wbs_adr_i(s_adr[11:0]), .wbs_dat_i(s_dat), .wbs_dat_o(p2_dat),
         .wbs_we_i(s_we), .wbs_stb_i(p_stb_p2), .wbs_cyc_i(s_cyc), .wbs_ack_o(p2_ack),

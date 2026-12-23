@@ -5,10 +5,10 @@ Target: Tang Nano 20K 3t TJS (one core) Wishbone B4 SoC (Pure-BCT ISA v0.6)
 
 Interactive Commands on BL616 USB-UART0 (115200 8N1):
   h : Command help
-  i : Live Hardware Info (SYS_VER, Beat Timer 0 IRQ0 ticks, Doorbell 1 IRQ5 count, LED)
+  i : Live Hardware Info (SYS_VER, Beat Timer 0 IRQ0 ticks, message IRQ5 count, LED)
   p : 22-Pin 4-Phase MCULINK L2 PING (CRC-16/CCITT) -> RP2350B (prints VER & Uptime)
   b : 22-Pin 4-Phase MCULINK L2 BLK_READ(LBA=0) -> RP2350B RAMDisk (prints "TJSF" magic)
-  u : IPC Test (UGR 1/3+1/7i -> Mailbox01+IRQ5 -> TRIT.LEN(3^9) -> Mailbox10)
+  u : IPC Test (UGR 1/3+1/7i -> message in SRAM + IRQ5 -> TRIT.LEN(3^9) -> reply)
   l : Toggle LEDs & drive 3-state balanced trit GPIO (TRIT_OUT=0x0000FF09)
   q : Graceful Shutdown & HALT
 """
@@ -20,9 +20,8 @@ sys.path.insert(0, KERN_DIR)
 from build_tjsbeatos_kernel import (
     TjsOsAsm, SDRAM_BASE,
     IPC_MTIME_LO, IPC_BEAT_CMP0, IPC_BEAT_REL0, IPC_BEAT_CTRL,
-    IPC_DBELL0_STAT, IPC_DBELL0_SET, IPC_DBELL1_STAT, IPC_DBELL1_SET,
-    IPC_MB01_LO, IPC_MB01_HI, IPC_MB10_LO, IPC_MB10_HI, IPC_SPINLOCK0,
-    INTC_EN0, INTC_CLAIM0,
+    IPC_SPINLOCK0,
+    INTC_EN0, INTC_CLAIM0, INTC_SOFT_PEND,
     ML_TX_DATA, ML_RX_DATA, ML_CTRL, ML_STAT,
     UART0_DATA, UART0_STAT, GPIO_OUT,
 )
@@ -31,11 +30,15 @@ IPC_SYS_VER   = 0x4000_0004
 GPIO_TRIT_OUT = 0x4000_6020
 
 SH_TICKS      = 0x1000_2000
-SH_DB1_IRQ     = 0x1000_2004
-SH_DB1_WAKE   = 0x1000_2008
+SH_MSG_IRQ    = 0x1000_2004
+SH_MSG_WAKE   = 0x1000_2008
 SH_TLEN    = 0x1000_2010
 SH_LED_STATE  = 0x1000_2014
 SH_UGR_RES    = 0x1000_2018
+SH_REQ_LO     = 0x1000_2020 # 64-bit message, and the reply to it
+SH_REQ_HI     = 0x1000_2024
+SH_RSP_LO     = 0x1000_2028
+SH_RSP_HI     = 0x1000_202C
 
 SH_ML_TX      = 0x1000_2400
 SH_ML_RX      = 0x1000_2600
@@ -49,7 +52,7 @@ def build_tjssh():
     # 1. CORE 0 BOOT -> INSTALL BEAT0 IRQ0 -> LAUNCH SHELL IN BANK 1
     a.label("sh_c0_boot")
     a.irq_dis()
-    for addr in [SH_TICKS, SH_DB1_IRQ, SH_DB1_WAKE, SH_TLEN, SH_UGR_RES]:
+    for addr in [SH_TICKS, SH_MSG_IRQ, SH_MSG_WAKE, SH_TLEN, SH_UGR_RES]:
         a.mmio_wr(addr, 0)
     a.mmio_wr(SH_LED_STATE, 0x1500)
     a.mmio_wr(GPIO_OUT, 0x1500)
@@ -59,7 +62,7 @@ def build_tjssh():
     a.lit_label_abs("sh_c0_isr")
     a.set_th()
     a.irq_dis()
-    a.mmio_wr(INTC_EN0, 0x0000_0031)
+    a.mmio_wr(INTC_EN0, 0x0000_0021)
 
     a.mmio_wr(IPC_BEAT_REL0, 2000)
     a.mmio_rd(IPC_MTIME_LO); a.lit32(2000); a.w32_add(); a.lit32(IPC_BEAT_CMP0); a.store_d()
@@ -72,19 +75,14 @@ def build_tjssh():
     # 2. CORE 0 BANK 0 HARDWARE ISR
     a.label("sh_c0_isr")
     a.mmio_rd(INTC_CLAIM0); a.store_l(0)
-    a.load_l(0); a.lit32(0); a.w32_sub(); a.br_nz("sh_isr_db0")
+    a.load_l(0); a.lit32(0); a.w32_sub(); a.br_nz("sh_isr_msg")
     a.mmio_wr(IPC_BEAT_CTRL, 0x0000_0101)
     a.mmio_rd(SH_TICKS); a.lit32(1); a.w32_add(); a.lit32(SH_TICKS); a.store_d()
     a.jmp("sh_isr_done")
-    a.label("sh_isr_db0")
-    a.load_l(0); a.lit32(4); a.w32_sub(); a.br_nz("sh_isr_db1")
-    a.mmio_wr(IPC_DBELL0_STAT, 0xFF)
-    a.jmp("sh_isr_done")
-    a.label("sh_isr_db1")
+    a.label("sh_isr_msg")               # IRQ5, set through INTC SOFT_PEND: the claim above has cleared it
     a.load_l(0); a.lit32(5); a.w32_sub(); a.br_nz("sh_isr_done")
-    a.mmio_wr(IPC_DBELL1_STAT, 0xFF)
-    a.mmio_rd(SH_DB1_IRQ); a.lit32(1); a.w32_add(); a.lit32(SH_DB1_IRQ); a.store_d()
-    a.mmio_wr(SH_DB1_WAKE, 1)
+    a.mmio_rd(SH_MSG_IRQ); a.lit32(1); a.w32_add(); a.lit32(SH_MSG_IRQ); a.store_d()
+    a.mmio_wr(SH_MSG_WAKE, 1)
     a.label("sh_isr_done")
     a.load_l(0); a.lit32(INTC_CLAIM0); a.store_d()
     a.ret_trap()
@@ -124,7 +122,7 @@ def build_tjssh():
     a.label("cmd_info")
     a.put_str("SYS=");   a.mmio_rd(IPC_SYS_VER);  emit_hex32_call(a)
     a.put_str(" TICKS="); a.mmio_rd(SH_TICKS);    emit_hex32_call(a)
-    a.put_str(" DB1IRQ="); a.mmio_rd(SH_DB1_IRQ);   emit_hex32_call(a)
+    a.put_str(" MSGIRQ="); a.mmio_rd(SH_MSG_IRQ);   emit_hex32_call(a)
     a.put_str(" LED=");   a.mmio_rd(SH_LED_STATE);emit_hex32_call(a)
     a.put_str("\r\n")
     a.jmp("sh_prompt")
@@ -170,12 +168,12 @@ def build_tjssh():
     a.raw([0x00, 0x80, 0x81, 0x19], "LIT.S 1/7i")
     a.raw([0x19],                   "UGR ADD -> 1/3+1/7i")
     a.dup(); a.lit32(SH_UGR_RES); a.store_d()
-    a.mmio_wr(SH_DB1_WAKE, 0)
-    a.lit32(IPC_MB01_LO); a.store_d()
-    a.mmio_wr(IPC_MB01_HI, 0x0903_0004)
-    a.mmio_wr(IPC_DBELL1_SET, 0x01)
-    a.label("ipc_wait_db1")
-    a.mmio_rd(SH_DB1_WAKE); a.br_z("ipc_wait_db1")
+    a.mmio_wr(SH_MSG_WAKE, 0)
+    a.lit32(SH_REQ_LO); a.store_d()
+    a.mmio_wr(SH_REQ_HI, 0x0903_0004)
+    a.mmio_wr(INTC_SOFT_PEND, 1 << 5)
+    a.label("ipc_wait_msg")
+    a.mmio_rd(SH_MSG_WAKE); a.br_z("ipc_wait_msg")
 
     a.raw([0x00, 0x40, 0x40, 0x40, 0x01], "LIT.S 19683 (3^9)")
     a.raw([0x61, 0x04],                   "TRIT.LEN -> 10 (0x11)")
@@ -184,15 +182,15 @@ def build_tjssh():
 
     a.label("ipc_spin")
     a.mmio_rd(IPC_SPINLOCK0); a.br_nz("ipc_spin")
-    a.mmio_rd(IPC_MB01_LO); a.lit32(IPC_MB10_LO); a.store_d()
-    a.mmio_rd(IPC_MB01_HI); a.lit32(0x8000_0000); a.w32_or(); a.lit32(IPC_MB10_HI); a.store_d()
+    a.mmio_rd(SH_REQ_LO); a.lit32(SH_RSP_LO); a.store_d()
+    a.mmio_rd(SH_REQ_HI); a.lit32(0x8000_0000); a.w32_or(); a.lit32(SH_RSP_HI); a.store_d()
     a.mmio_wr(IPC_SPINLOCK0, 0)
 
-    a.mmio_rd(IPC_MB10_LO); a.store_l(1)
-    a.mmio_rd(IPC_MB10_HI); a.store_l(2)
+    a.mmio_rd(SH_RSP_LO); a.store_l(1)
+    a.mmio_rd(SH_RSP_HI); a.store_l(2)
     a.put_str("IPC UGR=");   a.load_l(1);           emit_hex32_call(a)
     a.put_str(" TLEN=");     a.mmio_rd(SH_TLEN); emit_hex32_call(a)
-    a.put_str(" MBHI=");     a.load_l(2);           emit_hex32_call(a)
+    a.put_str(" MSGHI=");     a.load_l(2);           emit_hex32_call(a)
     a.put_str("\r\n")
     a.jmp("sh_prompt")
 

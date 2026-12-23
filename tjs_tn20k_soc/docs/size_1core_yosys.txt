@@ -1,15 +1,26 @@
 # yosys 0.72 (yowasp) synth_gowin -noiopads, one block at a time, 2026-12-23. Estimate, not a Gowin EDA result.
-# tjs_wb_uart and tjs_wb_mculink: read_verilog -nomem2reg. In the other blocks yosys expands arrays written in
-# an async-reset block to registers (tjs_wb_smp_ipc: 2048 DFFE = the two mailboxes).
-# tjs_wb_uart is the 64-byte version (UART1); UART0 has 1024-byte FIFOs. Not finished: tjs_wb_dmal_16ch, tjs_core_3t_wb.
-block                 LUT1-4   ALU  LUT+ALU    FF  RAM16SDP4
-tjs_wb_xbar              444     0      444     3          0
-tjs_wb_smp_ipc          3831   142     3973  2428          0
-tjs_wb_intc             1211   108     1319   228          0
-tjs_wb_swd_bridge        590    57      647   298          0
-tjs_wb_uart              352    82      434   134         16
-tjs_wb_gpio              304     0      304   145          0
-tjs_wb_qspi              394     6      400   146          0
-tjs_wb_sdram_32b         124    24      148   168          0
-tjs_wb_mculink          4667    84     4751   119        512
-tjs_bignum_160          7428  3095    10523  1492          0   (../tjs_radix_bench/results/synth_bignum160.txt)
+# read_verilog -nomem2reg for the UARTs, MCULINK and the SRAMs. In the other blocks yosys expands arrays written in
+# an async-reset block to registers.
+# core control: tjs_core_3t_wb with dstack/rstack/lmem moved to a black box (3+1+1 registered write ports, 6 read
+# ports), tjs_bignum_160 and the microcode ROM as black boxes, no FSM extraction, "abc -lut 4" instead of abc9.
+# The same "abc -lut 4" gives 8339 + 3257 = 11596 for tjs_bignum_160.
+block                  LUT1-4    ALU  LUT+ALU    FF  memory / DSP
+core control            46880  33519    80399  5355  27 MULT18X18, 4 MULT9X9 (stacks: 49152 bit, not mapped)
+tjs_bignum_160           7712   3095    10807  1492  1 MULT18X18
+tjs_wb_dmal_8ch          7084    181     7265  1912
+tjs_wb_mculink           4307     84     4391   119  512 RAM16SDP4
+tjs_wb_uart (1024 B)     1610    106     1716   151  256 RAM16SDP4
+tjs_wb_intc              1211    108     1319   228
+tjs_wb_swd_bridge         765     57      822   298
+tjs_wb_smp_ipc            574    107      681   214
+tjs_wb_xbar               428      0      428     3
+tjs_wb_qspi               399      6      405   146
+tjs_wb_uart (64 B)        251     82      333   135  16 RAM16SDP4
+tjs_wb_gpio               304      0      304   145
+tjs_wb_sdram_32b          124     24      148   168
+tjs_wb_sram (BootROM)      12      0       12     1  2 SPX9
+tjs_wb_sram (32 KB)        10      0       10     1  16 SP
+tjs_ucode_rom_dp            0      0        0     0  2 DPX9B
+# Before 2026-12-23: tjs_wb_dmal_16ch 13485 + 202 = 13687 (FF 3514), tjs_wb_smp_ipc with mailboxes 2972 + 142 = 3114 (FF 2428)
+# One copy of w32_to_bct_inl (32 bit): 1961 + 2083 = 4044, 6 MULT18X18. The core has 9 call sites.
+# core control without w32_to_bct_inl (its body replaced by a plain copy, same method): 17566 + 2103 = 19669, FF 5355, 7 MULT18X18, 4 MULT9X9

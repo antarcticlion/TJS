@@ -17,7 +17,7 @@ Exercises Full Real Hardware Stack:
   4. Real 22-Pin 4-Phase MCULINK L2 Frames with Hardware CRC-16/CCITT-FALSE:
        - CMD 0x10 CON_WRITE ("TJSBEATOS->RP2350") -> RP2350B
        - CMD 0x21 BLK_READ  (LBA=0, verifies "TJSF" sector magic) <- RP2350B
-  5. Doorbell 1 hardware IRQ (INTC IRQ5) + HW Spinlock 0 + 64-bit SSRAM Mailbox 01 / 10 +
+  5. Message IRQ (INTC IRQ5 through SOFT_PEND) + HW Spinlock 0 + 64-bit messages in shared SRAM +
      Hardware UGR (1/3+1/7i) & TRIT.LEN(3^9)=10!
 """
 import os, sys, struct, zlib
@@ -118,19 +118,12 @@ IPC_MTIME_LO    = 0x4000_0010
 IPC_BEAT_CMP0   = 0x4000_0018
 IPC_BEAT_REL0   = 0x4000_001C
 IPC_BEAT_CTRL   = 0x4000_0028
-IPC_DBELL0_STAT = 0x4000_0030
-IPC_DBELL0_SET  = 0x4000_0034
-IPC_DBELL1_STAT = 0x4000_0038
-IPC_DBELL1_SET  = 0x4000_003C
-IPC_MB01_LO     = 0x4000_0040
-IPC_MB01_HI     = 0x4000_0044
-IPC_MB10_LO     = 0x4000_0048
-IPC_MB10_HI     = 0x4000_004C
 IPC_SPINLOCK0   = 0x4000_0080
 
 # P1: INTC (0x4000_1000)
 INTC_EN0        = 0x4000_1004
 INTC_CLAIM0     = 0x4000_1014
+INTC_SOFT_PEND  = 0x4000_101C
 
 # P3: MCULINK (0x4000_3000)
 ML_TX_DATA      = 0x4000_3000
@@ -151,8 +144,12 @@ OS_PI_BOOST_CNT = 0x1000_100C
 OS_MTX0_OWNER   = 0x1000_1010
 OS_MTX0_WAITER  = 0x1000_1014
 OS_DONE_MASK    = 0x1000_1018
-OS_DB1_IRQ_CNT   = 0x1000_101C
-OS_DB1_WAKE      = 0x1000_1020
+OS_MSG_IRQ_CNT  = 0x1000_101C
+OS_MSG_WAKE     = 0x1000_1020
+OS_REQ_LO       = 0x1000_1030 # 64-bit message, and the reply to it
+OS_REQ_HI       = 0x1000_1034
+OS_RSP_LO       = 0x1000_1038
+OS_RSP_HI       = 0x1000_103C
 
 # TCB Array (0x1000_1100 + tid*0x20, tid=1,2,3)
 TCB_BASE        = 0x1000_1100
@@ -169,8 +166,8 @@ RES_CON_LEN     = 0x1000_1208 # 16 bytes written
 RES_BLK_CMD     = 0x1000_120C # 0xA1 (BLK_READ  | 0x80)
 RES_BLK_MAGIC   = 0x1000_1210 # 0x544A_5346 ("TJSF" from RP2350B storage sector 0!)
 RES_TLEN     = 0x1000_1214 # 0x11 (TRIT.LEN(3^9)=10)
-RES_MB_LO       = 0x1000_1218 # 0x0164_8499
-RES_MB_HI       = 0x1000_121C # 0x8903_0004
+RES_MSG_LO       = 0x1000_1218 # 0x0164_8499
+RES_MSG_HI       = 0x1000_121C # 0x8903_0004
 RES_CRC_CON     = 0x1000_1220 # CRC-16 of CON_WRITE frame
 RES_CRC_BLK     = 0x1000_1224 # CRC-16 of BLK_READ frame
 
@@ -203,7 +200,7 @@ def build_tjsbeatos_image():
 
     # Initialize Global OS State in Shared Fast SRAM
     for addr in [OS_CUR_TID0, OS_TICK_CNT, OS_CTX_SW_CNT, OS_PI_BOOST_CNT,
-                 OS_MTX0_OWNER, OS_MTX0_WAITER, OS_DONE_MASK, OS_DB1_IRQ_CNT, OS_DB1_WAKE]:
+                 OS_MTX0_OWNER, OS_MTX0_WAITER, OS_DONE_MASK, OS_MSG_IRQ_CNT, OS_MSG_WAKE]:
         a.mmio_wr(addr, 0)
 
     # Initialize TCB 1: T_LOW (Bank 1 -> SP_PACK = 1<<20 = 0x0010_0000, prio=4, READY)
@@ -239,8 +236,8 @@ def build_tjsbeatos_image():
     a.set_th()
     a.irq_dis()
 
-    # Enable INTC IRQ0 (Beat0), IRQ2 (SW-Pend0), IRQ4 (Doorbell 0), IRQ5 (Doorbell 1)
-    a.mmio_wr(INTC_EN0, 0x0000_0035)
+    # Enable INTC IRQ0 (Beat0), IRQ2 (SW-Pend0), IRQ5 (message, set by software)
+    a.mmio_wr(INTC_EN0, 0x0000_0025)
 
     # Arm Beat Timer 0. The period must exceed the tick handler, or tasks never run.
     a.mmio_wr(IPC_BEAT_REL0, BEAT_PERIOD)
@@ -278,13 +275,13 @@ def build_tjsbeatos_image():
     a.load_l(0); a.lit32(SYS_TASK_EXIT);  a.w32_sub(); a.br_z("sys_task_exit")
     a.jmp("c0_dispatch_and_ret")
 
-    # ---- Hardware IRQ Handler (Beat Timer 0, Doorbell 0 & Doorbell 1) ----
+    # ---- Hardware IRQ Handler (Beat Timer 0 & message IRQ5) ----
     a.label("trap_irq")
     a.mmio_rd(INTC_CLAIM0)
     a.store_l(1)                        # Kernel L1 = irq_id
 
     # If IRQ0 (Beat Timer 0): clear pend0, tick++, wake sleeping TCB2 if tick >= WAKE_TICK
-    a.load_l(1); a.lit32(0); a.w32_sub(); a.br_nz("irq_check_db0")
+    a.load_l(1); a.lit32(0); a.w32_sub(); a.br_nz("irq_check_msg")
     a.mmio_wr(IPC_BEAT_CTRL, 0x0000_0101) # W1C pend0, keep en0=1
     a.mmio_rd(OS_TICK_CNT); a.lit32(1); a.w32_add(); a.dup()
     a.lit32(OS_TICK_CNT); a.store_d()
@@ -298,16 +295,11 @@ def build_tjsbeatos_image():
     a.mmio_wr(TCB2 + 0x08, 1)           # T_HIGH -> READY! (prio 20 will preempt T_LOW!)
     a.jmp("irq_done")
 
-    a.label("irq_check_db0")
-    a.load_l(1); a.lit32(4); a.w32_sub(); a.br_nz("irq_check_db1")
-    a.mmio_wr(IPC_DBELL0_STAT, 0xFF)    # Clear Doorbell 0
-    a.jmp("irq_done")
-
-    a.label("irq_check_db1")
+    # IRQ5: a task set it through INTC SOFT_PEND; the claim above has cleared it
+    a.label("irq_check_msg")
     a.load_l(1); a.lit32(5); a.w32_sub(); a.br_nz("irq_done")
-    a.mmio_wr(IPC_DBELL1_STAT, 0xFF)    # Clear Doorbell 1
-    a.mmio_rd(OS_DB1_IRQ_CNT); a.lit32(1); a.w32_add(); a.lit32(OS_DB1_IRQ_CNT); a.store_d()
-    a.mmio_wr(OS_DB1_WAKE, 1)
+    a.mmio_rd(OS_MSG_IRQ_CNT); a.lit32(1); a.w32_add(); a.lit32(OS_MSG_IRQ_CNT); a.store_d()
+    a.mmio_wr(OS_MSG_WAKE, 1)
 
     a.label("irq_done")
     a.load_l(1); a.lit32(INTC_CLAIM0); a.store_d() # Complete IRQ in INTC
@@ -623,32 +615,31 @@ def build_tjsbeatos_image():
     a.lit32(0); a.sys(SYS_MTX_UNLOCK)
     a.drop()
 
-    # Send 64-bit UGR descriptor through SSRAM Mailbox 01 + Ring Doorbell 1 (IRQ5)!
-    a.mmio_rd(RES_UGR); a.lit32(IPC_MB01_LO); a.store_d()
-    a.mmio_wr(IPC_MB01_HI, 0x0903_0004)
-    a.mmio_wr(IPC_DBELL1_SET, 0x01)
+    # Send a 64-bit UGR descriptor: two words in shared SRAM, then IRQ5 through INTC SOFT_PEND
+    a.mmio_rd(RES_UGR); a.lit32(OS_REQ_LO); a.store_d()
+    a.mmio_wr(OS_REQ_HI, 0x0903_0004)
+    a.mmio_wr(INTC_SOFT_PEND, 1 << 5)
 
     # Wait for the IRQ5 handler, then serve the message in this task: with one core, no lower task
     # could run while this one waits.
-    a.label("thigh_wait_db1")
-    a.mmio_rd(OS_DB1_WAKE); a.br_z("thigh_wait_db1")
+    a.label("thigh_wait_msg")
+    a.mmio_rd(OS_MSG_WAKE); a.br_z("thigh_wait_msg")
 
     # Hardware O(1) TRIT.LEN(3^9 = 19683) -> 10 (0x11)
     a.raw([0x00, 0x40, 0x40, 0x40, 0x01], "LIT.S 19683 (3^9)")
     a.raw([0x61, 0x04],                   "TRIT.LEN -> 10 (0x11)")
     a.lit32(RES_TLEN); a.store_d()
 
-    # Pop Mailbox 01, reply through Mailbox 10 with bit 31 ACK, set bit 2 done (under HW Spinlock 0)
-    a.label("thigh_lock_mb")
-    a.mmio_rd(IPC_SPINLOCK0); a.br_nz("thigh_lock_mb")
-    a.mmio_rd(IPC_MB01_LO); a.lit32(IPC_MB10_LO); a.store_d()
-    a.mmio_rd(IPC_MB01_HI); a.lit32(0x8000_0000); a.w32_or(); a.lit32(IPC_MB10_HI); a.store_d()
-    a.mmio_wr(IPC_DBELL0_SET, 0x02)
+    # Take the message, reply with bit 31 ACK, set bit 2 done (under HW Spinlock 0)
+    a.label("thigh_lock_msg")
+    a.mmio_rd(IPC_SPINLOCK0); a.br_nz("thigh_lock_msg")
+    a.mmio_rd(OS_REQ_LO); a.lit32(OS_RSP_LO); a.store_d()
+    a.mmio_rd(OS_REQ_HI); a.lit32(0x8000_0000); a.w32_or(); a.lit32(OS_RSP_HI); a.store_d()
     a.mmio_rd(OS_DONE_MASK); a.lit32(4); a.w32_or(); a.lit32(OS_DONE_MASK); a.store_d()
     a.mmio_wr(IPC_SPINLOCK0, 0)
 
-    a.mmio_rd(IPC_MB10_LO); a.lit32(RES_MB_LO); a.store_d()
-    a.mmio_rd(IPC_MB10_HI); a.lit32(RES_MB_HI); a.store_d()
+    a.mmio_rd(OS_RSP_LO); a.lit32(RES_MSG_LO); a.store_d()
+    a.mmio_rd(OS_RSP_HI); a.lit32(RES_MSG_HI); a.store_d()
 
     # Mark bit 1 done & exit!
     a.label("thigh_spin_done")
@@ -699,14 +690,10 @@ def verify_full_os_hardware(code_bytes):
     sram  = bytearray(16384)
     uart_tx = bytearray()
     spin = [0] * 16
-    dbell = [0, 0]
-    mb01 = []; mb10 = []
-    mb01_lo_w = 0; mb10_lo_w = 0
-    mb01_rd_lat = (0, 0); mb10_rd_lat = (0, 0)
     gpio_out = 0
     mtime = 0
     beat_cmp0 = 0xFFFFFFFF; beat_rel0 = 0; beat_en0 = False; beat_pend0 = False
-    intc_en = 0; intc_in_svc = 0
+    intc_en = 0; intc_in_svc = 0; intc_soft = 0
 
     # Behavioral RP2350B MCULINK Bridge attached directly to ML_TX_DATA / ML_RX_DATA!
     ml_tx_buf = bytearray()
@@ -733,35 +720,24 @@ def verify_full_os_hardware(code_bytes):
         ml_rx_q.extend(rsp_hdr + struct.pack("<H", rcrc))
 
     def raw_irq_vec():
-        v = 0
+        v = intc_soft
         if beat_pend0: v |= (1 << 0)
-        if dbell[0]:   v |= (1 << 4)
-        if dbell[1]:   v |= (1 << 5)
         return v & ~intc_in_svc
 
     def core_has_irq():
         return (raw_irq_vec() & intc_en) != 0
 
     def rd32(adr):
-        nonlocal mb01_rd_lat, mb10_rd_lat, intc_in_svc
+        nonlocal intc_in_svc, intc_soft
         if 0x1000_0000 <= adr < 0x1000_4000: return struct.unpack_from("<I", sram, adr - 0x1000_0000)[0]
         if adr == IPC_MTIME_LO: return mtime & 0xFFFFFFFF
         if adr == IPC_SPINLOCK0: old = spin[0]; spin[0] = 1; return old
-        if adr == IPC_DBELL0_STAT: return dbell[0]
-        if adr == IPC_DBELL1_STAT: return dbell[1]
-        if adr == IPC_MB01_LO: mb01_rd_lat = mb01[0] if mb01 else (0, 0); return mb01_rd_lat[0]
-        if adr == IPC_MB01_HI:
-            if mb01: mb01.pop(0)
-            return mb01_rd_lat[1]
-        if adr == IPC_MB10_LO: mb10_rd_lat = mb10[0] if mb10 else (0, 0); return mb10_rd_lat[0]
-        if adr == IPC_MB10_HI:
-            if mb10: mb10.pop(0)
-            return mb10_rd_lat[1]
         if adr == INTC_CLAIM0:
             cand = raw_irq_vec() & intc_en
             for i in range(31, -1, -1):
                 if cand & (1 << i):
                     intc_in_svc |= (1 << i)
+                    intc_soft &= ~(1 << i)
                     return i
             return 0xFFFFFFFF
         if adr == ML_STAT:
@@ -776,7 +752,7 @@ def verify_full_os_hardware(code_bytes):
         return 0
 
     def wr32(adr, val):
-        nonlocal mb01_lo_w, mb10_lo_w, gpio_out, beat_cmp0, beat_rel0, beat_en0, beat_pend0, intc_en, intc_in_svc, ml_ctrl
+        nonlocal gpio_out, beat_cmp0, beat_rel0, beat_en0, beat_pend0, intc_en, intc_in_svc, intc_soft, ml_ctrl
         val &= 0xFFFFFFFF
         if 0x1000_0000 <= adr < 0x1000_4000:
             struct.pack_into("<I", sram, adr - 0x1000_0000, val); return
@@ -787,15 +763,8 @@ def verify_full_os_hardware(code_bytes):
             if val & (1 << 8): beat_pend0 = False
         elif adr == IPC_SPINLOCK0:
             if (val & 1) == 0: spin[0] = 0
-        elif adr == IPC_DBELL0_STAT: dbell[0] &= ~(val & 0xFF)
-        elif adr == IPC_DBELL0_SET:  dbell[0] |=  (val & 0xFF)
-        elif adr == IPC_DBELL1_STAT: dbell[1] &= ~(val & 0xFF)
-        elif adr == IPC_DBELL1_SET:  dbell[1] |=  (val & 0xFF)
-        elif adr == IPC_MB01_LO: mb01_lo_w = val
-        elif adr == IPC_MB01_HI: mb01.append((mb01_lo_w, val))
-        elif adr == IPC_MB10_LO: mb10_lo_w = val
-        elif adr == IPC_MB10_HI: mb10.append((mb10_lo_w, val))
         elif adr == INTC_EN0: intc_en = val
+        elif adr == INTC_SOFT_PEND: intc_soft |= val
         elif adr == INTC_CLAIM0: intc_in_svc &= ~(1 << (val & 31))
         elif adr == ML_CTRL:
             old_f = (ml_ctrl >> 1) & 1
@@ -944,19 +913,19 @@ def verify_full_os_hardware(code_bytes):
     assert sram32(OS_CTX_SW_CNT) >= 4,     f"Expected >=4 HW ctx switches: {sram32(OS_CTX_SW_CNT)}"
     assert sram32(OS_PI_BOOST_CNT) == 1,   f"Expected PI boost == 1: {sram32(OS_PI_BOOST_CNT)}"
     assert sram32(TCB1 + 0x10) == 4,       f"T_LOW prio not restored to 4: {sram32(TCB1+0x10)}"
-    assert sram32(OS_DB1_IRQ_CNT) == 1,     f"Doorbell 1 IRQ5 count != 1: {sram32(OS_DB1_IRQ_CNT)}"
+    assert sram32(OS_MSG_IRQ_CNT) == 1,     f"Message IRQ5 count != 1: {sram32(OS_MSG_IRQ_CNT)}"
     assert sram32(OS_DONE_MASK) == 7,      f"Done mask != 7: {sram32(OS_DONE_MASK)}"
     assert sram32(RES_UGR) == 0x0164_8499, f"UGR mismatch: 0x{sram32(RES_UGR):08X}"
     assert sram32(RES_CON_CMD) == 0x90 and sram32(RES_CON_LEN) == 16
     assert sram32(RES_BLK_CMD) == 0xA1 and sram32(RES_BLK_MAGIC) == 0x544A_5346
     assert sram32(RES_TLEN) == 0x11
-    assert sram32(RES_MB_LO) == 0x0164_8499 and sram32(RES_MB_HI) == 0x8903_0004
+    assert sram32(RES_MSG_LO) == 0x0164_8499 and sram32(RES_MSG_HI) == 0x8903_0004
     assert gpio_out == 0x3F00
 
     print(f"  [PASS] Full Preemptive TJSBEATOS + MCULINK Hardware Verification:")
     print(f"         UART0        : {uart_tx.decode().strip()!r}")
     print(f"         Beat Ticks   : {sram32(OS_TICK_CNT)} | HW Ctx Switches: {sram32(OS_CTX_SW_CNT)} | PI Boosts: {sram32(OS_PI_BOOST_CNT)}")
-    print(f"         Doorbell IRQ5: {sram32(OS_DB1_IRQ_CNT)} | TRIT.LEN(3^9)=0x{sram32(RES_TLEN):02X} | MBOX=0x{sram32(RES_MB_HI):08X}_{sram32(RES_MB_LO):08X}")
+    print(f"         Message IRQ5 : {sram32(OS_MSG_IRQ_CNT)} | TRIT.LEN(3^9)=0x{sram32(RES_TLEN):02X} | MSG=0x{sram32(RES_MSG_HI):08X}_{sram32(RES_MSG_LO):08X}")
     print(f"         MCULINK CRC16: CON=0x{sram32(RES_CRC_CON):04X} (rsp=0x{sram32(RES_CON_CMD):02X}, {sram32(RES_CON_LEN)}B) | BLK=0x{sram32(RES_CRC_BLK):04X} (rsp=0x{sram32(RES_BLK_CMD):02X}, magic=0x{sram32(RES_BLK_MAGIC):08X})")
 
 def main():

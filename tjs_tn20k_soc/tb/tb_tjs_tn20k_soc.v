@@ -1,9 +1,9 @@
 // =============================================================================
 // tb_tjs_tn20k_soc.v — Self-Checking Verilog-2001 Testbench for Tang Nano 20K SoC
 // Verifies:
-//   [1] IPC: SYS_VER, Atomic 16ch HW Spinlock, Doorbell IRQ, 64b SSRAM Mailbox
+//   [1] IPC: SYS_VER, Atomic 16ch HW Spinlock, reserved doorbell and mailbox registers
 //   [2] INTC: Priority Arbitration, BASEPRI Threshold, Atomic Claim/Complete
-//   [3] DMA-L 16ch:
+//   [3] DMA-L 8ch:
 //         3a) Mem-to-Mem 32-bit block copy
 //         3b) CHAIN_TO hardware chaining (Ch0 -> Ch1)
 //         3c) Scatter-Gather linked descriptor auto-fetch (2 descriptors)
@@ -44,7 +44,8 @@ module tb_tjs_tn20k_soc;
     assign sd_dq_bus = sd_dq_oe ? sd_dq_o : 32'hZZZZ_ZZZZ;
 
     integer pass_cnt, fail_cnt;
-    reg [31:0] rdat;
+    reg [31:0] rdat, res_or;
+    integer res_i;
 
     tjs_tn20k_soc_top #(.USE_REAL_SDRAM(1), .SIM_FAST_INIT(1), .SIM_SDRAM_AW(12)) dut (
         .sys_clk(clk), .rst_n(rst_n),
@@ -221,33 +222,33 @@ module tb_tjs_tn20k_soc;
         // Halt Core 0 while configuring peripherals via SWD master
         wb_wr(32'h4000_0008, 32'h0000_0000); // CORE_CTRL: stop the core
 
-        // ---- [Test 1] IPC: SYS_VER, Spinlock, Doorbell, 64b Mailbox ----
+        // ---- [Test 1] IPC: SYS_VER, Spinlock, reserved registers ----
         wb_rd(32'h4000_0004, rdat); check_eq(rdat, 32'h544A_2001, "SYS_VER");
         wb_rd(32'h4000_0080, rdat); check_eq(rdat, 32'd0, "Spinlock0 1st acquire == 0");
         wb_rd(32'h4000_0080, rdat); check_eq(rdat, 32'd1, "Spinlock0 2nd acquire == 1 (busy)");
         wb_wr(32'h4000_0080, 32'd0); // release
         wb_rd(32'h4000_0080, rdat); check_eq(rdat, 32'd0, "Spinlock0 re-acquire == 0");
 
-        wb_wr(32'h4000_003C, 32'h0000_00A5); // Ring Doorbell1
-        wb_rd(32'h4000_0038, rdat); check_eq(rdat, 32'h0000_00A5, "Doorbell1 vector == 0xA5");
-
-        wb_wr(32'h4000_0040, 32'h1234_5678); // MBOX 0->1 LO
-        wb_wr(32'h4000_0044, 32'hCAFE_BABE); // MBOX 0->1 HI (push)
-        wb_rd(32'h4000_0040, rdat); check_eq(rdat, 32'h1234_5678, "Mailbox 0->1 pop LO");
-        wb_rd(32'h4000_0044, rdat); check_eq(rdat, 32'hCAFE_BABE, "Mailbox 0->1 pop HI");
+        // The doorbells and the mailboxes are gone: they read 0, ignore writes and raise no interrupt
+        res_or = 32'd0;
+        for (res_i = 0; res_i < 9; res_i = res_i + 1) wb_wr(32'h4000_0030 + 4*res_i, 32'hFFFF_FFFF);
+        for (res_i = 0; res_i < 9; res_i = res_i + 1) begin wb_rd(32'h4000_0030 + 4*res_i, rdat); res_or = res_or | rdat; end
+        check_eq(res_or, 32'd0, "0x030..0x050 reserved (doorbells, mailboxes)");
+        wb_rd(32'h4000_1000, rdat); check_eq(rdat & 32'hF0, 32'd0, "IRQ4..7 have no device");
 
         // ---- [Test 2] INTC: Priority + BASEPRI Threshold + Claim ----
-        wb_wr(32'h4000_1004, 32'h0000_0020); // Enable IRQ5 (Doorbell1)
+        wb_wr(32'h4000_1004, 32'h0000_0020); // Enable IRQ5
+        wb_wr(32'h4000_101C, 32'h0000_0020); // SOFT_PEND: a task or the SWD host sends a notice
         wb_wr(32'h4000_100C, 32'd3);         // threshold = 3 (default prio=4 > 3)
         wb_rd(32'h4000_1014, rdat); check_eq(rdat, 32'd5, "INTC Claim0 == IRQ5");
         wb_wr(32'h4000_1014, 32'd5);         // Complete IRQ5
-        wb_wr(32'h4000_0038, 32'h0000_00A5); // Clear Doorbell1
+        wb_rd(32'h4000_1000, rdat); check_eq(rdat & 32'h20, 32'd0, "INTC claim cleared the software IRQ5");
 
         // The registers of a second core read 0 and ignore writes
         wb_wr(32'h4000_000C, 32'h1000_0800); wb_rd(32'h4000_000C, rdat); check_eq(rdat, 32'd0, "CORE1_BOOT_PC reserved");
         wb_wr(32'h4000_1008, 32'hFFFF_FFFF); wb_rd(32'h4000_1008, rdat); check_eq(rdat, 32'd0, "INTC ENABLE1 reserved");
 
-        // ---- [Test 3] DMA-L 16ch: BCT TAG_END Auto-Termination (Cheney GC Copy!) ----
+        // ---- [Test 3] DMA-L 8ch: BCT TAG_END Auto-Termination (Cheney GC Copy!) ----
         // Put 3-byte BCT UGR stream [0x81, 0x80, 0x04] ("1/3") + trailing garbage 0xAA at SRAM 0x1000_0100
         wb_wr(32'h1000_0100, 32'hAA_04_80_81);
         wb_wr(32'h1000_0200, 32'hDEAD_BEEF);
@@ -264,7 +265,7 @@ module tb_tjs_tn20k_soc;
         wb_rd(32'h1000_0200, rdat);
         check_eq(rdat, 32'hDE_04_80_81, "DMA-L BCT stopped before 4th byte!");
 
-        // ---- [Test 4] DMA-L 16ch: Scatter-Gather 2 Linked Descriptors ----
+        // ---- [Test 4] DMA-L 8ch: Scatter-Gather 2 Linked Descriptors ----
         wb_wr(32'h1000_0300, 32'h1122_3344);
         wb_wr(32'h1000_0310, 32'h5566_7788);
         // Descriptor 1 at 0x1000_0400: copy 0x1000_0310 -> 0x2000_0004 (SDRAM!), next=0
@@ -282,6 +283,27 @@ module tb_tjs_tn20k_soc;
         repeat (60) @(posedge clk);
         wb_rd(32'h2000_0000, rdat); check_eq(rdat, 32'h1122_3344, "DMA-L SG Desc0 -> SDRAM[0]");
         wb_rd(32'h2000_0004, rdat); check_eq(rdat, 32'h5566_7788, "DMA-L SG Desc1 -> SDRAM[1]");
+
+        // CHAIN_TO: CH1 starts CH0; 8..15 is no chain. Channels 8..15 do not exist and must not reach CH0..7
+        wb_wr(32'h1000_0320, 32'hC0DE_0001); wb_wr(32'h1000_0324, 32'hC0DE_0000);
+        wb_wr(32'h1000_0330, 32'd0);         wb_wr(32'h1000_0334, 32'd0);
+        wb_wr(32'h4000_2100, 32'h1000_0324); wb_wr(32'h4000_2104, 32'h1000_0334); wb_wr(32'h4000_2108, 32'd1);
+        wb_wr(32'h4000_2110, 32'd0);         wb_wr(32'h4000_210C, (0<<9)|(1<<4)|(1<<3)|(2<<1)); // CH0 armed, not started
+        wb_wr(32'h4000_2120, 32'h1000_0320); wb_wr(32'h4000_2124, 32'h1000_0330); wb_wr(32'h4000_2128, 32'd1);
+        wb_wr(32'h4000_2130, 32'd0);         wb_wr(32'h4000_212C, (8<<9)|(1<<4)|(1<<3)|(2<<1)|1); // CH1, CHAIN_TO=8
+        repeat (40) @(posedge clk);
+        wb_rd(32'h1000_0330, rdat); check_eq(rdat, 32'hC0DE_0001, "DMA-L CH1 copied");
+        wb_rd(32'h1000_0334, rdat); check_eq(rdat, 32'd0,         "DMA-L CHAIN_TO=8 starts no channel");
+        wb_wr(32'h4000_2200, 32'hFFFF_FFFF); wb_wr(32'h4000_2204, 32'hFFFF_FFFF); wb_wr(32'h4000_2004, 32'h0000_FF00);
+        wb_rd(32'h4000_2200, rdat); res_or = rdat;
+        wb_rd(32'h4000_2004, rdat); res_or = res_or | rdat;
+        check_eq(res_or, 32'd0, "DMA-L channels 8..15 reserved");
+        wb_rd(32'h4000_2100, rdat); check_eq(rdat, 32'h1000_0324, "DMA-L CH0 SRC kept after a write to 0x200");
+        wb_rd(32'h4000_2000, rdat); check_eq(rdat, 32'h0000_1001, "DMA-L GCTRL kept after a write to 0x200");
+        wb_wr(32'h4000_2120, 32'h1000_0320); wb_wr(32'h4000_2128, 32'd1);
+        wb_wr(32'h4000_212C, (0<<9)|(1<<4)|(1<<3)|(2<<1)|1); // CH1, CHAIN_TO=0
+        repeat (60) @(posedge clk);
+        wb_rd(32'h1000_0334, rdat); check_eq(rdat, 32'hC0DE_0000, "DMA-L CHAIN_TO=0 started CH0");
 
         // ---- [Test 5] MCULINK 22-pin Internal Loopback ----
         wb_wr(32'h4000_3008, 32'h0000_0013); // en=1, tx_frame=1, loopback=1

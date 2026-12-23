@@ -10,7 +10,7 @@ Outputs:
 
 Exercises Real Tang Nano 20K Hardware on its one core:
   UART0 banner, HW TRIT.LEN(3^9)=10, HW UGR (1/3 + 1/7i), HW Spinlock 0, and a round trip of a 64-bit
-  descriptor: Mailbox 01 + Doorbell 1, then back through Mailbox 10 + Doorbell 0 -> LED 0x3F00
+  descriptor through shared SRAM -> LED 0x3F00
 """
 import os, sys, struct, zlib
 
@@ -21,20 +21,14 @@ sys.path.insert(0, BOOTROM_DIR)
 from build_bootrom import TjsAsm, decode_bct_int
 
 # Hardware MMIO addresses (matching fw/tjs_tn20k_regs.h)
-IPC_DBELL0_STAT = 0x4000_0030
-IPC_DBELL0_SET  = 0x4000_0034
-IPC_DBELL1_STAT = 0x4000_0038
-IPC_DBELL1_SET  = 0x4000_003C
-IPC_MB01_LO     = 0x4000_0040
-IPC_MB01_HI     = 0x4000_0044
-IPC_MB10_LO     = 0x4000_0048
-IPC_MB10_HI     = 0x4000_004C
 IPC_SPINLOCK0   = 0x4000_0080
 UART0_DATA      = 0x4000_4000
 UART0_STAT      = 0x4000_4004
 GPIO_OUT        = 0x4000_6004
 
 SRAM_SHARED     = 0x1000_0200
+MSG_REQ_LO, MSG_REQ_HI, MSG_REQ_FLAG = SRAM_SHARED + 0x20, SRAM_SHARED + 0x24, SRAM_SHARED + 0x28
+MSG_RSP_LO, MSG_RSP_HI, MSG_RSP_FLAG = SRAM_SHARED + 0x30, SRAM_SHARED + 0x34, SRAM_SHARED + 0x38
 SDRAM_BASE      = 0x2000_0000
 
 def build_demo():
@@ -70,19 +64,19 @@ def build_demo():
     a.mmio_wr(SRAM_SHARED + 0x00, 0xC000_0001) # critical-section stamp
     a.mmio_wr(IPC_SPINLOCK0, 0)                # Release HW Spinlock 0
 
-    # 4. Send a 64-bit UGR descriptor through SSRAM Mailbox 01 + ring Doorbell 1
+    # 4. Send a 64-bit UGR descriptor: two words in shared SRAM, then the flag
     a.load_l(0)                           # LO = 0x01648499 (1/3+1/7i)
-    a.lit32(IPC_MB01_LO); a.store_d()
-    a.mmio_wr(IPC_MB01_HI, 0x0903_0004)   # HI = {flags=0x09, sign=3, len=4} -> Push!
-    a.mmio_wr(IPC_DBELL1_SET, 0x01)       # Ring Doorbell 1 bit 0
+    a.lit32(MSG_REQ_LO); a.store_d()
+    a.mmio_wr(MSG_REQ_HI, 0x0903_0004)    # HI = {flags=0x09, sign=3, len=4}
+    a.mmio_wr(MSG_REQ_FLAG, 1)
 
-    # 5. Receiving side: see Doorbell 1, clear it, pop the descriptor into L0 (LO), L1 (HI)
-    a.label("wait_db1")
-    a.mmio_rd(IPC_DBELL1_STAT)
-    a.br_z("wait_db1")
-    a.mmio_wr(IPC_DBELL1_STAT, 0xFF)      # W1C
-    a.mmio_rd(IPC_MB01_LO); a.store_l(0)
-    a.mmio_rd(IPC_MB01_HI); a.store_l(1)
+    # 5. Receiving side: see the flag, clear it, take the descriptor into L0 (LO), L1 (HI)
+    a.label("wait_req")
+    a.mmio_rd(MSG_REQ_FLAG)
+    a.br_z("wait_req")
+    a.mmio_wr(MSG_REQ_FLAG, 0)
+    a.mmio_rd(MSG_REQ_LO); a.store_l(0)
+    a.mmio_rd(MSG_REQ_HI); a.store_l(1)
 
     # 6. Take the released spinlock again, stamp SRAM_SHARED+0x04, release
     a.label("lock1")
@@ -91,18 +85,18 @@ def build_demo():
     a.mmio_wr(SRAM_SHARED + 0x04, 0xC100_BEEF)
     a.mmio_wr(IPC_SPINLOCK0, 0)
 
-    # 7. Reply through Mailbox 10 (bit 31 of HI = ACK) + ring Doorbell 0
-    a.load_l(0); a.lit32(IPC_MB10_LO); a.store_d()
-    a.load_l(1); a.lit32(0x8000_0000); a.w32_or(); a.lit32(IPC_MB10_HI); a.store_d()
-    a.mmio_wr(IPC_DBELL0_SET, 0x02)
+    # 7. Reply (bit 31 of HI = ACK), then the flag
+    a.load_l(0); a.lit32(MSG_RSP_LO); a.store_d()
+    a.load_l(1); a.lit32(0x8000_0000); a.w32_or(); a.lit32(MSG_RSP_HI); a.store_d()
+    a.mmio_wr(MSG_RSP_FLAG, 1)
 
-    # 8. Sending side: see Doorbell 0, pop the reply to SRAM_SHARED+0x10..0x14
-    a.label("wait_db0")
-    a.mmio_rd(IPC_DBELL0_STAT)
-    a.br_z("wait_db0")
-    a.mmio_wr(IPC_DBELL0_STAT, 0xFF)
-    a.mmio_rd(IPC_MB10_LO); a.lit32(SRAM_SHARED + 0x10); a.store_d()
-    a.mmio_rd(IPC_MB10_HI); a.lit32(SRAM_SHARED + 0x14); a.store_d()
+    # 8. Sending side: see the flag, copy the reply to SRAM_SHARED+0x10..0x14
+    a.label("wait_rsp")
+    a.mmio_rd(MSG_RSP_FLAG)
+    a.br_z("wait_rsp")
+    a.mmio_wr(MSG_RSP_FLAG, 0)
+    a.mmio_rd(MSG_RSP_LO); a.lit32(SRAM_SHARED + 0x10); a.store_d()
+    a.mmio_rd(MSG_RSP_HI); a.lit32(SRAM_SHARED + 0x14); a.store_d()
 
     # 9. Indicate PASS on LEDs & UART0, then HALT
     a.mmio_wr(GPIO_OUT, 0x3F00)
@@ -145,47 +139,22 @@ def verify_demo(code_bytes):
     sram  = bytearray(4096)
     uart_tx = bytearray()
     spin = [0] * 16
-    dbell = [0, 0]
-    mb01 = []; mb10 = []
-    mb01_lo_w = 0; mb10_lo_w = 0
-    mb01_rd_lat = (0, 0); mb10_rd_lat = (0, 0)
     gpio_out = 0
 
     def rd32(adr):
-        nonlocal mb01_rd_lat, mb10_rd_lat
         if 0x1000_0000 <= adr < 0x1000_1000: return struct.unpack_from("<I", sram, adr - 0x1000_0000)[0]
         if adr == IPC_SPINLOCK0:
             old = spin[0]; spin[0] = 1; return old
-        if adr == IPC_DBELL0_STAT: return dbell[0]
-        if adr == IPC_DBELL1_STAT: return dbell[1]
-        if adr == IPC_MB01_LO:
-            mb01_rd_lat = mb01[0] if mb01 else (0, 0); return mb01_rd_lat[0]
-        if adr == IPC_MB01_HI:
-            if mb01: mb01.pop(0)
-            return mb01_rd_lat[1]
-        if adr == IPC_MB10_LO:
-            mb10_rd_lat = mb10[0] if mb10 else (0, 0); return mb10_rd_lat[0]
-        if adr == IPC_MB10_HI:
-            if mb10: mb10.pop(0)
-            return mb10_rd_lat[1]
         if adr == UART0_STAT: return 0x06
         return 0
 
     def wr32(adr, val):
-        nonlocal mb01_lo_w, mb10_lo_w, gpio_out
+        nonlocal gpio_out
         val &= 0xFFFFFFFF
         if 0x1000_0000 <= adr < 0x1000_1000:
             struct.pack_into("<I", sram, adr - 0x1000_0000, val); return
         if adr == IPC_SPINLOCK0:
             if (val & 1) == 0: spin[0] = 0
-        elif adr == IPC_DBELL0_STAT: dbell[0] &= ~(val & 0xFF)
-        elif adr == IPC_DBELL0_SET:  dbell[0] |=  (val & 0xFF)
-        elif adr == IPC_DBELL1_STAT: dbell[1] &= ~(val & 0xFF)
-        elif adr == IPC_DBELL1_SET:  dbell[1] |=  (val & 0xFF)
-        elif adr == IPC_MB01_LO: mb01_lo_w = val
-        elif adr == IPC_MB01_HI: mb01.append((mb01_lo_w, val))
-        elif adr == IPC_MB10_LO: mb10_lo_w = val
-        elif adr == IPC_MB10_HI: mb10.append((mb10_lo_w, val))
         elif adr == UART0_DATA:  uart_tx.append(val & 0xFF)
         elif adr == GPIO_OUT:    gpio_out = val
 
@@ -245,8 +214,8 @@ def verify_demo(code_bytes):
     assert w[1] == 0xC100_BEEF, f"SRAM[1] mismatch: 0x{w[1]:08X}"
     assert w[2] == 0x0000_0011, f"TRIT.LEN mismatch: 0x{w[2]:08X}"
     assert w[3] == 0x0164_8499, f"UGR 1/3+1/7i mismatch: 0x{w[3]:08X}"
-    assert w[4] == 0x0164_8499, f"MBOX reply LO mismatch: 0x{w[4]:08X}"
-    assert w[5] == 0x8903_0004, f"MBOX reply HI mismatch: 0x{w[5]:08X}"
+    assert w[4] == 0x0164_8499, f"Message reply LO mismatch: 0x{w[4]:08X}"
+    assert w[5] == 0x8903_0004, f"Message reply HI mismatch: 0x{w[5]:08X}"
     assert gpio_out == 0x3F00
     print(f"  [PASS] Demo Verification: UART0={uart_tx.decode().strip()!r}")
     print(f"  [PASS] Shared SRAM[0..5] = {[hex(x) for x in w]} | LED=0x{gpio_out:04X}")

@@ -102,9 +102,12 @@ static void check_preempt_locked(int new_tid) {
     if (victim >= 0) {
         if ((uint32_t)victim == my_core) {
             tjs_hal_trigger_sw_pend(my_core);
-        } else {
+        }
+#if TJS_OS_NUM_CORES > 1
+        else {
             tjs_hal_ring_doorbell((uint32_t)victim, TJS_DBELL_RESCHED);
         }
+#endif
     }
 }
 
@@ -400,12 +403,14 @@ void tjs_os_tick_isr(void) {
     tjs_hal_spin_unlock(TJS_OS_LOCK_KERNEL);
 }
 
+#if TJS_OS_NUM_CORES > 1
 void tjs_os_doorbell_isr(uint32_t core_id) {
     uint8_t bits = tjs_hal_read_clear_doorbell(core_id);
     if (bits & TJS_DBELL_RESCHED) {
         tjs_hal_trigger_sw_pend(core_id);
     }
 }
+#endif
 
 /* ---- Priority Inheritance Mutexes ---- */
 
@@ -614,6 +619,7 @@ void tjs_tsem_abort(int sid) {
     tjs_hal_spin_unlock(TJS_OS_LOCK_KERNEL);
 }
 
+#if TJS_OS_NUM_CORES > 1
 /* ---- SMP 64-bit UGR Descriptor Mailbox ---- */
 
 bool tjs_os_send_ugr_desc(uint64_t desc64) {
@@ -627,8 +633,9 @@ bool tjs_os_send_ugr_desc(uint64_t desc64) {
 bool tjs_os_recv_ugr_desc(uint64_t *out_desc64) {
     return tjs_hal_mbox_recv(tjs_hal_core_id(), out_desc64);
 }
+#endif
 
-/* ---- DMA-L 16ch Task-Local Cheney 2-Space V-Heap GC Evacuation ---- */
+/* ---- DMA-L 8ch Task-Local Cheney 2-Space V-Heap GC Evacuation ---- */
 
 void tjs_task_attach_vheap(int tid, uint8_t *space0, uint8_t *space1, uint32_t half_size) {
     if (tid < 0 || tid >= (int)TJS_OS_MAX_TASKS) return;
@@ -643,7 +650,7 @@ void tjs_task_attach_vheap(int tid, uint8_t *space0, uint8_t *space1, uint32_t h
 
 int tjs_os_gc_evacuate_ugr(int tid, uint32_t dma_ch, uint32_t src_off,
                            uint32_t *out_new_off, bool *out_tag_err) {
-    if (tid < 0 || tid >= (int)TJS_OS_MAX_TASKS) return -1;
+    if (tid < 0 || tid >= (int)TJS_OS_MAX_TASKS || dma_ch >= TJS_HAL_DMA_CHANNELS) return -1;
     TjsTcb *t = &g_tjs_os.tasks[tid];
     if (!t->vheap_from || !t->vheap_to || src_off >= t->vheap_half_size) return -1;
 

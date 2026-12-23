@@ -12,9 +12,9 @@
  *   - O(1) 27-Priority Scheduler (0=Idle .. 26=Highest) via single `TRIT.LEN` on 3^p ReadyMap
  *   - Transitive Priority Inheritance (PI) Mutexes (arbitrary nesting depth)
  *   - Preemption Thresholds (ThreadX / M33BEATOS style, prevents thrashing & stack bloat)
- *   - SMP-capable: Core Affinity, HW Spinlock, Doorbell IPI, and 64-bit UGR Mailbox
+ *   - SMP-capable: Core Affinity, HW Spinlock; Doorbell IPI and 64-bit UGR Mailbox with 2 or more cores
  *   - 3-Valued TLA Semaphores (-1: FAULT/ABORT, 0: WAIT/PENDING, +1: SIGNAL/READY)
- *   - Zero-register-save TJS Context Block (11 CSR words) + DMA-L 16ch BCT GC Evacuation
+ *   - Zero-register-save TJS Context Block (11 CSR words) + DMA-L 8ch BCT GC Evacuation
  */
 
 /* The Tang Nano 20K SoC has one core. The host build (TJS_TARGET_SIM) keeps two, to test the SMP paths. */
@@ -154,7 +154,9 @@ void     tjs_task_sleep(uint32_t ticks);
 int      tjs_os_highest_ready_prio(void);
 int      tjs_os_dispatch_core(uint32_t core_id);
 void     tjs_os_tick_isr(void);
+#if TJS_OS_NUM_CORES > 1
 void     tjs_os_doorbell_isr(uint32_t core_id);
+#endif
 
 /* ---- Priority Inheritance Mutexes ---- */
 int      tjs_mutex_create(void);
@@ -167,11 +169,13 @@ int8_t   tjs_tsem_wait(int sid);
 void     tjs_tsem_post(int sid);
 void     tjs_tsem_abort(int sid); /* Broadcasts -1 (TJS_TSEM_ERR) to all waiters! */
 
+#if TJS_OS_NUM_CORES > 1
 /* ---- SMP 64-bit UGR Descriptor Mailbox ---- */
 bool     tjs_os_send_ugr_desc(uint64_t desc64);
 bool     tjs_os_recv_ugr_desc(uint64_t *out_desc64);
+#endif
 
-/* ---- DMA-L 16ch Task-Local V-Heap Cheney GC Evacuation ---- */
+/* ---- DMA-L 8ch Task-Local V-Heap Cheney GC Evacuation ---- */
 void     tjs_task_attach_vheap(int tid, uint8_t *space0, uint8_t *space1, uint32_t half_size);
 int      tjs_os_gc_evacuate_ugr(int tid, uint32_t dma_ch, uint32_t src_off,
                                 uint32_t *out_new_off, bool *out_tag_err);

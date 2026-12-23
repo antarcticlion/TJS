@@ -1,34 +1,42 @@
 # TJS Tang Nano 20K Wishbone SoC（1コア、v0.9）
 
-**Sipeed Tang Nano 20K (`GW2AR-LV18QN88C8/I7`)** 向けの **3t TJS SoC（1コア。実機ブート対応：4 KB BootROM・54 MHz 同期 32bit SDRAM コントローラ・27→54 MHz rPLL・DMA-L 16ch・22ピン MCULINK・UART0/1・SWD・16bit GPIO・8MB QSPI）** の完全 Verilog-2001 実装パッケージです。
+**Sipeed Tang Nano 20K (`GW2AR-LV18QN88C8/I7`)** 向けの **3t TJS SoC（1コア。実機ブート対応：4 KB BootROM・54 MHz 同期 32bit SDRAM コントローラ・27→54 MHz rPLL・DMA-L 8ch・22ピン MCULINK・UART0/1・SWD・16bit GPIO・8MB QSPI）** の完全 Verilog-2001 実装パッケージです。
 
 ## 回路規模の見積もり（GW2AR-18）
 
-**1コアにしても、現在の RTL は GW2AR-18 に収まらない見込みです。** 理由は2つあります。
+**1コアでも、現在の RTL は GW2AR-18 に収まらない見込みです。** 理由は3つあります。
 
-1. **LUT が足りない（`見積もり`）。** yosys で部品ごとに合成すると、下の表の合計だけで上限を超えます。この合計には、コアの制御部と DMA-L を含みません。
-2. **スタックのメモリが足りない（`計算`）。** `dstack`・`rstack`・`lmem` は各 256×64bit で、合計 49,152 bit です。クロックを待たない読み出しをしているため、現在の書き方では BSRAM に置けません。SSRAM の容量（約 41,500 bit）にも収まりません。
+1. **LUT が足りない（`見積もり`）。** yosys で部品ごとに合成した合計は、上限の約5倍です。約7割をコアの制御部が占めます。
+2. **コアの制御部に割り算回路が27個ある（`見積もり`）。** 二進の値を BCT に変える関数 `w32_to_bct_inl` は、27で割る計算を3段続けます。これを9か所で使うため、その数だけ回路ができます。この関数を取り除いて測ると、制御部は 80,399 から 19,669 に減ります。
+3. **スタックのメモリが足りない（`計算`）。** `dstack`・`rstack`・`lmem` は各 256×64bit で、合計 49,152 bit です。クロックを待たない読み出しをしているため、現在の書き方では BSRAM に置けません。SSRAM の容量（約 41,500 bit）にも収まりません。
 
-| 部品 | LUT＋ALU | FF |
-| :--- | ---: | ---: |
-| 多倍長演算器 `tjs_bignum_160`（コア内、1個） | 10,523 | 1,492 |
-| MCULINK（2 KB FIFO×2 の選択回路を含む） | 4,751 | 119 |
-| IPC（メールボックス 2,048 bit をレジスタに展開） | 3,973 | 2,428 |
-| 割り込みコントローラ | 1,319 | 228 |
-| UART×2（64 B FIFO として計算） | 868 | 268 |
-| SWD ブリッジ | 647 | 298 |
-| バス調停 | 444 | 3 |
-| QSPI | 400 | 146 |
-| GPIO | 304 | 145 |
-| SDRAM コントローラ | 148 | 168 |
-| **合計（コアの制御部と DMA-L を除く）** | **23,377** | **5,295** |
-| GW2AR-18 の上限 | 20,736 | 15,552 |
+| 部品 | LUT＋ALU | FF | メモリなど |
+| :--- | ---: | ---: | :--- |
+| コアの制御部（スタックと演算器を除く） | 80,399 | 5,355 | 乗算器 27個（18×18）と4個（9×9） |
+| 多倍長演算器 `tjs_bignum_160`（コア内、1個） | 10,807 | 1,492 | 乗算器 1個 |
+| DMA-L 8ch | 7,265 | 1,912 | |
+| MCULINK（2 KB FIFO×2） | 4,391 | 119 | SSRAM 512個 |
+| UART0（1 KB FIFO×2） | 1,716 | 151 | SSRAM 256個 |
+| 割り込みコントローラ | 1,319 | 228 | |
+| SWD ブリッジ | 822 | 298 | |
+| IPC | 681 | 214 | |
+| バス調停 | 428 | 3 | |
+| QSPI | 405 | 146 | |
+| UART1（64 B FIFO×2） | 333 | 135 | SSRAM 16個 |
+| GPIO | 304 | 145 | |
+| SDRAM コントローラ | 148 | 168 | |
+| BootROM | 12 | 1 | BSRAM 2個 |
+| 高速 SRAM | 10 | 1 | BSRAM 16個 |
+| マイクロコード ROM | 0 | 0 | BSRAM 2個 |
+| **合計** | **109,040** | **10,368** | |
+| GW2AR-18 の上限 | 20,736 | 15,552 | BSRAM 46個 |
 
 - 元の数値と条件は `docs/size_1core_yosys.txt` にあります。
-- MCULINK と IPC は、メモリの割り当て方で小さくなる余地があります。yosys の値は、Gowin EDA の結果とは異なる可能性があります。
-- コアの制御部と DMA-L の規模、Gowin EDA での合成、最大動作周波数、実機での動作は【未測定】です。
-- 以前の版にあった手計算の見積もり（2コアで約15,640 LUT4）は、合成結果と合わないため取り下げました。
-- 収めるには、スタックを BSRAM に置けるように読み出しを1クロック遅らせること、演算器を語単位の逐次処理にすること、MCULINK の FIFO を BSRAM に移すことが候補になります。
+- コアの制御部だけは、スタックを切り離した複製を、面積優先の LUT4 割り当てで測りました。FF には、切り離すために足した約365個を含みます。同じ方法では、演算器は 11,596（表の値より約7％大きい）になります。
+- 2026-12-23 にメールボックスとドアベルを撤去し、DMA-L を16chから8chに減らしました。IPC は 3,114 から 681、DMA-L は 13,687 から 7,265 になりました。
+- 以前の表の合計 23,377 には、コアの制御部と DMA-L が入っておらず、UART0 も 64 B の FIFO として数えていました。
+- MCULINK と UART0 の FIFO は、合わせて SSRAM 49,152 bit を使い、容量を超えます。BSRAM に移す必要があります。
+- 部品をつなぐ回路、クロック生成、Gowin EDA での合成、最大動作周波数、実機での動作は【未測定】です。
 
 ## ディレクトリ構成
 
@@ -43,9 +51,9 @@
   - `tjs_tn20k_board_top.v`（**Gowin EDA 実機合成トップ**：rPLL・IOBUF・GW2AR-18 内蔵 SDRAM マジックポート接続）
   - `tjs_tn20k_clk_rst.v`（27→54 MHz `rPLL`［VCO=864 MHz］＋180°位相 `O_sdram_clk`＋リセット同期）
   - `tjs_wb_sdram_32b.v`（**オープンソース合成可能 64Mbit 32bit 内蔵 SDRAM Wishbone B4 コントローラ**、CL=2・Auto-Precharge・14.4µs リフレッシュ）
-  - `tjs_tn20k_soc_top.v`, `tjs_wb_xbar.v`, `tjs_wb_smp_ipc.v`, `tjs_wb_intc.v`, `tjs_wb_dmal_16ch.v`, `tjs_wb_mculink.v`, `tjs_wb_uart.v`, `tjs_wb_gpio.v`, `tjs_wb_qspi.v`, `tjs_wb_swd_bridge.v`, `tjs_wb_sram.v`
+  - `tjs_tn20k_soc_top.v`, `tjs_wb_xbar.v`, `tjs_wb_smp_ipc.v`, `tjs_wb_intc.v`, `tjs_wb_dmal_8ch.v`, `tjs_wb_mculink.v`, `tjs_wb_uart.v`, `tjs_wb_gpio.v`, `tjs_wb_qspi.v`, `tjs_wb_swd_bridge.v`, `tjs_wb_sram.v`
 - `gowin/`：`tang_nano_20k.cst`（51 ピン 1 対 1 検証済）, `tang_nano_20k.sdc`, `build_tn20k.tcl`（`gw_sh` 一発合成スクリプト）
-- `tb/`：`sdram_32b_model.v`（32bit SDRAM チップモデル）, `tb_tjs_tn20k_soc.v`（Test 1〜18、59項目）, `tb_tjs_tn20k_boot.v`（BootROM QSPI→DMA-L→SDRAM→自動起動 End-to-End 検証）
+- `tb/`：`sdram_32b_model.v`（32bit SDRAM チップモデル）, `tb_tjs_tn20k_soc.v`（Test 1〜18、65項目）, `tb_tjs_tn20k_boot.v`（BootROM QSPI→DMA-L→SDRAM→自動起動 End-to-End 検証）
 
 ## シミュレーション＆実機ビルド手順
 
@@ -65,7 +73,7 @@ gw_sh gowin/build_tn20k.tcl
 python3 tools/tjs_uart_boot.py --port /dev/ttyUSB1 --file firmware/tjsbeatos_tn20k_demo/boot_demo.tjs
 ```
 
-- `firmware/tjsbeatos_tn20k_kernel/`：**完全版実機ブート可能 `TJSBEATOS` プリエンプティブ・カーネルイメージ**（`tjsbeatos_tn20k.tjs` / `.bin` / `_flash.hex` / `.lst`：複数タスク・Beat タイマ `IRQ0` プリエンプション・優先度継承・22ピン 4 相 MCULINK CRC-16 `CON_WRITE`/`BLK_READ`・`IRQ5` ドアベル＆メールボックス）。
+- `firmware/tjsbeatos_tn20k_kernel/`：**完全版実機ブート可能 `TJSBEATOS` プリエンプティブ・カーネルイメージ**（`tjsbeatos_tn20k.tjs` / `.bin` / `_flash.hex` / `.lst`：複数タスク・Beat タイマ `IRQ0` プリエンプション・優先度継承・22ピン 4 相 MCULINK CRC-16 `CON_WRITE`/`BLK_READ`・`IRQ5` ソフト割り込み＆共有 SRAM のメッセージ）。
 - `tb/tb_tjs_tn20k_os_boot.v`：コールドブート（BootROM → QSPI → DMA-L → 32bit SDRAM → `TJSBEATOS` プリエンプティブ・カーネル＋22ピン 4 相 RP2350B 応答モデル）一括検証テストベンチ。
 
 ```sh
@@ -81,7 +89,7 @@ python3 tools/tjs_uart_boot.py --port /dev/ttyUSB1 --file firmware/tjsbeatos_tn2
 - `tools/tjs_pack_qspi.py`：QSPI NOR Flash（`0x100000` ユーザパーティション／ビットストリーム結合）パッカー＆CRC-32 検証ツール。
 
 - `sim/tn20k_sim.c`：**高速 C99 実機レジスタ準拠 Tang Nano 20K（1コア）＋RP2350B MCULINK エミュレータ**（実 `bootrom.hex` からの QSPI/UART コールドブート・対話実行 `-i` / スクリプト入力 `--rx` 対応）。
-- `firmware/tjssh_tn20k/`：**対話型 `TJSBEATOS` ハードウェアモニタ＆シェル**（`tjssh_tn20k.tjs`：`h` ヘルプ / `i` ライブ HW 情報 / `p` RP2350B PING / `b` RP2350B BLK0 読込 / `u` ドアベル・メールボックス経由の UGR+TRIT.LEN / `l` LED・3値 GPIO / `q` 協調終了）。
+- `firmware/tjssh_tn20k/`：**対話型 `TJSBEATOS` ハードウェアモニタ＆シェル**（`tjssh_tn20k.tjs`：`h` ヘルプ / `i` ライブ HW 情報 / `p` RP2350B PING / `b` RP2350B BLK0 読込 / `u` 共有 SRAM とソフト割り込み経由の UGR+TRIT.LEN / `l` LED・3値 GPIO / `q` 協調終了）。
 
 ```sh
 # 7. 高速 C99 実機エミュレータ (tn20k_sim) のビルド＆対話型シェル (tjssh) 実行
