@@ -39,22 +39,27 @@ sgtcc_mock: $(CORE) $(SGTCC) $(SGXHAL) $(MOCK)
 test: all
 	./tjsvm --test
 
-samples: all
+# The input/output library for programs in .tja: .include "tjsio.tja"
+build/tjsio.tja: sgtcc include/tjsio.h
+	@mkdir -p build
+	./sgtcc --lib -Iinclude include/tjsio.h -o $@
+
+samples: all build/tjsio.tja
 	@mkdir -p build_samples
-	@for f in samples/*.tja; do \
+	@set -e; for f in samples/*.tja; do \
 		base=$$(basename "$$f" .tja); \
-		./tjsas "$$f" -o "build_samples/$$base.tjs" -v; \
+		./tjsas -I build "$$f" -o "build_samples/$$base.tjs" -v; \
 		./tjsvm --stdio "build_samples/$$base.tjs"; \
 	done
 
 samples_c: all
 	@mkdir -p build_c
-	@for f in samples_c/*.c; do \
+	@set -e; for f in samples_c/*.c; do \
 		base=$$(basename "$$f" .c); \
 		echo "=== [C: $$base] ==="; \
 		./sgtcc -Iinclude "$$f" -o "build_c/$$base.tja" -v; \
 		./tjsas "build_c/$$base.tja" -o "build_c/$$base.tjs" -v; \
-		if [ "$$base" = "10_tn20k_baremetal" ]; then ./tjsdis --emit-tja "build_c/$$base.tjs" > /dev/null; else ./tjsvm --stdio "build_c/$$base.tjs"; fi; \
+		./tjsvm --stdio "build_c/$$base.tjs" || echo "  exit code $$?"; \
 	done
 
 clean:

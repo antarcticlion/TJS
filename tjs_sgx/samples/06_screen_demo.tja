@@ -1,42 +1,29 @@
-; 06_screen_demo.tja - sgnano 80x30 Screen I/O Mode Demo
+; 06_screen_demo.tja - 80x30 Screen Demo: control sequences for the terminal at UART0
 .name "screen_demo"
 .flags 1
-.lim 16
-.pol POL_TRAP
-
-.bdata
-title:  .ascii "+----------------------------------------------------------------------------+"
-banner: .ascii "|  TJS (Ternary Junction Streamer) v0.3 - sgnano RP2350B Screen Mode Demo   |"
-lbl1:   .ascii "1) Exact Gaussian Rational : (1/3 + 1/7i) / (2/5 - 3/11i) = "
-lbl2:   .ascii "2) Ternary Format          : "
-lbl3:   .ascii "3) Exact Decimal Expansion : "
-lbl4:   .ascii "4) Elapsed VM Time (ms)    : "
-nl:     .ascii "\n"
 
 .code
 main:
-    SYS SYS_CLS
+    ENTER 1
+    CALL tjs_cls
 
     LIT.S 2
     LIT.S 1
-    SYS SYS_LOCATE
-    LIT.S title
-    LIT.S title.len
-    SYS SYS_PUTS
+    CALL tjs_locate
+    LIT.W32 title
+    CALL tjs_puts
 
     LIT.S 2
     LIT.S 2
-    SYS SYS_LOCATE
-    LIT.S banner
-    LIT.S banner.len
-    SYS SYS_PUTS
+    CALL tjs_locate
+    LIT.W32 banner
+    CALL tjs_puts
 
     LIT.S 2
     LIT.S 3
-    SYS SYS_LOCATE
-    LIT.S title
-    LIT.S title.len
-    SYS SYS_PUTS
+    CALL tjs_locate
+    LIT.W32 title
+    CALL tjs_puts
 
     LIT.S 1/3+1/7i
     LIT.S 2/5-3/11i
@@ -45,45 +32,51 @@ main:
 
     LIT.S 4
     LIT.S 6
-    SYS SYS_LOCATE
-    LIT.S lbl1
-    LIT.S lbl1.len
-    SYS SYS_PUTS
+    CALL tjs_locate
+    LIT.W32 lbl1
+    CALL tjs_puts
     LOAD.L 0
     LIT.S FMT_EXACT
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
     LIT.S 4
     LIT.S 8
-    SYS SYS_LOCATE
-    LIT.S lbl2
-    LIT.S lbl2.len
-    SYS SYS_PUTS
+    CALL tjs_locate
+    LIT.W32 lbl2
+    CALL tjs_puts
     LOAD.L 0
     LIT.S FMT_TERNARY
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
     LIT.S 4
     LIT.S 10
-    SYS SYS_LOCATE
-    LIT.S lbl3
-    LIT.S lbl3.len
-    SYS SYS_PUTS
+    CALL tjs_locate
+    LIT.W32 lbl3
+    CALL tjs_puts
     LOAD.L 0
     LIT.S FMT_DEC
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
     LIT.S 4
     LIT.S 12
-    SYS SYS_LOCATE
-    LIT.S lbl4
-    LIT.S lbl4.len
-    SYS SYS_PUTS
-    SYS SYS_TIME_MS
+    CALL tjs_locate
+    LIT.W32 lbl4
+    CALL tjs_puts
+    CALL tjs_time_ms
     LIT.S FMT_EXACT
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
-    LIT.S nl
-    LIT.S nl.len
-    SYS SYS_PUTS
+    LIT.W32 nl
+    CALL tjs_puts
     HALT
+
+.include "tjsio.tja"
+
+.data
+title:  .asciiz "+----------------------------------------------------------------------------+"
+banner: .asciiz "|  TJS (Ternary Junction Streamer) v0.7 - ANSI Screen Demo on UART0          |"
+lbl1:   .asciiz "1) Exact Gaussian Rational : (1/3 + 1/7i) / (2/5 - 3/11i) = "
+lbl2:   .asciiz "2) Ternary Format          : "
+lbl3:   .asciiz "3) Exact Decimal Expansion : "
+lbl4:   .asciiz "4) Elapsed VM Time (ms)    : "
+nl:     .asciiz "\n"

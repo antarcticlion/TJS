@@ -43,7 +43,7 @@ static int g_fail = 0;
 static int run_tests(void) {
     g_pass = 0;
     g_fail = 0;
-    tjs_io_printf("=== TJS Core VM v0.6 Self-Test Suite ===\n\n");
+    tjs_io_printf("=== TJS Core VM v0.7 Self-Test Suite ===\n\n");
 
     tjs_io_printf("[Test 1] BCT 1-tribble full adder & trailing-zero trimming\n");
     {
@@ -231,35 +231,49 @@ static int run_tests(void) {
         free(vm);
     }
 
-    tjs_io_printf("[Test 7] V-Heap 2-space Semi-Space Copying GC stress test\n");
+    tjs_io_printf("[Test 7] V-Heap: memory image, TRAP_OOM, one address space\n");
     {
-        TjsConfig cfg;
-        tjs_config_default(&cfg);
-        cfg.vheap_half_size = 256;
+        TjsConfig cfg = { 0x10000u, 0x20008000u, 64u };
         TjsVm *vm = (TjsVm *)calloc(1, sizeof(TjsVm));
         TjsHal hal;
         tjs_io_make_vm_hal(&hal, TJS_IO_STDIO, false);
-        tjs_vm_init(vm, &cfg, &hal);
+        CHECK(tjs_vm_init(vm, &cfg, &hal) == TJS_OK, "small V-Heap");
 
-        TjsUgr anchor;
-        tjs_ugr_parse(&anchor, "1234567890123456789/9876543210987654321");
-        CHECK(tjs_vm_store_ugr(vm, &anchor, &vm->dmem[0]) == TJS_OK, "store anchor");
+        TjsUgr big, third, back;
+        TjsDesc d_big, d_third;
+        char s_a[128], s_b[128];
+        tjs_ugr_parse(&big, "1234567890123456789/9876543210987654321+5i");
+        tjs_ugr_parse(&third, "1/3");
+        CHECK(tjs_vm_store_ugr(vm, &big, &d_big) == TJS_OK && d_big.v_ptr == 0x20008000u, "a long value goes to the V-Heap");
+        CHECK(tjs_vm_store_ugr(vm, &third, &d_third) == TJS_OK && (d_third.flags & TJS_DESC_INLINE) != 0u, "1/3 is inline");
+        CHECK(vm->vheap_top - vm->vheap_base == d_big.byte_len && d_big.byte_len == tjs_ugr_stream_len(&big), "the V-Heap counts BCT bytes");
 
-        for (int i = 1; i <= 100; i++) {
-            TjsUgr dead;
-            tjs_ugr_from_i64(&dead, 1000000000LL + i, 2000000000LL + i, 3000000007LL);
-            TjsDesc tmp;
-            CHECK(tjs_vm_store_ugr(vm, &dead, &tmp) == TJS_OK, "alloc dead UGR");
+        /* The program reads the BCT stream at v_ptr, and a copy of it elsewhere is the same value */
+        uint8_t bct[128];
+        size_t len = 0;
+        tjs_ugr_encode_stream(&big, bct, sizeof(bct), &len);
+        int same = 1;
+        for (uint32_t i = 0; i < len; i++) {
+            if (tjs_vm_rd8(vm, d_big.v_ptr + i) != bct[i]) same = 0;
+            vm->sram[0x100u + i] = bct[i];
         }
+        CHECK(same, "V-Heap memory holds the BCT stream");
+        d_big.v_ptr = TJS_SRAM_BASE + 0x100u;
+        CHECK(tjs_vm_load_ugr(vm, &d_big, &back) == TJS_OK, "value from SRAM");
+        tjs_ugr_format(&big, 0, s_a, sizeof(s_a));
+        tjs_ugr_format(&back, 0, s_b, sizeof(s_b));
+        CHECK(strcmp(s_a, s_b) == 0, "the same value");
 
-        TjsUgr reloaded;
-        CHECK(tjs_vm_load_ugr(vm, &vm->dmem[0], &reloaded) == TJS_OK, "reload anchor");
-        char s_a[128], s_r[128];
-        tjs_ugr_format(&anchor, 0, s_a, sizeof(s_a));
-        tjs_ugr_format(&reloaded, 0, s_r, sizeof(s_r));
-        CHECK(vm->gc_stats.collections >= 3, "GC cycles triggered");
-        CHECK(strcmp(s_a, s_r) == 0, "anchor survived GC");
+        TjsStatus st = TJS_OK;
+        for (int i = 0; i < 10 && st == TJS_OK; i++) st = tjs_vm_store_ugr(vm, &big, &d_big);
+        CHECK(st == TJS_ERR_OVERFLOW && vm->vheap_top <= vm->vheap_base + 64u, "V-Heap full");
 
+        /* SET.TH; then 1/0 enters bank 0 with cause 0xF1 */
+        static const uint8_t code[] = { 0x66, 0x04, 0x0C, 0x00, 0x00, 0x20, 0x6A, 0x01, 0x25, 0x24, 0x12, 0x2A,
+                                        0x6A, 0x12, 0x6A, 0x10, 0x2A };
+        tjs_vm_load_code_raw(vm, code, sizeof(code));
+        CHECK(tjs_vm_run(vm, 100) == TJS_OK && vm->halted && vm->last_trap == TJS_TRAP_DIV_ZERO, "trap handler ran");
+        CHECK(vm->sp == 2u && vm->dstack[0][0].v_ptr == 0xF1u && vm->dstack[0][1].v_ptr == TJS_SDRAM_BASE + 10u, "cause and EPC");
         tjs_vm_free(vm);
         free(vm);
     }
@@ -331,33 +345,33 @@ static int run_tests(void) {
 
         CodeBuf *cb = (CodeBuf *)calloc(1, sizeof(CodeBuf));
         if (cb) {
-            TjsUgr two; tjs_ugr_from_i64(&two, 2, 0, 1);
-            cb_lit_ugr(cb, &two);
-            cb_u8(cb, OP2_SYS_LIMGC); cb_u8(cb, 0x2Au);
-
-            cb_u8(cb, OP_LIT_S);
-            size_t th_patch = cb->len;
-            cb_u8(cb, 0x40); cb_u8(cb, 0x00);
-            cb_u8(cb, OP2_SYS_TRAP); cb_u8(cb, 0x01u);
-
-            TjsUgr f31, f37;
+            TjsUgr two, sixteen, f31, f37;
+            tjs_ugr_from_i64(&two, 2, 0, 1);
+            tjs_ugr_from_i64(&sixteen, 16, 0, 1);
             tjs_ugr_from_i64(&f31, 1, 0, 31);
             tjs_ugr_from_i64(&f37, 1, 0, 37);
+            cb_u8(cb, OP2_LIT_EXT); cb_u8(cb, 0x04u); /* LIT.W32 handler */
+            size_t th = cb->len;
+            for (int i = 0; i < 4; i++) cb_u8(cb, 0u);
+            cb_u8(cb, OP2_SYS_TRAP); cb_u8(cb, 0x01u); /* SET.TH */
+            cb_lit_ugr(cb, &two);
+            cb_u8(cb, OP2_SYS_LIMGC); cb_u8(cb, 0x2Au); /* SET.LIM */
+            /* The program runs in bank 1: CTX.SET.EPC, CTX.SET.SP, RET.TRAP */
+            cb_u8(cb, OP2_LIT_EXT); cb_u8(cb, 0x04u);
+            size_t mp = cb->len;
+            for (int i = 0; i < 4; i++) cb_u8(cb, 0u);
+            cb_u8(cb, OP2_SYS_TRAP); cb_u8(cb, 0x20u);
+            cb_u8(cb, OP2_LIT_EXT); cb_u8(cb, 0x04u); cb_u8(cb, 0u); cb_u8(cb, 0u); cb_u8(cb, 0x10u); cb_u8(cb, 0u);
+            cb_u8(cb, OP2_SYS_TRAP); cb_u8(cb, 0x21u);
+            cb_u8(cb, OP2_SYS_TRAP); cb_u8(cb, 0x29u);
+            cb->buf[mp] = (uint8_t)cb->len; cb->buf[mp + 3u] = 0x20u;
             cb_lit_ugr(cb, &f31);
             cb_lit_ugr(cb, &f37);
             cb_u8(cb, OP_ADD);
             cb_u8(cb, OP_HALT);
-
-            size_t hpc = cb->len;
-            TjsInt hp; tjs_int_from_i64(&hp, (int64_t)hpc);
-            uint8_t trib[4] = { 0 };
-            CHECK(tjs_int_to_tribbles(&hp, trib) == 2, "handler_pc 2B");
-            cb->buf[th_patch]     = (uint8_t)(TJS_TAG_CONT | trib[0]);
-            cb->buf[th_patch + 1] = (uint8_t)(TJS_TAG_END  | trib[1]);
-
-            cb_u8(cb, OP_DROP);
-            cb_lit_ugr(cb, &two);
-            cb_u8(cb, OP2_SYS_LIMGC); cb_u8(cb, 0x29u);
+            cb->buf[th] = (uint8_t)cb->len; cb->buf[th + 3u] = 0x20u;
+            cb_lit_ugr(cb, &sixteen);                   /* handler: SET.LIM 16 and try again */
+            cb_u8(cb, OP2_SYS_LIMGC); cb_u8(cb, 0x2Au);
             cb_u8(cb, OP2_SYS_TRAP);  cb_u8(cb, 0x29u);
 
             TjsVm *vm = (TjsVm *)calloc(1, sizeof(TjsVm));
@@ -369,7 +383,7 @@ static int run_tests(void) {
             CHECK(st == TJS_OK && vm->halted, "trap recovery completed");
             CHECK(vm->last_trap == TJS_TRAP_DIGIT_LIMIT, "TRAP_DIGIT_LIMIT raised");
             TjsUgr out_u;
-            CHECK(tjs_vm_pop_ugr(vm, &out_u) == TJS_OK, "pop recovered result");
+            CHECK(vm->bank == 1u && tjs_vm_pop_ugr(vm, &out_u) == TJS_OK, "pop recovered result");
             tjs_ugr_format(&out_u, 0, sz, sizeof(sz));
             CHECK(strcmp(sz, "68/1147") == 0, "exact 68/1147 recovered");
 
@@ -416,7 +430,7 @@ static int run_tests(void) {
         }
     }
 
-    tjs_io_printf("[Test 11] v0.6: Theory v1.0 Frozen Semantics (THY-001..THY-009)\n");
+    tjs_io_printf("[Test 11] Theory v1.0 Frozen Semantics (THY-001..THY-009)\n");
     {
         /* THY-001: Bochvar strict NaN trit (2'b11) propagation across ALL TLA ops */
         TjsInt raw_nan, v_neg, v_zero, v_pos, t_out;
@@ -532,7 +546,7 @@ static int run_tests(void) {
         }
     }
 
-    tjs_io_printf("[Test 12] ISA v0.6: ADD3, absorption law, rounding budget, version check\n");
+    tjs_io_printf("[Test 12] ADD3, absorption law, rounding budget, version check\n");
     {
         TjsInt t[3], r, s, nan1;
         for (int i = 0; i < 3; i++) tjs_int_from_i64(&t[i], i - 1);
@@ -585,11 +599,11 @@ static int run_tests(void) {
         TjsHeader h, h2; uint8_t raw[TJS_HEADER_SIZE];
         tjs_header_init_default(&h);
         tjs_header_encode(&h, raw);
-        CHECK(tjs_header_decode(raw, &h2) == TJS_OK && h2.isa_major == 0 && h2.isa_minor == 6, "header is ISA v0.6");
-        raw[0x07] = 5;
-        CHECK(tjs_header_decode(raw, &h2) == TJS_ERR_VERSION, "ISA v0.5 header rejected");
-        raw[0x07] = 6; raw[0x06] = 1;
-        CHECK(tjs_header_decode(raw, &h2) == TJS_ERR_VERSION, "ISA v1.6 header rejected");
+        CHECK(tjs_header_decode(raw, &h2) == TJS_OK && h2.isa_major == 0 && h2.isa_minor == 7, "header is ISA v0.7");
+        raw[0x07] = 6;
+        CHECK(tjs_header_decode(raw, &h2) == TJS_ERR_VERSION, "ISA v0.6 header rejected");
+        raw[0x07] = 7; raw[0x06] = 1;
+        CHECK(tjs_header_decode(raw, &h2) == TJS_ERR_VERSION, "ISA v1.7 header rejected");
     }
 
     tjs_io_printf("\n=== Result: %d PASSED, %d FAILED ===\n", g_pass, g_fail);
@@ -597,9 +611,9 @@ static int run_tests(void) {
     return (g_fail == 0) ? 0 : 1;
 }
 
-static void print_tos_inspect(const TjsVm *vm) {
+static void print_tos_inspect(TjsVm *vm) {
     if (vm->sp == 0) { tjs_io_printf("  (stack empty)\n"); return; }
-    const TjsDesc *d = &vm->dstack[vm->sp - 1];
+    const TjsDesc *d = &vm->dstack[vm->bank][vm->sp - 1u];
     TjsUgr u;
     tjs_vm_load_ugr(vm, d, &u);
     uint8_t sbuf[TJS_UGR_MAX_STREAM];
@@ -619,6 +633,16 @@ static void print_tos_inspect(const TjsVm *vm) {
     tjs_io_printf("    Stream : "); print_hex(sbuf, slen); tjs_io_printf("\n");
 }
 
+/* Runs one instruction on the stack of the playground. A digit limit, for example, leaves the operands there. */
+static void repl_op(TjsVm *vm, uint8_t b0, uint8_t b1) {
+    vm->sram[0] = b0; vm->sram[1] = b1;
+    vm->pc = TJS_SRAM_BASE;
+    vm->halted = false;
+    vm->last_trap = TJS_TRAP_NONE;
+    (void)tjs_vm_step(vm);
+    if (vm->last_trap != TJS_TRAP_NONE) tjs_io_printf("  [TRAP] %s\n", tjs_trap_name(vm->last_trap));
+}
+
 static int run_repl(void) {
     TjsVm *vm = (TjsVm *)calloc(1, sizeof(TjsVm));
     if (!vm) return 1;
@@ -626,10 +650,10 @@ static int run_repl(void) {
     tjs_io_make_vm_hal(&hal, TJS_IO_STDIO, false);
     if (tjs_vm_init(vm, NULL, &hal) != TJS_OK) { free(vm); return 1; }
 
-    tjs_io_printf("TJS Core VM v0.6 Interactive RPN Playground\n");
+    tjs_io_printf("TJS Core VM v0.7 Interactive RPN Playground\n");
     tjs_io_printf("Ops: + - * / mod neg conj inv norm2 abs gcd re im num den dup swap drop cmp\n");
     tjs_io_printf("     tmin tmax tmul tcons tdetp tdetn shl shr roundn roundt roundq\n");
-    tjs_io_printf("     lim <B> | pol <-1|0|1|2> | gc | stack | quit\n\n");
+    tjs_io_printf("     lim <B> | pol <-1|0|1|2> | stack | quit\n\n");
 
     char line[512];
     for (;;) {
@@ -643,22 +667,16 @@ static int run_repl(void) {
             if (strcmp(tok, "quit") == 0 || strcmp(tok, "q") == 0) {
                 tjs_vm_free(vm); free(vm); return 0;
             } else if (strcmp(tok, "stack") == 0) {
-                tjs_io_printf("  Depth=%u, V-Heap=%u/%uB, GCs=%u, lim=%uB, pol=%d\n",
-                              vm->sp, vm->vheap_top, vm->vheap_half_size,
-                              vm->gc_stats.collections, vm->alu_limit_bytes, (int)vm->ovf_policy);
+                tjs_io_printf("  Depth=%u, V-Heap=%u/%uB, lim=%uB, pol=%d\n", vm->sp, (unsigned)(vm->vheap_top - vm->vheap_base),
+                              (unsigned)vm->vheap_size, vm->alu_limit_bytes, (int)vm->ovf_policy);
                 for (uint32_t i = 0; i < vm->sp; i++) {
+                    const TjsDesc *d = &vm->dstack[vm->bank][i];
                     TjsUgr u;
-                    tjs_vm_load_ugr(vm, &vm->dstack[i], &u);
+                    tjs_vm_load_ugr(vm, d, &u);
                     char s[256];
                     tjs_ugr_format(&u, 0, s, sizeof(s));
-                    tjs_io_printf("    [%u] %s (%uB %s)\n", i, s, vm->dstack[i].byte_len,
-                                  (vm->dstack[i].flags & TJS_DESC_INLINE) ? "INL" : "HEAP");
+                    tjs_io_printf("    [%u] %s (%uB %s)\n", (unsigned)i, s, d->byte_len, (d->flags & TJS_DESC_INLINE) ? "INL" : "HEAP");
                 }
-            } else if (strcmp(tok, "gc") == 0) {
-                tjs_vm_gc(vm);
-                tjs_io_printf("  [GC] runs=%u live=%uB reclaimed=%uB\n",
-                              vm->gc_stats.collections, vm->gc_stats.last_live_bytes,
-                              vm->gc_stats.last_reclaimed_bytes);
             } else if (strcmp(tok, "lim") == 0) {
                 tok = strtok(NULL, " \t\r\n");
                 if (tok) {
@@ -678,9 +696,7 @@ static int run_repl(void) {
                 }
             } else if (strcmp(tok, "dup") == 0 || strcmp(tok, "drop") == 0 || strcmp(tok, "swap") == 0) {
                 uint8_t op = (tok[0] == 'd' && tok[1] == 'u') ? OP_DUP : (tok[0] == 'd' ? OP_DROP : OP_SWAP);
-                vm->code = &op; vm->code_size = 1; vm->pc = 0; vm->halted = false;
-                tjs_vm_step(vm);
-                vm->code = NULL; vm->code_size = 0;
+                repl_op(vm, op, 0u);
             } else if (strcmp(tok, "+") == 0 || strcmp(tok, "-") == 0 ||
                        strcmp(tok, "*") == 0 || strcmp(tok, "/") == 0 ||
                        strcmp(tok, "mod") == 0 || strcmp(tok, "cmp") == 0 ||
@@ -698,11 +714,7 @@ static int run_repl(void) {
                 else if (strcmp(tok, "tmul") == 0) op = OP_TLA_MUL;
                 else if (strcmp(tok, "neg") == 0) op = OP_NEG;
 
-                vm->code = &op; vm->code_size = 1; vm->pc = 0; vm->halted = false;
-                vm->last_trap = TJS_TRAP_NONE;
-                TjsStatus st = tjs_vm_step(vm);
-                vm->code = NULL; vm->code_size = 0;
-                if (st != TJS_OK) tjs_io_printf("  [TRAP] %s\n", tjs_trap_name(vm->last_trap));
+                repl_op(vm, op, 0u);
             } else if (strcmp(tok, "conj") == 0 || strcmp(tok, "inv") == 0 ||
                        strcmp(tok, "norm2") == 0 || strcmp(tok, "re") == 0 ||
                        strcmp(tok, "im") == 0 || strcmp(tok, "num") == 0 ||
@@ -732,15 +744,11 @@ static int run_repl(void) {
                 else if (strcmp(tok, "gcd") == 0)   { ops[0] = OP2_ARITH_EXT; ops[1] = 0x05u; }
                 else if (strcmp(tok, "abs") == 0)   { ops[0] = OP2_UGR_UNARY; ops[1] = 0x06u; }
 
-                vm->code = ops; vm->code_size = 2; vm->pc = 0; vm->halted = false;
-                vm->last_trap = TJS_TRAP_NONE;
-                TjsStatus st = tjs_vm_step(vm);
-                vm->code = NULL; vm->code_size = 0;
-                if (st != TJS_OK) tjs_io_printf("  [TRAP] %s\n", tjs_trap_name(vm->last_trap));
+                repl_op(vm, ops[0], ops[1]);
             } else {
                 TjsUgr u;
                 if (tjs_ugr_parse(&u, tok) == TJS_OK) {
-                    tjs_vm_push_ugr(vm, &u);
+                    if (tjs_vm_push_ugr(vm, &u) != TJS_OK) tjs_io_printf("  [ERR] stack or V-Heap full\n");
                 } else {
                     tjs_io_printf("  [ERR] unknown token or invalid UGR: '%s'\n", tok);
                 }
@@ -785,10 +793,8 @@ static int show_info(const char *path) {
     tjs_io_printf("  ISA       : v%u.%u | Header: %uB | Flags: 0x%08X%s\n",
                   hdr.isa_major, hdr.isa_minor, hdr.header_size, hdr.flags,
                   (hdr.flags & 1u) ? " [SCREEN_HINT]" : "");
-    tjs_io_printf("  Entry PC  : 0x%04X | ALU Limit: %uB (%u trits) | Policy: %d\n",
-                  hdr.entry_off, hdr.default_lim, hdr.default_lim * 3u, (int)hdr.default_pol);
-    tjs_io_printf("  Sections  : code=%uB, bdata=%uB, ddata=%u (%uB), symtab=%uB\n",
-                  hdr.code_size, hdr.bdata_size, hdr.ddata_count, hdr.ddata_size, hdr.symtab_size);
+    tjs_io_printf("  Image     : %u B at 0x%08X | Entry PC: 0x%08X | Symbols: %u B\n", (unsigned)hdr.code_size, TJS_SDRAM_BASE,
+                  (unsigned)(TJS_SDRAM_BASE + hdr.entry_off), (unsigned)hdr.symtab_size);
     tjs_io_flush();
     free(blob);
     return 0;
@@ -823,14 +829,6 @@ static int run_file(const char *path, TjsIoMode req_mode, bool show_panel, bool 
     TjsIoMode mode = tjs_io_resolve_mode(req_mode, hdr.flags);
     tjs_io_enter_vm_mode(mode, show_panel, hdr.prog_name);
 
-    TjsConfig cfg;
-    tjs_config_default(&cfg);
-    if (hdr.vheap_size   > 0) cfg.vheap_half_size = hdr.vheap_size;
-    if (hdr.dmem_cells   > 0) cfg.dmem_cells      = hdr.dmem_cells;
-    if (hdr.bmem_size    > 0) cfg.bmem_size       = hdr.bmem_size;
-    if (hdr.dstack_depth > 0) cfg.dstack_depth    = hdr.dstack_depth;
-    if (hdr.rstack_depth > 0) cfg.rstack_depth    = hdr.rstack_depth;
-
     TjsVm *vm = (TjsVm *)calloc(1, sizeof(TjsVm));
     if (!vm) {
         tjs_io_leave_vm_mode(mode, false);
@@ -841,9 +839,9 @@ static int run_file(const char *path, TjsIoMode req_mode, bool show_panel, bool 
 
     TjsHal hal;
     tjs_io_make_vm_hal(&hal, mode, show_panel);
-    if (tjs_vm_init(vm, &cfg, &hal) != TJS_OK) {
+    if (tjs_vm_init(vm, NULL, &hal) != TJS_OK) {
         tjs_io_leave_vm_mode(mode, false);
-        tjs_io_eprintf("tjsvm: failed to allocate VM arenas\n");
+        tjs_io_eprintf("tjsvm: out of memory allocating the SDRAM\n");
         free(vm);
         free(blob);
         return 1;
@@ -864,16 +862,14 @@ static int run_file(const char *path, TjsIoMode req_mode, bool show_panel, bool 
     uint32_t elapsed = tjs_io_time_ms() - t0;
 
     if (st == TJS_ERR_CANCELED) {
-        tjs_io_eprintf("\n[TJS VM] Stopped by user request at PC=0x%04X\n", vm->pc);
+        tjs_io_eprintf("\n[TJS VM] Stopped by user request at PC=0x%08X\n", (unsigned)vm->pc);
     } else if (st != TJS_OK) {
-        tjs_io_eprintf("\n[TJS VM TRAP] %s at PC=0x%04X\n", tjs_trap_name(vm->last_trap), vm->pc);
+        tjs_io_eprintf("\n[TJS VM TRAP] %s at PC=0x%08X\n", tjs_trap_name(vm->last_trap), (unsigned)vm->pc0);
     }
 
     if (show_stats) {
-        tjs_io_eprintf("\n[TJS stats] insns=%llu | time=%ums | inline=%u heap=%u | GCs=%u | exit=%d\n",
-                       (unsigned long long)vm->insn_count, (unsigned)elapsed,
-                       vm->gc_stats.inline_allocs, vm->gc_stats.heap_allocs,
-                       vm->gc_stats.collections, vm->exit_code);
+        tjs_io_eprintf("\n[TJS stats] insns=%llu | time=%ums | V-Heap=%u/%uB | exit=%d\n", (unsigned long long)vm->insn_count, (unsigned)elapsed,
+                       (unsigned)(vm->vheap_top - vm->vheap_base), (unsigned)vm->vheap_size, (int)vm->exit_code);
     }
 
     int rc = vm->exit_code;
@@ -886,7 +882,7 @@ static int run_file(const char *path, TjsIoMode req_mode, bool show_panel, bool 
 }
 
 static void print_usage(const char *prog) {
-    tjs_io_printf("TJS (Ternary Junction Streamer) VM v0.6\n");
+    tjs_io_printf("TJS (Ternary Junction Streamer) VM v0.7\n");
     tjs_io_printf("Usage:\n");
     tjs_io_printf("  %s [options] <prog.tjs>   Execute a .tjs binary (256-byte header)\n", prog);
     tjs_io_printf("  %s --repl                 Interactive UGR/TLA RPN playground\n", prog);

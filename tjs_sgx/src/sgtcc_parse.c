@@ -14,10 +14,11 @@ Compiler *sgtcc_create(void) {
     cc->nodes      = (AstNode *)calloc(SGTCC_MAX_NODES, sizeof(AstNode));
     cc->strs       = (StrPoolEntry *)calloc(SGTCC_MAX_STRS, sizeof(StrPoolEntry));
     cc->ginit_pool = (TjsUgr *)calloc(SGTCC_MAX_GINITS, sizeof(TjsUgr));
+    cc->ginit_str  = (int16_t *)calloc(SGTCC_MAX_GINITS, sizeof(int16_t));
     cc->funcs      = (FuncDef *)calloc(SGTCC_MAX_FUNCS, sizeof(FuncDef));
     cc->out        = (char *)malloc(SGTCC_OUT_CAP);
     if (!cc->macros || !cc->tokens || !cc->nodes || !cc->strs ||
-        !cc->ginit_pool || !cc->funcs || !cc->out) {
+        !cc->ginit_pool || !cc->ginit_str || !cc->funcs || !cc->out) {
         sgtcc_destroy(cc);
         return NULL;
     }
@@ -36,6 +37,7 @@ void sgtcc_destroy(Compiler *cc) {
     free(cc->nodes);
     free(cc->strs);
     free(cc->ginit_pool);
+    free(cc->ginit_str);
     free(cc->funcs);
     free(cc->out);
     free(cc);
@@ -174,6 +176,7 @@ static TokKind lookup_keyword(const char *s) {
         { "int16_t",  TK_I16 },      { "uint16_t", TK_U16 },
         { "int32_t",  TK_I32 },      { "uint32_t", TK_U32 },
         { "int64_t",  TK_I64 },      { "uint64_t", TK_U64 },
+        { "w32",      TK_W32 },
         { "if",       TK_IF },       { "else",     TK_ELSE },
         { "while",    TK_WHILE },    { "do",       TK_DO },
         { "for",      TK_FOR },      { "break",    TK_BREAK },
@@ -259,7 +262,7 @@ static void handle_pragma(Compiler *cc, const char *rest, int line) {
 static bool is_virtual_header(const char *hdr) {
     return (strcmp(hdr, "stdint.h") == 0 || strcmp(hdr, "stdbool.h") == 0 ||
             strcmp(hdr, "stddef.h") == 0 || strcmp(hdr, "tla.h") == 0 ||
-            strcmp(hdr, "ugr.h") == 0    || strcmp(hdr, "tjsio.h") == 0);
+            strcmp(hdr, "ugr.h") == 0);
 }
 
 static bool try_read_include(Compiler *cc, const char *hdr, bool is_angle,
@@ -845,7 +848,7 @@ static bool is_type_tok(const Compiler *cc, const Token *tk) {
         k == TK_CHAR || k == TK_SIGNED || k == TK_UNSIGNED || k == TK_BOOL ||
         k == TK_FLOAT || k == TK_DOUBLE || k == TK_COMPLEX || k == TK_TRIT ||
         k == TK_UGR || k == TK_CONST || k == TK_STATIC || k == TK_TRAP_QUAL ||
-        k == TK_STRUCT || (k >= TK_I8 && k <= TK_U64)) return true;
+        k == TK_STRUCT || (k >= TK_I8 && k <= TK_W32)) return true;
     if (k == TK_IDENT && find_typedef(cc, tk->text) != NULL) return true;
     return false;
 }
@@ -950,7 +953,7 @@ static CType parse_type(Compiler *cc, bool *out_is_trap) {
         if (k == TK_UGR || k == TK_FLOAT || k == TK_DOUBLE || k == TK_COMPLEX) {
             ty.base = TY_UGR; saw_base = true; advance(cc); continue;
         }
-        if (k >= TK_I8 && k <= TK_U64) {
+        if (k >= TK_I8 && k <= TK_W32) {
             ty.base = (BaseType)(TY_I8 + (k - TK_I8));
             saw_base = true; advance(cc); continue;
         }
@@ -966,13 +969,23 @@ static CType parse_type(Compiler *cc, bool *out_is_trap) {
     return ty;
 }
 
-static CType usual_arith_type(CType a, CType b) {
+/* Integers of 8 and 16 bits are calculated as int */
+static CType promote(CType t) {
+    if (!ctype_is_ptr_or_arr(t) && ctype_is_fixed(t) && ctype_bit_width(t) < 32) t.base = TY_INT;
+    return t;
+}
+
+CType sgtcc_usual_type(CType a, CType b) {
+    a = promote(a);
+    b = promote(b);
     if (ctype_is_ptr_or_arr(a)) return a;
     if (ctype_is_ptr_or_arr(b)) return b;
     if (a.base == TY_UGR || b.base == TY_UGR) {
         CType u = { TY_UGR, 0, -1, 0 };
         return u;
     }
+    if (a.base == TY_W32) return a;
+    if (b.base == TY_W32) return b;
     if (ctype_is_fixed(a) && ctype_is_fixed(b)) {
         int wa = ctype_bit_width(a), wb = ctype_bit_width(b);
         if (wa > wb) return a;
@@ -1018,13 +1031,13 @@ static int fold_unary(Compiler *cc, int op, int child, int line) {
         ct.ptr_depth++;
         cc->nodes[id].ty = ct;
     } else {
-        cc->nodes[id].ty = cc->nodes[child].ty;
+        cc->nodes[id].ty = promote(cc->nodes[child].ty);
     }
     return id;
 }
 
 static int fold_binary(Compiler *cc, TokKind op, int lhs, int rhs, int line) {
-    CType rt = usual_arith_type(cc->nodes[lhs].ty, cc->nodes[rhs].ty);
+    CType rt = op == TK_SHL || op == TK_SHR ? promote(cc->nodes[lhs].ty) : sgtcc_usual_type(cc->nodes[lhs].ty, cc->nodes[rhs].ty);
 
     if (is_const_num(cc, lhs) && is_const_num(cc, rhs) &&
         (op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH)) {
@@ -1068,43 +1081,20 @@ static int fold_binary(Compiler *cc, TokKind op, int lhs, int rhs, int line) {
     } else if (op == TK_EQ || op == TK_NE || op == TK_LT || op == TK_LE ||
                op == TK_GT || op == TK_GE || op == TK_LAND || op == TK_LOR) {
         cc->nodes[id].ty.base = TY_INT;
+    } else if (op == TK_MINUS && ctype_is_ptr_or_arr(cc->nodes[lhs].ty) && ctype_is_ptr_or_arr(cc->nodes[rhs].ty)) {
+        cc->nodes[id].ty.base = TY_INT;
     } else {
         cc->nodes[id].ty = rt;
+        cc->nodes[id].ty.ptr_depth = (uint8_t)(rt.ptr_depth + (rt.arr_len > 0)); /* array + int is a pointer */
+        cc->nodes[id].ty.arr_len = 0;
     }
     return id;
 }
 
 static CType intrinsic_ret_type(const char *name) {
-    CType u = { TY_UGR,  0, -1, 0 };
-    CType t = { TY_TRIT, 0, -1, 0 };
-    CType i = { TY_INT,  0, -1, 0 };
-    CType v = { TY_VOID, 0, -1, 0 };
-
-    if (strcmp(name, "ugr_re") == 0 || strcmp(name, "ugr_im") == 0 ||
-        strcmp(name, "ugr_num") == 0 || strcmp(name, "ugr_den") == 0 ||
-        strcmp(name, "ugr_conj") == 0 || strcmp(name, "ugr_norm2") == 0 ||
-        strcmp(name, "ugr_inv") == 0 || strcmp(name, "ugr_abs") == 0 ||
-        strcmp(name, "ugr_pack") == 0 || strcmp(name, "ugr_gcd") == 0 ||
-        strcmp(name, "ugr_round_n") == 0 || strcmp(name, "ugr_round_t") == 0 ||
-        strcmp(name, "ugr_round_q") == 0 || strcmp(name, "tjs_get_ugr") == 0 || strcmp(name, "ugr_err") == 0) return u;
-
-    if (strcmp(name, "ugr_sgn") == 0 || strcmp(name, "ugr_is_err") == 0 ||
-        strcmp(name, "ugr_is_zero") == 0 || strcmp(name, "ugr_is_int") == 0 ||
-        strcmp(name, "ugr_is_real") == 0) return t;
-
-    if (strcmp(name, "tjs_putc") == 0 || strcmp(name, "tjs_puts") == 0 ||
-        strcmp(name, "tjs_put_ugr") == 0 || strcmp(name, "tjs_cls") == 0 ||
-        strcmp(name, "tjs_locate") == 0 || strcmp(name, "tjs_exit") == 0 ||
-        strcmp(name, "tjs_set_limit") == 0 || strcmp(name, "tjs_set_policy") == 0 ||
-        strcmp(name, "tjs_set_trap_handler") == 0 || strcmp(name, "tjs_trap") == 0 ||
-        strcmp(name, "tjs_gc_run") == 0 ||
-        strcmp(name, "tjs_mmio_wr32") == 0 || strcmp(name, "tjs_mmio_wr8") == 0 ||
-        strcmp(name, "tjs_irq_dis") == 0 || strcmp(name, "tjs_irq_en") == 0 ||
-        strcmp(name, "tjs_ret_trap") == 0 || strcmp(name, "tjs_sys_call") == 0 ||
-        strcmp(name, "tjs_ctx_set_epc") == 0 || strcmp(name, "tjs_ctx_set_sp") == 0 ||
-        strcmp(name, "tjs_ctx_set_ret") == 0 || strcmp(name, "tjs_halt") == 0) return v;
-
-    return i;
+    const Intrinsic *in = sgtcc_find_intrinsic(name);
+    CType t = { in ? in->ret : TY_INT, 0, -1, 0 };
+    return t;
 }
 
 static int parse_primary(Compiler *cc) {
@@ -1178,7 +1168,7 @@ static int parse_primary(Compiler *cc) {
         if (fn) {
             int id = sgtcc_new_node(cc, ND_FUNC_REF, line);
             snprintf(cc->nodes[id].name, sizeof(cc->nodes[id].name), "%s", name);
-            cc->nodes[id].ty.base = TY_INT;
+            cc->nodes[id].ty.base = TY_W32;
             return id;
         }
 
@@ -1397,7 +1387,7 @@ static int parse_ternary(Compiler *cc) {
         cc->nodes[id].a  = node;
         cc->nodes[id].b  = t_br;
         cc->nodes[id].c  = f_br;
-        cc->nodes[id].ty = usual_arith_type(cc->nodes[t_br].ty, cc->nodes[f_br].ty);
+        cc->nodes[id].ty = sgtcc_usual_type(cc->nodes[t_br].ty, cc->nodes[f_br].ty);
         return id;
     }
     return node;
@@ -1445,7 +1435,7 @@ static int parse_init_list(Compiler *cc, int *out_count) {
     return id;
 }
 
-/* ---- Local Variable Registration & Reentrant D-Mem Frame Promotion ---- */
+/* ---- Local Variables ---- */
 
 static VarSym *add_local_var(Compiler *cc, const char *name, CType ty, int line) {
     FuncDef *fn = cc->cur_func;
@@ -1461,67 +1451,22 @@ static VarSym *add_local_var(Compiler *cc, const char *name, CType ty, int line)
     v->scope_depth = cc->cur_scope;
     v->init_str_id = -1;
 
-    if (ty.arr_len > 0 && ctype_is_byte_space(ty)) {
-        /* Byte array backed in B-Mem */
-        v->storage = SYM_GLOBAL_B;
-        v->slot    = cc->next_bmem_off;
-        cc->next_bmem_off += ty.arr_len;
-    } else if (ty.arr_len > 0 || ctype_is_struct_val(ty)) {
-        /* Local struct or D-Mem array -> reentrant D-Mem frame stack! */
-        v->storage = SYM_LOCAL_DFRM;
-        v->slot    = 0; /* assigned in finalize_func_locals */
-    } else {
-        v->storage = SYM_LOCAL;
-        v->slot    = fn->nlocals;
-    }
+    v->storage     = (ty.arr_len > 0 || ctype_is_struct_val(ty)) ? SYM_LOCAL_MEM : SYM_LOCAL;
+    v->start       = (int)cc->nnodes;
+    v->end         = SGTCC_MAX_NODES;
     fn->nlocals++;
     return v;
 }
 
-/* Walk function AST to promote any address-taken local scalar (&x) to SYM_LOCAL_DFRM */
-static void scan_addr_taken(Compiler *cc, FuncDef *fn, int id) {
-    if (id <= 0) return;
-    AstNode *n = &cc->nodes[id];
-    if (n->kind == ND_UNARY && n->op == '&' && n->a > 0) {
-        AstNode *sub = &cc->nodes[n->a];
-        if (sub->kind == ND_VAR && sub->sym_idx >= 0 && sub->sym_idx < fn->nlocals) {
-            if (fn->locals[sub->sym_idx].storage == SYM_LOCAL) {
-                fn->locals[sub->sym_idx].storage = SYM_LOCAL_DFRM;
-            }
-        }
+/* Variables of the innermost scope go out of scope */
+static void close_scope(Compiler *cc) {
+    for (int i = 0; cc->cur_func && i < cc->cur_func->nlocals; i++) {
+        VarSym *v = &cc->cur_func->locals[i];
+        if (v->scope_depth != cc->cur_scope) continue;
+        v->scope_depth = -1;
+        v->end = (int)cc->nnodes;
     }
-    scan_addr_taken(cc, fn, n->a);
-    scan_addr_taken(cc, fn, n->b);
-    scan_addr_taken(cc, fn, n->c);
-    scan_addr_taken(cc, fn, n->d);
-    scan_addr_taken(cc, fn, n->e);
-    scan_addr_taken(cc, fn, n->next);
-}
-
-static void finalize_func_locals(Compiler *cc, FuncDef *fn) {
-    scan_addr_taken(cc, fn, fn->body_node);
-    fn->dframe_size = 0;
-    fn->dfp_slot    = -1;
-
-    int lslot = 0;
-    for (int i = 0; i < fn->nlocals; i++) {
-        VarSym *v = &fn->locals[i];
-        if (v->storage == SYM_LOCAL_DFRM) {
-            v->slot = fn->dframe_size;
-            fn->dframe_size += sgtcc_type_cells(cc, v->ty);
-        } else if (v->storage == SYM_LOCAL) {
-            v->slot = lslot++;
-        }
-    }
-    if (fn->dframe_size > 0) {
-        fn->dfp_slot = lslot++;
-        cc->need_dframe = true;
-    }
-    /* Store total L-Mem slots needed in nlocals? No, keep nlocals for local table size,
-       note lslot <= fn->nlocals + 1. Let's reserve dfp_slot cleanly inside nlocals! */
-    if (fn->dframe_size > 0) {
-        fn->dfp_slot = fn->nlocals; /* Safe: no SYM_LOCAL has slot >= fn->nlocals */
-    }
+    cc->cur_scope--;
 }
 
 static int parse_local_decl(Compiler *cc, bool expect_semi) {
@@ -1563,12 +1508,6 @@ static int parse_local_decl(Compiler *cc, bool expect_semi) {
         if (vty.arr_len < 0) vty.arr_len = 1;
 
         VarSym *v = add_local_var(cc, vname, vty, line);
-        if (v && v->storage == SYM_GLOBAL_B && init_e > 0 && cc->nodes[init_e].kind == ND_STR_LIT) {
-            v->has_init    = true;
-            v->init_str_id = cc->nodes[init_e].str_id;
-            init_e = 0; /* Initialized statically in .bdata */
-        }
-
         int d = sgtcc_new_node(cc, ND_VAR_DECL, line);
         snprintf(cc->nodes[d].name, sizeof(cc->nodes[d].name), "%s", vname);
         cc->nodes[d].ty      = vty;
@@ -1602,14 +1541,7 @@ static int parse_block(Compiler *cc) {
         }
     }
     expect(cc, TK_RBRACE, "'}'");
-    if (cc->cur_func) {
-        for (int i = 0; i < cc->cur_func->nlocals; i++) {
-            if (cc->cur_func->locals[i].scope_depth == cc->cur_scope) {
-                cc->cur_func->locals[i].scope_depth = -1;
-            }
-        }
-    }
-    cc->cur_scope--;
+    close_scope(cc);
     int id = sgtcc_new_node(cc, ND_BLOCK, line);
     cc->nodes[id].a = head;
     return id;
@@ -1701,14 +1633,7 @@ static int parse_stmt(Compiler *cc) {
         if (peek(cc)->kind != TK_RPAREN) step = parse_expr(cc);
         expect(cc, TK_RPAREN, "')'");
         int body = parse_stmt(cc);
-        if (cc->cur_func) {
-            for (int i = 0; i < cc->cur_func->nlocals; i++) {
-                if (cc->cur_func->locals[i].scope_depth == cc->cur_scope) {
-                    cc->cur_func->locals[i].scope_depth = -1;
-                }
-            }
-        }
-        cc->cur_scope--;
+        close_scope(cc);
         int id = sgtcc_new_node(cc, ND_FOR, line);
         cc->nodes[id].a = init; cc->nodes[id].b = cond; cc->nodes[id].c = step; cc->nodes[id].d = body;
         return id;
@@ -1719,6 +1644,8 @@ static int parse_stmt(Compiler *cc) {
         int expr = parse_expr(cc);
         expect(cc, TK_RPAREN, "')'");
         expect(cc, TK_LBRACE, "'{'");
+        cc->cur_scope++;
+        VarSym *sv = add_local_var(cc, "", cc->nodes[expr].ty, line);
         int chead = 0, ctail = 0;
         while (peek(cc)->kind != TK_RBRACE && peek(cc)->kind != TK_EOF) {
             int cl = peek(cc)->line;
@@ -1755,6 +1682,8 @@ static int parse_stmt(Compiler *cc) {
         }
         expect(cc, TK_RBRACE, "'}'");
         int id = sgtcc_new_node(cc, ND_SWITCH, line);
+        close_scope(cc);
+        cc->nodes[id].sym_idx = sv ? (int)(sv - cc->cur_func->locals) : 0;
         cc->nodes[id].a = expr;
         cc->nodes[id].b = chead;
         return id;
@@ -1821,8 +1750,12 @@ static void flatten_global_init(Compiler *cc, int node_id, int line) {
         cc->errors++;
         return;
     }
+    cc->ginit_str[cc->nginit] = -1;
     if (n->kind == ND_INT_LIT || n->kind == ND_UGR_LIT) {
         cc->ginit_pool[cc->nginit++] = n->uval;
+    } else if (n->kind == ND_STR_LIT) {
+        cc->ginit_str[cc->nginit] = (int16_t)n->str_id;
+        tjs_ugr_zero(&cc->ginit_pool[cc->nginit++]);
     } else {
         tjs_io_eprintf("sgtcc: line %d: global initializer element must be constant\n", line);
         cc->errors++;
@@ -1906,6 +1839,10 @@ bool sgtcc_parse(Compiler *cc) {
                             expect(cc, TK_RBRACK, "']'");
                             pty.ptr_depth++;
                         }
+                        if (ctype_is_struct_val(pty)) {
+                            tjs_io_eprintf("sgtcc: line %d: struct parameters are not supported; pass a pointer\n", line);
+                            cc->errors++;
+                        }
                         if (fn->nparams < 16) {
                             fn->param_ty[fn->nparams] = pty;
                             snprintf(fn->param_name[fn->nparams], SGTCC_NAME_MAX, "%s", pname);
@@ -1927,7 +1864,6 @@ bool sgtcc_parse(Compiler *cc) {
             }
             fn->body_node = parse_block(cc);
             fn->defined   = true;
-            finalize_func_locals(cc, fn);
             cc->cur_func  = NULL;
             continue;
         }
@@ -1979,15 +1915,7 @@ bool sgtcc_parse(Compiler *cc) {
         expect(cc, TK_SEMI, "';'");
 
         if (g->ty.arr_len < 0) g->ty.arr_len = 1;
-        if (ctype_is_byte_space(g->ty) && g->ty.arr_len > 0) {
-            g->storage = SYM_GLOBAL_B;
-            g->slot    = cc->next_bmem_off;
-            cc->next_bmem_off += g->ty.arr_len;
-        } else {
-            g->storage = SYM_GLOBAL_D;
-            g->slot    = cc->next_dmem_slot;
-            cc->next_dmem_slot += sgtcc_type_cells(cc, g->ty);
-        }
+        g->storage = SYM_GLOBAL;
     }
     return cc->errors == 0;
 }

@@ -1,0 +1,5 @@
+Gaussian GCD(-4+7i, 5+5i)     = 1+2i
+Gaussian DIVMOD(7+3i, 2+i) q  = 3, r = 1
+TLA.MIN (+0-+0-, +++000)      = 0t+0-00-
+TLA.CONS(+0-+0-, +++000)      = 0t+00000
+TLA.DETP(+0-+0-, 6)           = 0t++-++-

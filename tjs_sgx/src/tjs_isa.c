@@ -42,12 +42,12 @@ static const TjsIsaEntry g_isa_table[] = {
     { "TLA.MAX",  1, OP_TLA_MAX, 0x00u, TJS_OPD_NONE },
 
     /* ---- 1-tryte named instructions (Tag=01 -> Tag=00) ---- */
-    /* Cat -- System / Trap / Limit / GC */
+    /* Cat -- System / Trap / Limit / V-Heap */
     { "TRAP",     2, OP2_SYS_TRAP,  0x2Au, TJS_OPD_INT  },
     { "RET.TRAP", 2, OP2_SYS_TRAP,  0x29u, TJS_OPD_NONE },
     { "GET.TH",   2, OP2_SYS_TRAP,  0x02u, TJS_OPD_NONE },
     { "SET.TH",        2, OP2_SYS_TRAP,  0x01u, TJS_OPD_NONE },
-    /* ISA v0.5 Tang Nano 20K Bare-Metal Interrupt & 8-Bank Context Switch CSRs */
+    /* Interrupts and the context of the interrupted bank */
     { "IRQ.DIS",       2, OP2_SYS_TRAP,  0x04u, TJS_OPD_NONE },
     { "IRQ.EN",        2, OP2_SYS_TRAP,  0x05u, TJS_OPD_NONE },
     { "CTX.GET.EPC",   2, OP2_SYS_TRAP,  0x10u, TJS_OPD_NONE },
@@ -57,7 +57,7 @@ static const TjsIsaEntry g_isa_table[] = {
     { "CTX.SET.EPC",   2, OP2_SYS_TRAP,  0x20u, TJS_OPD_NONE },
     { "CTX.SET.SP",    2, OP2_SYS_TRAP,  0x21u, TJS_OPD_NONE },
     { "CTX.SET.RET",   2, OP2_SYS_TRAP,  0x22u, TJS_OPD_NONE },
-    /* ISA v0.5 Tang Nano 20K Bare-Metal 32-bit Binary/MMIO ALU (OP2_SYS_DBG) */
+    /* 32-bit binary words */
     { "W32.ADD",       2, OP2_SYS_DBG,   0x01u, TJS_OPD_NONE },
     { "W32.SUB",       2, OP2_SYS_DBG,   0x02u, TJS_OPD_NONE },
     { "W32.AND",       2, OP2_SYS_DBG,   0x04u, TJS_OPD_NONE },
@@ -71,7 +71,6 @@ static const TjsIsaEntry g_isa_table[] = {
     { "SET.LIM",  2, OP2_SYS_LIMGC, 0x2Au, TJS_OPD_NONE },
     { "GET.LIM",  2, OP2_SYS_LIMGC, 0x28u, TJS_OPD_NONE },
     { "SET.POL",  2, OP2_SYS_LIMGC, 0x29u, TJS_OPD_NONE },
-    { "GC.RUN",   2, OP2_SYS_LIMGC, 0x20u, TJS_OPD_NONE },
     { "GC.STAT",  2, OP2_SYS_LIMGC, 0x21u, TJS_OPD_NONE },
 
     /* Cat -0 Flow / Frame / Predicates */
@@ -106,6 +105,14 @@ static const TjsIsaEntry g_isa_table[] = {
     { "TUCK",     2, OP2_STK_EXT,   0x21u, TJS_OPD_NONE },
     { "DEPTH",    2, OP2_STK_EXT,   0x14u, TJS_OPD_NONE },
 
+    /* Cat 0+ Memory: ( addr -- v ) and ( v addr -- ), addr = 32-bit word */
+    { "LOAD.V",   2, OP2_MEM_V,     0x18u, TJS_OPD_NONE },
+    { "STORE.V",  2, OP2_MEM_V,     0x28u, TJS_OPD_NONE },
+    { "LOAD.D",   2, OP2_MEM_D,     0x18u, TJS_OPD_NONE },
+    { "STORE.D",  2, OP2_MEM_D,     0x28u, TJS_OPD_NONE },
+    { "LOAD.B",   2, OP2_MEM_B,     0x18u, TJS_OPD_NONE },
+    { "STORE.B",  2, OP2_MEM_B,     0x28u, TJS_OPD_NONE },
+
     /* Cat +- UGR Ext */
     { "CONJ",     2, OP2_UGR_UNARY, 0x02u, TJS_OPD_NONE },
     { "INV",      2, OP2_UGR_UNARY, 0x00u, TJS_OPD_NONE },
@@ -131,9 +138,9 @@ static const TjsIsaEntry g_isa_table[] = {
     /* Cat ++ TLA Ext */
     { "TLA.NEG",  2, OP2_TLA_UNARY, 0x08u, TJS_OPD_NONE },
     { "TLA.CONS", 2, OP2_TLA_BIN,   0x00u, TJS_OPD_NONE },
-    { "TLA.ADD3", 2, OP2_TLA_BIN,   0x01u, TJS_OPD_NONE }, /* ISA v0.6 */
-    { "TLA.DETP", 2, OP2_TLA_BIN,   0x05u, TJS_OPD_NONE }, /* ISA v0.6: ( a w -- r ); 56 01 is retired */
-    { "TLA.DETN", 2, OP2_TLA_BIN,   0x06u, TJS_OPD_NONE }, /* ISA v0.6: ( a w -- r ); 56 02 is retired */
+    { "TLA.ADD3", 2, OP2_TLA_BIN,   0x01u, TJS_OPD_NONE },
+    { "TLA.DETP", 2, OP2_TLA_BIN,   0x05u, TJS_OPD_NONE }, /* ( a w -- r ) */
+    { "TLA.DETN", 2, OP2_TLA_BIN,   0x06u, TJS_OPD_NONE }, /* ( a w -- r ) */
 };
 
 static const size_t g_isa_count = sizeof(g_isa_table) / sizeof(g_isa_table[0]);
@@ -161,26 +168,6 @@ static bool b1_has_nan_trit(uint8_t b1) {
     return (b1 & (uint8_t)(b1 >> 1) & 0x15u) != 0u;
 }
 
-bool tjs_isa_is_orth_mem(uint8_t b0, uint8_t b1) {
-    return (b0 == OP2_MEM_L || b0 == OP2_MEM_D || b0 == OP2_MEM_B) && !b1_has_nan_trit(b1);
-}
-
-void tjs_isa_encode_orth_mem(char space, uint8_t op_t, uint8_t mode_t, uint8_t mod_t,
-                             uint8_t *out_b0, uint8_t *out_b1) {
-    char sp = (char)toupper((unsigned char)space);
-    *out_b0 = (sp == 'L') ? OP2_MEM_L : (sp == 'D' ? OP2_MEM_D : OP2_MEM_B);
-    *out_b1 = (uint8_t)(((op_t & 0x03u) << 4) | ((mode_t & 0x03u) << 2) | (mod_t & 0x03u));
-}
-
-void tjs_isa_decode_orth_mem(uint8_t b0, uint8_t b1,
-                             char *out_space, uint8_t *out_op_t,
-                             uint8_t *out_mode_t, uint8_t *out_mod_t) {
-    if (out_space)  *out_space  = (b0 == OP2_MEM_L) ? 'L' : (b0 == OP2_MEM_D ? 'D' : 'B');
-    if (out_op_t)   *out_op_t   = (uint8_t)((b1 >> 4) & 0x03u);
-    if (out_mode_t) *out_mode_t = (uint8_t)((b1 >> 2) & 0x03u);
-    if (out_mod_t)  *out_mod_t  = (uint8_t)(b1 & 0x03u);
-}
-
 bool tjs_isa_is_orth_shift(uint8_t b0, uint8_t b1) {
     return b0 == OP2_SHIFT && !b1_has_nan_trit(b1) && (b1 & 0x03u) != TJS_TRIT_ZERO;
 }
@@ -200,25 +187,11 @@ void tjs_isa_decode_orth_shift(uint8_t b1, uint8_t *out_unit_t,
 
 bool tjs_isa_lookup_builtin_const(const char *name, int64_t *out_val) {
     static const struct { const char *k; int64_t v; } builtins[] = {
-        /* SYS IDs */
-        { "SYS_EXIT",       TJS_SYS_EXIT    },
-        { "SYS_PUTC",       TJS_SYS_PUTC    },
-        { "SYS_GETC",       TJS_SYS_GETC    },
-        { "SYS_PUTS",       TJS_SYS_PUTS    },
-        { "SYS_PUT_UGR",    TJS_SYS_PUT_UGR },
-        { "SYS_GET_UGR",    TJS_SYS_GET_UGR },
-        { "SYS_CLS",        TJS_SYS_CLS     },
-        { "SYS_LOCATE",     TJS_SYS_LOCATE  },
-        { "SYS_TIME_MS",    TJS_SYS_TIME_MS },
         /* SET.POL policies */
         { "POL_TRAP",       TJS_POL_TRAP       },
         { "POL_ROUND_FAST", TJS_POL_ROUND_FAST },
         { "POL_ROUND_BEST", TJS_POL_ROUND_BEST },
         { "POL_BIGNUM",     TJS_POL_BIGNUM     },
-        /* Formats for SYS_PUT_UGR */
-        { "FMT_TERNARY",   -1 },
-        { "FMT_EXACT",      0 },
-        { "FMT_DEC",        1 },
         /* Trap codes */
         { "TRAP_DIV_ZERO",    TJS_TRAP_DIV_ZERO    },
         { "TRAP_DIGIT_LIMIT", TJS_TRAP_DIGIT_LIMIT },
@@ -235,19 +208,4 @@ bool tjs_isa_lookup_builtin_const(const char *name, int64_t *out_val) {
         }
     }
     return false;
-}
-
-const char *tjs_isa_sys_name(int64_t id) {
-    switch (id) {
-        case TJS_SYS_EXIT:    return "SYS_EXIT";
-        case TJS_SYS_PUTC:    return "SYS_PUTC";
-        case TJS_SYS_GETC:    return "SYS_GETC";
-        case TJS_SYS_PUTS:    return "SYS_PUTS";
-        case TJS_SYS_PUT_UGR: return "SYS_PUT_UGR";
-        case TJS_SYS_GET_UGR: return "SYS_GET_UGR";
-        case TJS_SYS_CLS:     return "SYS_CLS";
-        case TJS_SYS_LOCATE:  return "SYS_LOCATE";
-        case TJS_SYS_TIME_MS: return "SYS_TIME_MS";
-        default:              return NULL;
-    }
 }

@@ -13,8 +13,12 @@
 
 char palette[] = " .:-=+*#%@&$MWB#@";
 
+char image[960];    /* rows 0 .. 11 */
+
+/* The lower half is the mirror image of the upper half: only one half is calculated,
+ * which also keeps the values within the 512 KB of the V-Heap. */
 int main(void) {
-    for (int py = 0; py < HEIGHT; py++) {
+    for (int py = 0; py < HEIGHT / 2; py++) {
         for (int px = 0; px < WIDTH; px++) {
             ugr c = ugr_round_t((-2q + px * (3q / 79)) + (-1i + py * (2qi / 23)), K_TRITS);
             ugr z = 0q;
@@ -24,8 +28,11 @@ int main(void) {
                 z = ugr_round_t(z * z + c, K_TRITS);
                 it++;
             }
-            tjs_putc(palette[it]);
+            image[py * WIDTH + px] = palette[it];
         }
+    }
+    for (int py = 0; py < HEIGHT; py++) {
+        tjs_write(image + (py < HEIGHT / 2 ? py : HEIGHT - 1 - py) * WIDTH, WIDTH);
         tjs_putc('\n');
     }
     return 0;

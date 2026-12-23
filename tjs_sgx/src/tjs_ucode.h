@@ -1,12 +1,18 @@
 /*
- * tn20k_ucode_clk.h — Clock count of the value instructions (ADD, DIV, GCD, ROUND, ...) for tn20k_sim.c
+ * tjs_ucode.h — The microcode of tjs_core_3t_wb.v for the value instructions (ADD, DIV, GCD, ROUND, ...) on 160-bit registers
  *
- * Follows the microcode of tjs_core_3t_wb.v on 160-bit registers and adds up the clocks of the core states and of
- * tjs_bignum_160.v. It gives the time, and whether the 160-bit registers or 33 bytes per component are too small;
- * results and all other traps come from tjs_ugr.c.
+ * tjs_vm.c asks it whether the registers, or 33 bytes per component, are too small for an operation; tn20k_sim.c also
+ * takes the clocks of the core states and of tjs_bignum_160.v. Results and all other traps come from tjs_ugr.c.
  * Not counted here, because tn20k_sim.c does it: S_IDLE, fetch, S_EXEC, S_TRAP, and every V-Heap access.
  */
-#include "tn20k_ucode_rom.h"
+#ifndef TJS_UCODE_H
+#define TJS_UCODE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include "tjs_ucode_rom.h"
 
 typedef struct { uint32_t m[5]; bool neg; } UcInt; /* sign and magnitude; 0 is never negative */
 
@@ -226,7 +232,7 @@ static uint32_t uc_run(uint16_t pc, const UcOperand *ops, int n, const UcInt *r6
     u.lim = lim; u.pol = pol;
     if (r6 != NULL) u.r[6] = *r6;
     for (uint32_t steps = 0; steps < 1000000u; steps++) {
-        uint32_t w = tn20k_ucode_rom[pc & 0x3FFu], sub = (w >> 12) & 15u;
+        uint32_t w = tjs_ucode_rom[pc & 0x3FFu], sub = (w >> 12) & 15u;
         uint16_t imm = (uint16_t)(w & 0x3FFu), next = (uint16_t)(pc + 1u);
         UcInt *rd = &u.r[(w >> 24) & 15u];
         const UcInt a = u.r[(w >> 20) & 15u], b = u.r[(w >> 16) & 15u];
@@ -307,3 +313,5 @@ static uint16_t uc_entry(uint8_t op0, uint8_t op1) {
         default: return 0u;
     }
 }
+
+#endif /* TJS_UCODE_H */

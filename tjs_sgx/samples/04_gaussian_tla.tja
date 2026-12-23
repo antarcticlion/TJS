@@ -1,80 +1,81 @@
 ; 04_gaussian_tla.tja - Gaussian Integer Z[i] DIVMOD/GCD & TLA 3-Value Logic Demo
 .name "gaussian_tla"
 
-.ddata
-g_a: .ugr -4+7i             ; (1+2i) * (2+3i)
-g_b: .ugr 5+5i              ; (1+2i) * (3-i)
-t_a: .ugr 0t+0-+0-
-t_b: .ugr 0t+++000
-
-.bdata
-s_gcd:  .ascii "Gaussian GCD(-4+7i, 5+5i)     = "
-s_dmq:  .ascii "\nGaussian DIVMOD(7+3i, 2+i) q  = "
-s_dmr:  .ascii ", r = "
-s_min:  .ascii "\nTLA.MIN (+0-+0-, +++000)      = "
-s_cons: .ascii "\nTLA.CONS(+0-+0-, +++000)      = "
-s_detp: .ascii "\nTLA.DETP(+0-+0-, 6)           = "
-nl:     .ascii "\n"
-
 .code
 main:
     ; 1. Gaussian GCD from .ddata
-    LIT.S s_gcd
-    LIT.S s_gcd.len
-    SYS SYS_PUTS
-    LOAD.D [g_a]
-    LOAD.D [g_b]
+    LIT.W32 s_gcd
+    CALL tjs_puts
+    LIT.W32 g_a
+    LOAD.V
+    LIT.W32 g_b
+    LOAD.V
     GCD
     LIT.S FMT_EXACT
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
     ; 2. Gaussian DIVMOD(7+3i, 2+i) -> (q, r)
-    LIT.S s_dmq
-    LIT.S s_dmq.len
-    SYS SYS_PUTS
+    LIT.W32 s_dmq
+    CALL tjs_puts
     LIT.S 7+3i
     LIT.S 2+1i
     DIVMOD                  ; stack: q, r
     SWAP                    ; stack: r, q
     LIT.S FMT_EXACT
-    SYS SYS_PUT_UGR         ; prints q (= 3)
-    LIT.S s_dmr
-    LIT.S s_dmr.len
-    SYS SYS_PUTS
+    CALL tjs_put_ugr         ; prints q (= 3)
+    LIT.W32 s_dmr
+    CALL tjs_puts
     LIT.S FMT_EXACT
-    SYS SYS_PUT_UGR         ; prints r (= 1)
+    CALL tjs_put_ugr         ; prints r (= 1)
 
     ; 3. TLA.MIN
-    LIT.S s_min
-    LIT.S s_min.len
-    SYS SYS_PUTS
-    LOAD.D [t_a]
-    LOAD.D [t_b]
+    LIT.W32 s_min
+    CALL tjs_puts
+    LIT.W32 t_a
+    LOAD.V
+    LIT.W32 t_b
+    LOAD.V
     TLA.MIN
     LIT.S FMT_TERNARY
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
     ; 4. TLA.CONS (3-value consensus)
-    LIT.S s_cons
-    LIT.S s_cons.len
-    SYS SYS_PUTS
-    LOAD.D [t_a]
-    LOAD.D [t_b]
+    LIT.W32 s_cons
+    CALL tjs_puts
+    LIT.W32 t_a
+    LOAD.V
+    LIT.W32 t_b
+    LOAD.V
     TLA.CONS
     LIT.S FMT_TERNARY
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
     ; 5. TLA.DETP (optimistic determination over 6 trits)
-    LIT.S s_detp
-    LIT.S s_detp.len
-    SYS SYS_PUTS
-    LOAD.D [t_a]
+    LIT.W32 s_detp
+    CALL tjs_puts
+    LIT.W32 t_a
+    LOAD.V
     LIT.S 6
     TLA.DETP
     LIT.S FMT_TERNARY
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
-    LIT.S nl
-    LIT.S nl.len
-    SYS SYS_PUTS
+    LIT.W32 nl
+    CALL tjs_puts
     HALT
+
+.include "tjsio.tja"
+
+.data
+g_a: .ugr -4+7i             ; (1+2i) * (2+3i)
+g_b: .ugr 5+5i              ; (1+2i) * (3-i)
+t_a: .ugr 0t+0-+0-
+t_b: .ugr 0t+++000
+
+s_gcd:  .asciiz "Gaussian GCD(-4+7i, 5+5i)     = "
+s_dmq:  .asciiz "\nGaussian DIVMOD(7+3i, 2+i) q  = "
+s_dmr:  .asciiz ", r = "
+s_min:  .asciiz "\nTLA.MIN (+0-+0-, +++000)      = "
+s_cons: .asciiz "\nTLA.CONS(+0-+0-, +++000)      = "
+s_detp: .asciiz "\nTLA.DETP(+0-+0-, 6)           = "
+nl:     .asciiz "\n"

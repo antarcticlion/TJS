@@ -43,9 +43,9 @@ def rows():
     a(cat, "LOAD.L k", I("ENTER", 3), I("LOAD.L", 1)); a(cat, "STORE.L k", I("ENTER", 3) + A, I("STORE.L", 1))
     cat = "メモリ"
     w = L32(MEM)
-    a(cat, "LOAD.D [TOS]", w, I("LOAD.D[TOS]")); a(cat, "STORE.D [TOS]", L32(5) + w, I("STORE.D[TOS]"))
-    a(cat, "LOAD.B [TOS]", w, I("LOAD.B[TOS]")); a(cat, "STORE.B [TOS]", L32(5) + w, I("STORE.B[TOS]"))
-    a(cat, "LOAD.V [TOS]", w, bytes([0x46, 0x18])); a(cat, "STORE.V [TOS]", C + w, bytes([0x46, 0x28]))
+    a(cat, "LOAD.D [TOS]", w, I("LOAD.D")); a(cat, "STORE.D [TOS]", L32(5) + w, I("STORE.D"))
+    a(cat, "LOAD.B [TOS]", w, I("LOAD.B")); a(cat, "STORE.B [TOS]", L32(5) + w, I("STORE.B"))
+    a(cat, "LOAD.V [TOS]", w, I("LOAD.V")); a(cat, "STORE.V [TOS]", C + w, I("STORE.V"))
     cat = "四則と比較"
     for n in ("ADD", "SUB", "MUL", "DIV", "MOD", "CMP"):
         a(cat, n, A + B, I(n), "100, −345"); a(cat, n, C + S(F(-2, 7)), I(n), "1/3, −2/7")
@@ -70,7 +70,7 @@ def rows():
     for n in ("IS.ZERO", "IS.INT", "IS.REAL", "IS.ERR", "TRIT.LEN", "BYTE.LEN"): a(cat, n, A, I(n), "100")
     cat = "上限と V-Heap"
     a(cat, "SET.LIM", S(16), I("SET.LIM")); a(cat, "GET.LIM", b"", I("GET.LIM")); a(cat, "SET.POL", S(-1), I("SET.POL"))
-    a(cat, "GC.STAT", b"", I("GC.STAT")); a(cat, "GC.RUN", b"", I("GC.RUN"))
+    a(cat, "GC.STAT", b"", I("GC.STAT")); a(cat, "GC.RUN", b"", b"\x68\x20")
     cat = "トラップと文脈切替"
     a(cat, "SYS n", L32(m.CODE_BASE + 10) + I("SET.TH"), I("SYS", 5), "処理部の先頭まで")
     a(cat, "TRAP n", b"", I("TRAP", 5), "処理部なし（停止する）")

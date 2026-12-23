@@ -1,0 +1,2 @@
+[TRAP HANDLER] Caught TRAP_DIGIT_LIMIT -> switching to POL_BIGNUM
+Exact result of 1/31 + 1/37 = 68/1147

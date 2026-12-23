@@ -1,0 +1,2 @@
+=== TJS Native Exotic Math & Physics Showcase (Domains 39..44) ===
+Native Exotic Math Suite (Domains 39..44): 6 PASSED, 0 FAILED

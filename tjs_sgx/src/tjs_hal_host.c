@@ -141,14 +141,6 @@ bool tjs_io_write_file(const char *path, const uint8_t *buf, size_t size,
 
 static void host_vm_putc(void *ctx, int ch) { (void)ctx; putchar(ch); }
 static int  host_vm_getc(void *ctx) { (void)ctx; fflush(stdout); return getchar(); }
-static void host_vm_cls(void *ctx) {
-    (void)ctx;
-    if (g_host_screen_mode || tjs_io_stdout_is_tty()) fputs("\033[2J\033[H", stdout);
-}
-static void host_vm_locate(void *ctx, int x, int y) {
-    (void)ctx;
-    if (g_host_screen_mode || tjs_io_stdout_is_tty()) printf("\033[%d;%dH", y + 1, x + 1);
-}
 static uint32_t host_vm_time_ms(void *ctx) { (void)ctx; return tjs_io_time_ms(); }
 static void host_vm_flush(void *ctx) { (void)ctx; fflush(stdout); }
 static bool host_vm_stop_req(void *ctx) { (void)ctx; return false; }
@@ -158,8 +150,8 @@ static void host_vm_status_hook(void *ctx, const TjsVm *vm) {
     if (!g_host_show_panel || !g_host_screen_mode) return;
     char bar[160];
     snprintf(bar, sizeof(bar),
-             "\033[s\033[30;1H\033[7m TJS:%-10.10s | PC:%04X SP:%-3u | Heap:%-5uB GC:%-2u | LIM:%uB POL:%+d | insns:%llu \033[K\033[0m\033[u",
-             g_host_prog, vm->pc, vm->sp, vm->vheap_top, vm->gc_stats.collections,
+             "\033[s\033[30;1H\033[7m TJS:%-10.10s | PC:%08X SP:%-2u | Heap:%-6uB | LIM:%uB POL:%+d | insns:%llu \033[K\033[0m\033[u",
+             g_host_prog, (unsigned)vm->pc, vm->sp, (unsigned)(vm->vheap_top - vm->vheap_base),
              vm->alu_limit_bytes, (int)vm->ovf_policy, (unsigned long long)vm->insn_count);
     fputs(bar, stdout);
     fflush(stdout);
@@ -193,8 +185,6 @@ void tjs_io_make_vm_hal(TjsHal *out_hal, TjsIoMode resolved_mode, bool show_pane
     memset(out_hal, 0, sizeof(*out_hal));
     out_hal->putc_fn           = host_vm_putc;
     out_hal->getc_fn           = host_vm_getc;
-    out_hal->cls_fn            = host_vm_cls;
-    out_hal->locate_fn         = host_vm_locate;
     out_hal->time_ms_fn        = host_vm_time_ms;
     out_hal->flush_fn          = host_vm_flush;
     out_hal->stop_requested_fn = host_vm_stop_req;

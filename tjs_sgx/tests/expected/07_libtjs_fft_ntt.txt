@@ -1,0 +1,15 @@
+=== [1] Division-Free InvSqrt & Sqrt (ROUND.T 24 trits) ===
+  inv_sqrt(2) = 0.7071067811862341
+  sqrt(2)     = 1.4142135623724682
+  Kepler 1/r^3 (r=1/2) = 8
+
+=== [2] System A: Complex Rational 8-pt FFT (ROUND.T 18 trits) ===
+  FFT |X[2]|^2 = 16, |X[6]|^2 = 16
+
+=== [3] System B-1: Ternary Shift-Only 16-pt NTT (mod 3281, SHL.T) ===
+  Shift-NTT conv[0..7] = 6 19 40 70 100 94 76 45 
+
+=== [4] System B-2: 4B Inline Prime NTT (p=139,969) & Bignum Mul ===
+  123456789 * 987654321 (via NTT) = 121932631112635269
+
+libtjs Math Suite: 8 PASSED, 0 FAILED

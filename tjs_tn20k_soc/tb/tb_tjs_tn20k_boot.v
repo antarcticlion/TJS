@@ -41,8 +41,8 @@ module tb_tjs_tn20k_boot;
         for (fi = 0; fi < 512; fi = fi + 1) flash_user[fi] = 8'hFF;
         // 256-byte "TJS0" header at 0x100000:
         flash_user[0] = "T"; flash_user[1] = "J"; flash_user[2] = "S"; flash_user[3] = "0";
-        // ISA version 0.6 (+6 = major, +7 = minor); the BootROM refuses any other version
-        flash_user[6] = 8'h00; flash_user[7] = 8'h06;
+        // ISA version 0.7 (+6 = major, +7 = minor); the BootROM refuses any other version
+        flash_user[6] = 8'h00; flash_user[7] = 8'h07;
         // entry_off (+0x0C) = 0, code_off (+0x10) = 0x100, code_size (+0x14) = 32
         flash_user[12] = 8'h00; flash_user[13] = 8'h00; flash_user[14] = 8'h00; flash_user[15] = 8'h00;
         flash_user[16] = 8'h00; flash_user[17] = 8'h01; flash_user[18] = 8'h00; flash_user[19] = 8'h00;

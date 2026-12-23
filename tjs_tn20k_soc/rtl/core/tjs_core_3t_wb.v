@@ -655,7 +655,7 @@ module tjs_core_3t_wb #(
                                                           (imm_acc_r + bct_s20 * 20'sd19683);
     wire       imm_err_w  = bct_nan || wb_rd_byte_pc[7] || (imm_idx_r == 2'd3 && wb_rd_byte_pc[6]);
 
-    // ISA v0.6 Opcodes
+    // ISA v0.7 Opcodes
     localparam OP_HALT       = 8'h2A; localparam OP_NOP        = 8'h28;
     localparam OP_SYS        = 8'h29;
     localparam OP_RET        = 8'h22; localparam OP_BR3        = 8'h20;

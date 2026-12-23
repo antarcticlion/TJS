@@ -1,13 +1,5 @@
 ; 01_harmonic10.tja - Exact Harmonic Number H_10 = 7381/2520
 .name "harmonic10"
-.lim 16
-.pol POL_TRAP
-
-.bdata
-lbl_exact:   .ascii "H_10 exact   = "
-lbl_ternary: .ascii "\nH_10 ternary = "
-lbl_dec:     .ascii "\nH_10 decimal = "
-nl:          .ascii "\n"
 
 .code
 main:
@@ -33,30 +25,34 @@ loop:
     BR3 done, done, loop    ; if i > 0 -> loop, else done
 
 done:
-    LIT.S lbl_exact
-    LIT.S lbl_exact.len
-    SYS SYS_PUTS
+    LIT.W32 lbl_exact
+    CALL tjs_puts
     LOAD.L 0
     LIT.S FMT_EXACT
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
-    LIT.S lbl_ternary
-    LIT.S lbl_ternary.len
-    SYS SYS_PUTS
+    LIT.W32 lbl_ternary
+    CALL tjs_puts
     LOAD.L 0
     LIT.S FMT_TERNARY
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
-    LIT.S lbl_dec
-    LIT.S lbl_dec.len
-    SYS SYS_PUTS
+    LIT.W32 lbl_dec
+    CALL tjs_puts
     LOAD.L 0
     LIT.S FMT_DEC
-    SYS SYS_PUT_UGR
+    CALL tjs_put_ugr
 
-    LIT.S nl
-    LIT.S nl.len
-    SYS SYS_PUTS
+    LIT.W32 nl
+    CALL tjs_puts
 
     LEAVE
     HALT
+
+.include "tjsio.tja"
+
+.data
+lbl_exact:   .asciiz "H_10 exact   = "
+lbl_ternary: .asciiz "\nH_10 ternary = "
+lbl_dec:     .asciiz "\nH_10 decimal = "
+nl:          .asciiz "\n"

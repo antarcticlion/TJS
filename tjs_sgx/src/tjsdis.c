@@ -9,7 +9,7 @@
  * tjsdis - TJS (Ternary Junction Streamer) Disassembler
  * - Parses 256-byte fixed .tjs header + CRC-32 verification + symbol table
  * - Walks bytecode using the exact same Single BCT Stream Reader (TjsStreamReader)
- * - Default mode: annotated listing with hex bytes, symbols, and UGR/ternary comments
+ * - Default mode: annotated listing with hex bytes, symbols, and UGR/ternary comments; addresses are offsets in the image
  * - --emit-tja mode: emits clean re-assemblable .tja source for round-trip verification
  */
 
@@ -34,17 +34,6 @@ static uint32_t get_le32(const uint8_t *p) {
          | ((uint32_t)p[1] << 8)
          | ((uint32_t)p[2] << 16)
          | ((uint32_t)p[3] << 24);
-}
-
-static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; i++) {
-        crc ^= (uint32_t)data[i];
-        for (int b = 0; b < 8; b++) {
-            crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
-        }
-    }
-    return ~crc;
 }
 
 static void symmap_load(SymMap *sm, const uint8_t *buf, size_t len) {
@@ -103,15 +92,6 @@ static void prescan_targets(SymMap *sm, const uint8_t *code, size_t code_size, u
         uint8_t op_len = 0, b0 = 0, b1 = 0;
         if (tjs_sr_read_op(&sr, &op_len, &b0, &b1) != TJS_OK) break;
 
-        if (op_len == 2 && tjs_isa_is_orth_mem(b0, b1)) {
-            uint8_t op_t = 0, mode_t = 0, mod_t = 0;
-            tjs_isa_decode_orth_mem(b0, b1, NULL, &op_t, &mode_t, &mod_t);
-            if (mode_t == TJS_TRIT_ZERO || mode_t == TJS_TRIT_POS) {
-                int64_t imm = 0;
-                if (tjs_sr_read_int64(&sr, &imm) != TJS_OK) break;
-            }
-            continue;
-        }
         if (op_len == 2 && tjs_isa_is_orth_shift(b0, b1)) {
             uint8_t u_t = 0, s_t = 0, d_t = 0;
             tjs_isa_decode_orth_shift(b1, &u_t, &s_t, &d_t);
@@ -154,62 +134,52 @@ static void prescan_targets(SymMap *sm, const uint8_t *code, size_t code_size, u
     }
 }
 
-static void print_escaped_bdata(const uint8_t *b, size_t len, bool emit_tja) {
-    if (len == 0) return;
-    if (emit_tja) {
-        tjs_io_printf(".bdata\n");
-        tjs_io_printf("    .byte ");
-        for (size_t i = 0; i < len; i++) {
-            tjs_io_printf("%s%u", (i % 16 > 0) ? ", " : "", (unsigned)b[i]);
-            if ((i + 1) % 16 == 0 && i + 1 < len) tjs_io_printf("\n    .byte ");
+static void print_data(const uint8_t *d, uint32_t start, uint32_t end, const SymMap *sm, bool emit_tja) {
+    if (end <= start) return;
+    if (emit_tja) tjs_io_printf("\n.data\n");
+    else          tjs_io_printf("\n; --- .data (%u bytes) ---\n", (unsigned)(end - start));
+    for (uint32_t pos = start; pos < end; ) {
+        /* A line ends at the next label */
+        uint32_t n = 1;
+        const char *nm = symmap_find(sm, TJS_SYM_DATA, pos);
+        while (n < 16u && pos + n < end && !symmap_find(sm, TJS_SYM_DATA, pos + n)) n++;
+        if (nm) tjs_io_printf("%s:\n", nm);
+        if (emit_tja) {
+            tjs_io_printf("    .byte ");
+            for (uint32_t i = 0; i < n; i++) tjs_io_printf("%s%u", i > 0u ? ", " : "", (unsigned)d[pos + i]);
+        } else {
+            tjs_io_printf("  %04X:  ", (unsigned)pos);
+            for (uint32_t i = 0; i < 16u; i++) {
+                if (i < n) tjs_io_printf("%02X ", d[pos + i]);
+                else       tjs_io_printf("   ");
+            }
+            tjs_io_printf(" |");
+            for (uint32_t i = 0; i < n; i++) tjs_io_putc(d[pos + i] >= 32u && d[pos + i] < 127u ? (char)d[pos + i] : '.');
+            tjs_io_putc('|');
         }
-        tjs_io_printf("\n\n");
-        return;
+        tjs_io_printf("\n");
+        pos += n;
     }
-
-    tjs_io_printf("; --- .bdata (%zu bytes) ---\n", len);
-    for (size_t i = 0; i < len; i += 16) {
-        tjs_io_printf(";  %04zX: ", i);
-        for (size_t j = 0; j < 16; j++) {
-            if (i + j < len) tjs_io_printf("%02X ", b[i + j]);
-            else tjs_io_printf("   ");
-        }
-        tjs_io_printf(" |");
-        for (size_t j = 0; j < 16 && i + j < len; j++) {
-            uint8_t c = b[i + j];
-            tjs_io_putc((c >= 32 && c < 127) ? (char)c : '.');
-        }
-        tjs_io_printf("|\n");
-    }
-    tjs_io_printf("\n");
 }
 
-static void print_ddata(const uint8_t *d, size_t dsize, uint32_t dcount, const SymMap *sm, bool emit_tja) {
-    if (dcount == 0) return;
-    TjsStreamReader sr;
-    tjs_sr_init(&sr, d, dsize, 0);
-
-    if (emit_tja) {
-        tjs_io_printf(".ddata\n");
-    } else {
-        tjs_io_printf("; --- .ddata (%u UGR elements, %zu bytes) ---\n", dcount, dsize);
-    }
-
-    for (uint32_t i = 0; i < dcount; i++) {
-        TjsUgr u;
-        if (tjs_ugr_decode_stream(&sr, &u, 0) != TJS_OK) break;
-        char f_ex[256], f_tr[256];
-        tjs_ugr_format(&u,  0, f_ex, sizeof(f_ex));
-        tjs_ugr_format(&u, -1, f_tr, sizeof(f_tr));
-        const char *nm = symmap_find(sm, TJS_SYM_DDATA, i);
-        if (emit_tja) {
-            if (nm) tjs_io_printf("%s:\n", nm);
-            tjs_io_printf("    .ugr %s\n", f_ex);
-        } else {
-            tjs_io_printf(";  D[%u]%s%s = %s  (%s)\n", i, nm ? " " : "", nm ? nm : "", f_ex, f_tr);
+/* Labels after the image. The size of the last one is not in the file. */
+static void print_bss(uint32_t end, const SymMap *sm, bool emit_tja) {
+    uint32_t pos = (end + 7u) & ~7u;
+    bool first = true;
+    for (;;) {
+        const DisSym *next = NULL;
+        for (size_t i = 0; i < sm->nsyms; i++) {
+            const DisSym *y = &sm->syms[i];
+            if (y->kind == TJS_SYM_DATA && (first ? y->val >= pos : y->val > pos) && (!next || y->val < next->val)) next = y;
         }
+        if (!next) return;
+        if (first) tjs_io_printf(emit_tja ? "\n.bss\n" : "\n; --- .bss ---\n");
+        if (next->val > pos) tjs_io_printf("    .space %u\n", (unsigned)(next->val - pos));
+        tjs_io_printf("%s:%s", next->name, emit_tja ? "\n" : "");
+        if (!emit_tja) tjs_io_printf("  ; %04X\n", (unsigned)next->val);
+        pos = next->val;
+        first = false;
     }
-    tjs_io_printf("\n");
 }
 
 static void format_hex_col(const uint8_t *p, size_t n, char *out, size_t cap) {
@@ -261,29 +231,7 @@ static void disassemble_code(const uint8_t *code, size_t code_size, const SymMap
         char asm_text[512];
         char comment[350] = {0};
 
-        if (op_len == 2 && tjs_isa_is_orth_mem(b0, b1)) {
-            char sp = 'D';
-            uint8_t op_t = 0, mode_t = 0, mod_t = 0;
-            tjs_isa_decode_orth_mem(b0, b1, &sp, &op_t, &mode_t, &mod_t);
-            const char *op_s = (op_t == TJS_TRIT_POS) ? "LOAD" : (op_t == TJS_TRIT_NEG ? "STORE" : "LEA");
-            const char *sfx  = (sp == 'B' && op_t == TJS_TRIT_POS && mod_t == TJS_TRIT_NEG) ? "BS" : NULL;
-            char mnem[16];
-            if (sfx) snprintf(mnem, sizeof(mnem), "%s.%s", op_s, sfx);
-            else     snprintf(mnem, sizeof(mnem), "%s.%c", op_s, sp);
-
-            if (mode_t == TJS_TRIT_NEG) {
-                snprintf(asm_text, sizeof(asm_text), "%-10s [%s]", mnem,
-                         (mod_t == TJS_TRIT_POS) ? "TOS++" : "TOS");
-            } else {
-                int64_t imm = 0;
-                tjs_sr_read_int64(&sr, &imm);
-                if (mode_t == TJS_TRIT_ZERO) {
-                    snprintf(asm_text, sizeof(asm_text), "%-10s [%lld]", mnem, (long long)imm);
-                } else {
-                    snprintf(asm_text, sizeof(asm_text), "%-10s [TOS%+lld]", mnem, (long long)imm);
-                }
-            }
-        } else if (op_len == 2 && tjs_isa_is_orth_shift(b0, b1)) {
+        if (op_len == 2 && tjs_isa_is_orth_shift(b0, b1)) {
             uint8_t u_t = 0, s_t = 0, d_t = 0;
             tjs_isa_decode_orth_shift(b1, &u_t, &s_t, &d_t);
             const char *dir_s = (d_t == TJS_TRIT_NEG) ? "SHL" : "SHR";
@@ -310,16 +258,14 @@ static void disassemble_code(const uint8_t *code, size_t code_size, const SymMap
                     sr.pos += 4;
                 }
                 snprintf(asm_text, sizeof(asm_text), "%-10s 0x%08X", ent->mnemonic, u);
+                for (uint8_t kind = TJS_SYM_CODE; kind <= TJS_SYM_DATA && !comment[0]; kind++) {
+                    const char *nm = symmap_find(sm, kind, u - TJS_SDRAM_BASE);
+                    if (nm) snprintf(comment, sizeof(comment), "%s", nm);
+                }
             } else if (ent->opd == TJS_OPD_INT) {
                 int64_t v = 0;
                 tjs_sr_read_int64(&sr, &v);
-                if (op_len == 1 && b0 == OP_SYS) {
-                    const char *sn = tjs_isa_sys_name(v);
-                    if (sn) snprintf(asm_text, sizeof(asm_text), "%-10s %s", ent->mnemonic, sn);
-                    else    snprintf(asm_text, sizeof(asm_text), "%-10s %lld", ent->mnemonic, (long long)v);
-                } else {
-                    snprintf(asm_text, sizeof(asm_text), "%-10s %lld", ent->mnemonic, (long long)v);
-                }
+                snprintf(asm_text, sizeof(asm_text), "%-10s %lld", ent->mnemonic, (long long)v);
             } else if (ent->opd == TJS_OPD_UGR) {
                 TjsUgr u;
                 tjs_ugr_decode_stream(&sr, &u, 0);
@@ -411,19 +357,19 @@ static int tjsdis_app_main(int argc, char **argv) {
     uint8_t hdr_copy[TJS_HEADER_SIZE];
     memcpy(hdr_copy, blob, TJS_HEADER_SIZE);
     memset(hdr_copy + 0x50, 0, 4);
-    bool hdr_crc_ok = (hdr.header_crc32 == 0) || (crc32_ieee(hdr_copy, TJS_HEADER_SIZE) == hdr.header_crc32);
+    bool hdr_crc_ok = (hdr.header_crc32 == 0) || (tjs_crc32(hdr_copy, TJS_HEADER_SIZE) == hdr.header_crc32);
     bool pay_crc_ok = (hdr.payload_crc32 == 0) ||
-                      (crc32_ieee(blob + TJS_HEADER_SIZE, (size_t)fsz - TJS_HEADER_SIZE) == hdr.payload_crc32);
+                      (tjs_crc32(blob + TJS_HEADER_SIZE, (size_t)fsz - TJS_HEADER_SIZE) == hdr.payload_crc32);
 
     SymMap *sm = (SymMap *)calloc(1, sizeof(SymMap));
     if (hdr.symtab_size > 0 && (size_t)hdr.symtab_off + hdr.symtab_size <= (size_t)fsz) {
         symmap_load(sm, blob + hdr.symtab_off, hdr.symtab_size);
     }
 
+    uint32_t code_len = (hdr.data_off > 0u && hdr.data_off < hdr.code_size) ? hdr.data_off : hdr.code_size;
+
     if (emit_tja) {
         if (hdr.prog_name[0]) tjs_io_printf(".name \"%s\"\n", hdr.prog_name);
-        tjs_io_printf(".lim %u\n", hdr.default_lim);
-        tjs_io_printf(".pol %d\n", (int)hdr.default_pol);
         if (hdr.flags != 0) tjs_io_printf(".flags %u\n", hdr.flags);
         if (hdr.entry_off > 0) {
             char eb[80];
@@ -438,26 +384,20 @@ static int tjsdis_app_main(int argc, char **argv) {
                hdr.magic, hdr.header_size, hdr.isa_major, hdr.isa_minor);
         tjs_io_printf(";   Program     : '%s' | Tool: '%s'\n", hdr.prog_name, hdr.author_meta);
         tjs_io_printf(";   Entry PC    : 0x%04X | Flags: 0x%08X\n", hdr.entry_off, hdr.flags);
-        tjs_io_printf(";   ALU Limit   : %uB (%u trits) | Policy: %d\n",
-               hdr.default_lim, hdr.default_lim * 3u, (int)hdr.default_pol);
-        tjs_io_printf(";   Sections    : code=%uB, bdata=%uB, ddata=%u (%uB), symtab=%zu (%uB)\n",
-               hdr.code_size, hdr.bdata_size, hdr.ddata_count, hdr.ddata_size,
-               sm->nsyms, hdr.symtab_size);
+        tjs_io_printf(";   Image       : code=%uB, data=%uB at 0x%08X | symtab=%zu (%uB)\n",
+               code_len, hdr.code_size - code_len, TJS_SDRAM_BASE, sm->nsyms, hdr.symtab_size);
         tjs_io_printf(";   CRC-32      : header=0x%08X (%s), payload=0x%08X (%s)\n",
                hdr.header_crc32, hdr_crc_ok ? "OK" : "MISMATCH",
                hdr.payload_crc32, pay_crc_ok ? "OK" : "MISMATCH");
         tjs_io_printf("; ============================================================\n\n");
     }
 
-    if (hdr.bdata_size > 0 && (size_t)hdr.bdata_off + hdr.bdata_size <= (size_t)fsz) {
-        print_escaped_bdata(blob + hdr.bdata_off, hdr.bdata_size, emit_tja);
-    }
-    if (hdr.ddata_count > 0 && (size_t)hdr.ddata_off + hdr.ddata_size <= (size_t)fsz) {
-        print_ddata(blob + hdr.ddata_off, hdr.ddata_size, hdr.ddata_count, sm, emit_tja);
-    }
     if (hdr.code_size > 0 && (size_t)hdr.code_off + hdr.code_size <= (size_t)fsz) {
-        prescan_targets(sm, blob + hdr.code_off, hdr.code_size, hdr.entry_off);
-        disassemble_code(blob + hdr.code_off, hdr.code_size, sm, emit_tja);
+        const uint8_t *image = blob + hdr.code_off;
+        prescan_targets(sm, image, code_len, hdr.entry_off);
+        disassemble_code(image, code_len, sm, emit_tja);
+        print_data(image, code_len, hdr.code_size, sm, emit_tja);
+        print_bss(hdr.code_size, sm, emit_tja);
     }
 
     free(sm);

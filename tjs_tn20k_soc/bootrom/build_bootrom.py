@@ -10,7 +10,7 @@ Boot Flow (runs natively on the TJS core from 0x0000_0000):
   1. Init LED heartbeat (GPIO.OUT = 0x1500) & print "TJS20K\r\n" on UART0 (BL616)
   2. Check Button S2 (GPIO.DATA_IN & 0x8000): if held -> jump to UART0 Loader
   3. Read QSPI XIP 0x3010_0000: if != "TJS0" (0x3053_4A54) -> jump to UART0 Loader
-     If header bytes +6/+7 are not ISA version 0.6 -> print "VER?\r\n", jump to UART0 Loader
+     If header bytes +6/+7 are not ISA version 0.7 -> print "VER?\r\n", jump to UART0 Loader
   4. QSPI Auto-Boot:
        - Read entry_off (+0x0C), code_off (+0x10), code_size (+0x14)
        - Program DMA-L Ch0 (0x4000_2100): SRC=0x30100000+code_off, DST=0x20000000 (SDRAM),
@@ -211,11 +211,11 @@ def build_bootrom_code():
     a.w32_sub()
     a.br_nz("uart_loader")
 
-    # ISA version (header bytes +6 = major 0, +7 = minor 6): never run an image built for another ISA
+    # ISA version (header bytes +6 = major 0, +7 = minor 7): never run an image built for another ISA
     a.mmio_rd(QSPI_USER + 0x04)
     a.lit32(0xFFFF_0000)
     a.w32_and()
-    a.lit32(0x0600_0000)
+    a.lit32(0x0700_0000)
     a.w32_sub()
     a.br_z("qspi_autoboot")
     a.put_str("VER?\r\n")
@@ -433,7 +433,7 @@ def main():
 
     # Verify Path 1: QSPI Auto-Boot
     qspi = bytearray(512)
-    qspi[0:8] = b"TJS0\0\0\x00\x06"                                    # ISA v0.6
+    qspi[0:8] = b"TJS0\0\0\x00\x07"                                    # ISA v0.7
     struct.pack_into("<III", qspi, 0x0C, 0x0000_0004, 0x0000_0100, 12) # entry=+4, code_off=256, len=12
     qspi[0x100:0x10C] = b"\x28\x28\x28\x28\xDE\xAD\xBE\xEF\x2A\x2A\x2A\x2A"
     pc1, tx1, r1, sd1 = sim_bootrom(code_bytes, btn_s2=False, qspi_mem=qspi)
@@ -452,7 +452,7 @@ def main():
     print("  [PASS] Path 2 (UART0 'TJ' Loader -> SDRAM): 100% EXACT!")
 
     # Verify Path 3: an image for another ISA version is not started; the UART0 loader takes over
-    for ver in (b"\x00\x05", b"\x01\x06"):
+    for ver in (b"\x00\x06", b"\x01\x07"):
         old = bytearray(qspi)
         old[6:8] = ver
         pc3, tx3, r3, sd3 = sim_bootrom(code_bytes, btn_s2=False, qspi_mem=old, uart_rx_bytes=pkt)

@@ -1,0 +1,1 @@
+sgtcc v0.2 Lang Suite: 19 PASSED, 0 FAILED

@@ -1,0 +1,2 @@
+[C TRAP HANDLER] code=2 -> switching to POL_BIGNUM
+Exact 1/31 + 1/37 = 68/1147

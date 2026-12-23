@@ -36,7 +36,7 @@ boot_entry:  ; 0x0000
   009A:  44 18                 LOAD.D [TOS]
   009C:  66 04 00 00 FF FF     LIT.W32 0xFFFF0000
   00A2:  69 04                 W32.AND
-  00A4:  66 04 00 00 00 06     LIT.W32 0x06000000
+  00A4:  66 04 00 00 00 07     LIT.W32 0x07000000
   00AA:  69 02                 W32.SUB
   00AC:  62 0A 51 06           BR.Z qspi_autoboot (rel=+64 -> 0x00F0)
   00B0:  66 04 56 00 00 00     'V'

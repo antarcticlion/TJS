@@ -1,0 +1,19 @@
+3 < 7
+5 == 5
+9 > 2
+=== Tower of Hanoi (N=4) compiled by sgtcc ===
+Move disk 1 : A -> B
+Move disk 2 : A -> C
+Move disk 1 : B -> C
+Move disk 3 : A -> B
+Move disk 1 : C -> A
+Move disk 2 : C -> B
+Move disk 1 : A -> B
+Move disk 4 : A -> C
+Move disk 1 : B -> C
+Move disk 2 : B -> A
+Move disk 1 : C -> A
+Move disk 3 : B -> C
+Move disk 1 : A -> B
+Move disk 2 : A -> C
+Move disk 1 : B -> C

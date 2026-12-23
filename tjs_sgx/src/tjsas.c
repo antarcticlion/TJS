@@ -6,33 +6,35 @@
 #include <ctype.h>
 
 /*
- * tjsas - TJS (Ternary Junction Streamer) Assembler
- * - Single BCT Stream Reader compatible bytecode output (.tjs with 256-byte header)
+ * tjsas - TJS (Ternary Junction Streamer) Assembler (ISA v0.7)
+ * - Output: a .tjs file with a 256-byte header and one memory image, which is loaded at TJS_SDRAM_BASE
+ * - Sections: .code, then .data (.ascii .asciiz .byte .word .ugr .space), then .bss (.space; not in the file)
+ * - A label is a 32-bit address for LIT.W32 and .word; <label>.len is the size of its first data directive
+ * - .ugr writes the two words that LOAD.V reads
  * - Multi-pass fixed-point relaxation for variable-length BCT relative branch offsets
- *   and code-address LIT.S operands
- * - Sections: .code, .bdata (.ascii/.asciiz/.byte), .ddata (.ugr)
- * - Automatic <label>.len constants for .bdata and .ddata labels
- * - Optional binary symbol table section for tjsdis (--strip to omit)
+ * - .include "file" (directory of the source, then -I), symbol table for tjsdis (--strip to omit)
  */
 
 #ifdef TJS_TARGET_SGX
-/* Tuned for RP2350B PSRAM heap (~880 KB AsmCtx, safe within 4 MB SGX heap) */
+/* Tuned for RP2350B PSRAM heap (AsmCtx takes 1.5 MB of the 4 MB SGX heap) */
 #define MAX_SYMS   1536
 #define MAX_INSNS  4096
 #define MAX_BYTES  (64 * 1024)
 #define MAX_ARG    56
+#define MAX_FIXUPS 256
 #else
 #define MAX_SYMS   2048
 #define MAX_INSNS  8192
 #define MAX_BYTES  (256 * 1024)
 #define MAX_ARG    128
+#define MAX_FIXUPS 2048
 #endif
 #define MAX_NAME   64
 
 typedef enum {
     SYM_CODE = 0,
-    SYM_BDATA,
-    SYM_DDATA,
+    SYM_DATA,
+    SYM_BSS,
     SYM_CONST_INT,
     SYM_CONST_UGR
 } SymKind;
@@ -40,7 +42,7 @@ typedef enum {
 typedef struct {
     char    name[MAX_NAME];
     SymKind kind;
-    int64_t val;          /* Offset / index / const int */
+    int64_t val;          /* Offset in the section / const int */
     TjsUgr  ugr_val;      /* Used when kind == SYM_CONST_UGR */
     size_t  insn_idx;     /* For SYM_CODE: attached instruction index */
     bool    defined;
@@ -48,8 +50,8 @@ typedef struct {
 
 typedef enum {
     IR_FIXED = 0,     /* Opcode only (1 or 2 bytes) */
-    IR_OP_INT,        /* Opcode + 1 BCT integer expression/label */
-    IR_OP_UGR,        /* LIT.S + UGR literal or symbol/label address */
+    IR_OP_INT,        /* Opcode + 1 BCT integer expression */
+    IR_OP_UGR,        /* LIT.S + UGR literal or .const */
     IR_OP_REL1,       /* Opcode + 1 relative branch target */
     IR_OP_REL3,       /* BR3 + 3 relative branch targets */
     IR_OP_U32         /* Opcode + 4-byte raw LE32 word (LIT.W32) */
@@ -77,15 +79,21 @@ typedef struct {
     AsmInsn  insns[MAX_INSNS];
     size_t   ninsns;
 
-    uint8_t  bdata[MAX_BYTES];
-    size_t   bdata_len;
+    uint8_t  data[MAX_BYTES];
+    size_t   data_len;
+    size_t   bss_len;
+    uint8_t  pool[MAX_BYTES];   /* BCT streams of the long values of .ugr; they follow the last data */
+    size_t   pool_len, pool_at;
 
-    uint8_t  ddata[MAX_BYTES];
-    size_t   ddata_len;
-    uint32_t ddata_count;
+    /* .word values and .ugr pointers that depend on the final addresses */
+    struct { uint32_t off; int line_no; char expr[MAX_NAME + 16]; } fix[MAX_FIXUPS];
+    size_t   nfix;
 
     uint8_t  code[MAX_BYTES];
     size_t   code_len;
+
+    char     inc_dirs[8][256];
+    int      ninc_dirs;
 
     bool     strip_syms;
     int      errors;
@@ -124,17 +132,6 @@ static void strip_comment(char *s) {
     }
 }
 
-static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; i++) {
-        crc ^= (uint32_t)data[i];
-        for (int b = 0; b < 8; b++) {
-            crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
-        }
-    }
-    return ~crc;
-}
-
 static Symbol *sym_find(AsmCtx *ctx, const char *name) {
     for (size_t i = 0; i < ctx->nsyms; i++) {
         if (strcmp(ctx->syms[i].name, name) == 0) return &ctx->syms[i];
@@ -167,7 +164,19 @@ static void define_len_sym(AsmCtx *ctx, const char *base_name, int64_t len_val, 
     }
 }
 
-/* Parse integer expression: decimal, hex (0x..), ternary (0t..), char ('A'), built-in const, or symbol */
+#define ALIGN8(x) (((x) + 7u) & ~(size_t)7u)
+
+/* Address of a label. The sections follow each other in the order .code, .data, .bss, each on a multiple of 8. */
+static int64_t sym_addr(const AsmCtx *ctx, const Symbol *s) {
+    size_t base = 0;
+    if (s->kind != SYM_CODE) base = ALIGN8(ctx->code_len);
+    if (s->kind == SYM_BSS)  base = ALIGN8(base + ctx->data_len);
+    return (int64_t)TJS_SDRAM_BASE + (int64_t)base + s->val;
+}
+
+static bool is_label(const Symbol *s) { return s->kind == SYM_CODE || s->kind == SYM_DATA || s->kind == SYM_BSS; }
+
+/* Parse integer expression: decimal, hex (0x..), ternary (0t..), char ('A'), built-in const, or symbol[+-int] */
 static bool eval_int_expr(AsmCtx *ctx, const char *expr, int64_t *out_val, bool allow_undef) {
     char buf[128];
     strncpy(buf, expr, sizeof(buf) - 1);
@@ -217,13 +226,24 @@ static bool eval_int_expr(AsmCtx *ctx, const char *expr, int64_t *out_val, bool 
     if (tjs_isa_lookup_builtin_const(s, out_val)) return true;
 
     /* User symbol */
+    int64_t add = 0;
+    char *pm = s + strcspn(s, "+-");
+    if (*pm && pm != s) {
+        char sign = *pm;
+        *pm = '\0';
+        if (!eval_int_expr(ctx, pm + 1, &add, false)) return false;
+        if (sign == '-') add = -add;
+        s = trim_ws(s);
+    }
     Symbol *sym = sym_find(ctx, s);
     if (sym && sym->defined) {
         if (sym->kind == SYM_CONST_UGR) {
             if (!tjs_ugr_is_int(&sym->ugr_val)) return false;
-            return tjs_int_to_i64(&sym->ugr_val.nr, out_val);
+            if (!tjs_int_to_i64(&sym->ugr_val.nr, out_val)) return false;
+            *out_val += add;
+            return true;
         }
-        *out_val = sym->val;
+        *out_val = (is_label(sym) ? sym_addr(ctx, sym) : sym->val) + add;
         return true;
     }
     if (allow_undef) {
@@ -306,62 +326,126 @@ static int split_args(const char *rest, char args[3][MAX_ARG]) {
     return count;
 }
 
-/* Parse orthogonal memory bracket expression: [TOS], [TOS++], [TOS+imm], [imm] */
-static bool parse_orth_mem_arg(const char *arg, uint8_t *out_mode_t,
-                               uint8_t *out_mod_t, char *out_imm, size_t imm_cap) {
-    size_t len = strlen(arg);
-    if (len < 3 || arg[0] != '[' || arg[len - 1] != ']') return false;
+static void put_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
 
-    char inner[128];
-    if (len - 2 >= sizeof(inner)) return false;
-    memcpy(inner, arg + 1, len - 2);
-    inner[len - 2] = '\0';
-    char *s = trim_ws(inner);
+/* ---- Data directives ---- */
 
-    *out_mod_t = TJS_TRIT_ZERO;
-    out_imm[0] = '\0';
+static bool put_data(AsmCtx *ctx, const uint8_t *p, size_t n, int line_no) {
+    if (n > MAX_BYTES - ctx->data_len) {
+        tjs_io_eprintf("line %d: .data is too large\n", line_no);
+        ctx->errors++;
+        return false;
+    }
+    if (p) memcpy(ctx->data + ctx->data_len, p, n);
+    else   memset(ctx->data + ctx->data_len, 0, n);
+    ctx->data_len += n;
+    return true;
+}
 
-    if (stricmp_a(s, "TOS") == 0) {
-        *out_mode_t = TJS_TRIT_NEG;
-        return true;
+/* A word that is computed when all addresses are known */
+static bool put_word_later(AsmCtx *ctx, const char *expr, int line_no) {
+    if (ctx->nfix >= MAX_FIXUPS || strlen(expr) >= sizeof(ctx->fix[0].expr)) {
+        tjs_io_eprintf("line %d: too many or too long .word expressions\n", line_no);
+        ctx->errors++;
+        return false;
     }
-    if (stricmp_a(s, "TOS++") == 0) {
-        *out_mode_t = TJS_TRIT_NEG;
-        *out_mod_t  = TJS_TRIT_POS;
-        return true;
-    }
-    if (strlen(s) > 4 &&
-        toupper((unsigned char)s[0]) == 'T' &&
-        toupper((unsigned char)s[1]) == 'O' &&
-        toupper((unsigned char)s[2]) == 'S' &&
-        (s[3] == '+' || s[3] == '-')) {
-        *out_mode_t = TJS_TRIT_POS;
-        const char *off = (s[3] == '+') ? (s + 4) : (s + 3);
-        strncpy(out_imm, off, imm_cap - 1);
-        out_imm[imm_cap - 1] = '\0';
-        return true;
-    }
+    ctx->fix[ctx->nfix].off = (uint32_t)ctx->data_len;
+    ctx->fix[ctx->nfix].line_no = line_no;
+    snprintf(ctx->fix[ctx->nfix++].expr, sizeof(ctx->fix[0].expr), "%s", expr);
+    return put_data(ctx, NULL, 4, line_no);
+}
 
-    /* Immediate address / offset: [imm] or [FP+imm] */
-    *out_mode_t = TJS_TRIT_ZERO;
-    if (strlen(s) > 3 &&
-        toupper((unsigned char)s[0]) == 'F' &&
-        toupper((unsigned char)s[1]) == 'P' &&
-        (s[2] == '+' || s[2] == '-')) {
-        const char *off = (s[2] == '+') ? (s + 3) : (s + 2);
-        strncpy(out_imm, off, imm_cap - 1);
-    } else {
-        strncpy(out_imm, s, imm_cap - 1);
+/* The two words of STORE.V, so that the values of an array are 8 bytes apart */
+static bool put_ugr(AsmCtx *ctx, const TjsUgr *u, int line_no) {
+    uint8_t b[TJS_UGR_MAX_STREAM] = { 0 }, w[8];
+    size_t len = 0;
+    if (tjs_ugr_encode_stream(u, b, sizeof(b), &len) != TJS_OK) return false;
+    int8_t sg = tjs_ugr_sign(u);
+    uint32_t flags = (u->is_err ? TJS_DESC_ERR : 0u) | (tjs_ugr_is_int(u) ? TJS_DESC_INT : 0u) | (tjs_ugr_is_real(u) ? TJS_DESC_REAL : 0u);
+    uint32_t sign = sg == 0 ? TJS_SIGN_ZERO : sg == 1 ? TJS_SIGN_POS : sg == -1 ? TJS_SIGN_NEG : TJS_SIGN_NONE;
+    if (len <= 4u) flags |= TJS_DESC_INLINE;
+    put_le32(w + 4, ((flags << 24) | (sign << 16) | (uint32_t)len) ^ TJS_DESC_ZERO_HI);
+    if (len <= 4u) {
+        memcpy(w, b, 4);
+        return put_data(ctx, w, 8, line_no);
     }
-    out_imm[imm_cap - 1] = '\0';
+    if (ctx->pool_len + len > sizeof(ctx->pool)) return false;
+    memcpy(ctx->pool + ctx->pool_len, b, len);
+    char expr[32];
+    snprintf(expr, sizeof(expr), ".pool+%u", (unsigned)ctx->pool_len);
+    ctx->pool_len += len;
+    return put_word_later(ctx, expr, line_no) && put_data(ctx, w + 4, 4, line_no);
+}
+
+static bool data_directive(AsmCtx *ctx, const char *tok, char *rest, int line_no) {
+    uint8_t buf[1024];
+    size_t len = 0;
+    if (stricmp_a(tok, ".ascii") == 0 || stricmp_a(tok, ".asciiz") == 0) {
+        if (!parse_quoted_str(rest, buf, sizeof(buf) - 1, &len)) return false;
+        if (tok[6] != '\0') buf[len++] = 0;
+        return put_data(ctx, buf, len, line_no);
+    }
+    if (stricmp_a(tok, ".space") == 0) {
+        int64_t n = 0;
+        return eval_int_expr(ctx, rest, &n, false) && n >= 0 && n <= MAX_BYTES && put_data(ctx, NULL, (size_t)n, line_no);
+    }
+    bool is_byte = stricmp_a(tok, ".byte") == 0, is_word = stricmp_a(tok, ".word") == 0;
+    for (char *cur = rest; cur; ) {
+        char *comma = strchr(cur, ',');
+        if (comma) *comma++ = '\0';
+        char *item = trim_ws(cur);
+        int64_t v = 0;
+        TjsUgr u;
+        if (is_byte) {
+            uint8_t b;
+            if (!eval_int_expr(ctx, item, &v, false)) return false;
+            b = (uint8_t)v;
+            if (!put_data(ctx, &b, 1, line_no)) return true;
+        } else if (is_word) {
+            if (!put_word_later(ctx, item, line_no)) return true;
+        } else {
+            const Symbol *sym = sym_find(ctx, item);
+            if (sym && sym->defined && sym->kind == SYM_CONST_UGR) u = sym->ugr_val;
+            else if (tjs_ugr_parse(&u, item) != TJS_OK) {
+                if ((sym && is_label(sym)) || !eval_int_expr(ctx, item, &v, false)) return false;
+                tjs_ugr_from_i64(&u, v, 0, 1);
+            }
+            if (!put_ugr(ctx, &u, line_no)) return false;
+        }
+        cur = comma;
+    }
     return true;
 }
 
 /* ---- Pass 1: Parse Source into IR & Data Sections ---- */
 
-typedef enum { SEC_CODE = 0, SEC_BDATA, SEC_DDATA } SectionKind;
+typedef enum { SEC_CODE = 0, SEC_DATA, SEC_BSS } SectionKind;
 
-static void parse_source(AsmCtx *ctx, const uint8_t *src, size_t src_len) {
+static void parse_source(AsmCtx *ctx, const uint8_t *src, size_t src_len, const char *path, int depth);
+
+static bool include_file(AsmCtx *ctx, const char *name, const char *from, int depth) {
+    char cand[512], err[128];
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    const char *slash = strrchr(from, '/');
+    if (depth > 8) return false;
+    for (int i = -1; i <= ctx->ninc_dirs; i++) {
+        if (i < 0) snprintf(cand, sizeof(cand), "%.*s%s", slash ? (int)(slash - from + 1) : 0, from, name);
+        else snprintf(cand, sizeof(cand), "%s/%s", i < ctx->ninc_dirs ? ctx->inc_dirs[i] : "include", name);
+        if (!tjs_io_read_file(cand, &buf, &len, err, sizeof(err))) continue;
+        parse_source(ctx, buf, len, cand, depth + 1);
+        free(buf);
+        return true;
+    }
+    return false;
+}
+
+static void parse_source(AsmCtx *ctx, const uint8_t *src, size_t src_len, const char *path, int depth) {
     char line[1024];
     int line_no = 0;
     size_t pos = 0;
@@ -415,14 +499,10 @@ static void parse_source(AsmCtx *ctx, const uint8_t *src, size_t src_len) {
                         sym->kind     = SYM_CODE;
                         sym->insn_idx = ctx->ninsns;
                         sym->val      = 0;
-                    } else if (sec == SEC_BDATA) {
-                        sym->kind = SYM_BDATA;
-                        sym->val  = (int64_t)ctx->bdata_len;
-                        strncpy(pending_data_label, lname, MAX_NAME - 1);
                     } else {
-                        sym->kind = SYM_DDATA;
-                        sym->val  = (int64_t)ctx->ddata_count;
-                        strncpy(pending_data_label, lname, MAX_NAME - 1);
+                        sym->kind = (sec == SEC_DATA) ? SYM_DATA : SYM_BSS;
+                        sym->val  = (int64_t)(sec == SEC_DATA ? ctx->data_len : ctx->bss_len);
+                        snprintf(pending_data_label, sizeof(pending_data_label), "%.*s", MAX_NAME - 1, lname);
                     }
                 }
             }
@@ -445,14 +525,25 @@ static void parse_source(AsmCtx *ctx, const uint8_t *src, size_t src_len) {
             if (stricmp_a(tok, ".code") == 0) {
                 sec = SEC_CODE;
                 pending_data_label[0] = '\0';
-            } else if (stricmp_a(tok, ".bdata") == 0) {
-                sec = SEC_BDATA;
+            } else if (stricmp_a(tok, ".data") == 0) {
+                sec = SEC_DATA;
+                put_data(ctx, NULL, ALIGN8(ctx->data_len) - ctx->data_len, line_no); /* what an included file left */
                 pending_data_label[0] = '\0';
-            } else if (stricmp_a(tok, ".ddata") == 0) {
-                sec = SEC_DDATA;
+            } else if (stricmp_a(tok, ".bss") == 0) {
+                sec = SEC_BSS;
+                ctx->bss_len = ALIGN8(ctx->bss_len);
                 pending_data_label[0] = '\0';
+            } else if (stricmp_a(tok, ".include") == 0) {
+                uint8_t nb[256];
+                size_t nl = 0;
+                if (parse_quoted_str(rest, nb, sizeof(nb) - 1, &nl)) nb[nl] = 0;
+                if (nl == 0 || !include_file(ctx, (const char *)nb, path, depth)) {
+                    tjs_io_eprintf("line %d: cannot include %s\n", line_no, rest);
+                    ctx->errors++;
+                }
+                sec = SEC_CODE;
             } else if (stricmp_a(tok, ".name") == 0) {
-                uint8_t nb[32];
+                uint8_t nb[sizeof(ctx->hdr.prog_name)];
                 size_t nl = 0;
                 if (!parse_quoted_str(rest, nb, sizeof(nb) - 1, &nl)) {
                     tjs_io_eprintf("line %d: invalid .name string\n", line_no);
@@ -464,22 +555,6 @@ static void parse_source(AsmCtx *ctx, const uint8_t *src, size_t src_len) {
             } else if (stricmp_a(tok, ".entry") == 0) {
                 strncpy(ctx->entry_label, rest, MAX_NAME - 1);
                 ctx->has_entry = true;
-            } else if (stricmp_a(tok, ".lim") == 0) {
-                int64_t v = 16;
-                if (!eval_int_expr(ctx, rest, &v, false) || v < 0) {
-                    tjs_io_eprintf("line %d: invalid .lim value '%s'\n", line_no, rest);
-                    ctx->errors++;
-                } else {
-                    ctx->hdr.default_lim = (uint16_t)v;
-                }
-            } else if (stricmp_a(tok, ".pol") == 0) {
-                int64_t v = -1;
-                if (!eval_int_expr(ctx, rest, &v, false) || v < -1 || v > 2) {
-                    tjs_io_eprintf("line %d: invalid .pol value '%s' (expect -1..2)\n", line_no, rest);
-                    ctx->errors++;
-                } else {
-                    ctx->hdr.default_pol = (int16_t)v;
-                }
             } else if (stricmp_a(tok, ".flags") == 0) {
                 int64_t v = 0;
                 if (!eval_int_expr(ctx, rest, &v, false)) {
@@ -517,92 +592,33 @@ static void parse_source(AsmCtx *ctx, const uint8_t *src, size_t src_len) {
                         }
                     }
                 }
-            } else if (stricmp_a(tok, ".ascii") == 0 || stricmp_a(tok, ".asciiz") == 0) {
-                if (sec != SEC_BDATA) {
-                    tjs_io_eprintf("line %d: %s only allowed in .bdata section\n", line_no, tok);
+            } else if (sec == SEC_BSS && stricmp_a(tok, ".space") == 0) {
+                int64_t n = 0;
+                if (!eval_int_expr(ctx, rest, &n, false) || n < 0 || n > (int64_t)TJS_VHEAP_BASE - (int64_t)TJS_SDRAM_BASE) {
+                    tjs_io_eprintf("line %d: invalid .space '%s'\n", line_no, rest);
                     ctx->errors++;
                 } else {
-                    size_t slen = 0;
-                    if (!parse_quoted_str(rest, ctx->bdata + ctx->bdata_len,
-                                          MAX_BYTES - ctx->bdata_len - 1, &slen)) {
-                        tjs_io_eprintf("line %d: invalid string literal in %s\n", line_no, tok);
-                        ctx->errors++;
-                    } else {
-                        ctx->bdata_len += slen;
-                        if (stricmp_a(tok, ".asciiz") == 0) {
-                            ctx->bdata[ctx->bdata_len++] = 0;
-                            slen++;
-                        }
-                        if (pending_data_label[0]) {
-                            define_len_sym(ctx, pending_data_label, (int64_t)slen, line_no);
-                            pending_data_label[0] = '\0';
-                        }
-                    }
+                    ctx->bss_len += (size_t)n;
                 }
-            } else if (stricmp_a(tok, ".byte") == 0) {
-                if (sec != SEC_BDATA) {
-                    tjs_io_eprintf("line %d: .byte only allowed in .bdata\n", line_no);
+            } else if (stricmp_a(tok, ".align8") == 0 && sec != SEC_CODE) {
+                if (sec == SEC_BSS) ctx->bss_len = ALIGN8(ctx->bss_len);
+                else put_data(ctx, NULL, ALIGN8(ctx->data_len) - ctx->data_len, line_no);
+            } else if (stricmp_a(tok, ".ascii") == 0 || stricmp_a(tok, ".asciiz") == 0 || stricmp_a(tok, ".byte") == 0 ||
+                       stricmp_a(tok, ".word") == 0  || stricmp_a(tok, ".ugr") == 0    || stricmp_a(tok, ".space") == 0) {
+                size_t start = ctx->data_len;
+                if (sec != SEC_DATA) {
+                    tjs_io_eprintf("line %d: %s is only allowed in .data\n", line_no, tok);
                     ctx->errors++;
-                } else {
-                    size_t start = ctx->bdata_len;
-                    char *cur = rest;
-                    while (*cur) {
-                        char *comma = strchr(cur, ',');
-                        if (comma) *comma = '\0';
-                        int64_t bv = 0;
-                        if (!eval_int_expr(ctx, cur, &bv, false)) {
-                            tjs_io_eprintf("line %d: invalid .byte value '%s'\n", line_no, cur);
-                            ctx->errors++;
-                            break;
-                        }
-                        if (ctx->bdata_len < MAX_BYTES) ctx->bdata[ctx->bdata_len++] = (uint8_t)(bv & 0xFF);
-                        if (!comma) break;
-                        cur = comma + 1;
-                    }
-                    if (pending_data_label[0]) {
-                        define_len_sym(ctx, pending_data_label, (int64_t)(ctx->bdata_len - start), line_no);
-                        pending_data_label[0] = '\0';
-                    }
-                }
-            } else if (stricmp_a(tok, ".ugr") == 0) {
-                if (sec != SEC_DDATA) {
-                    tjs_io_eprintf("line %d: .ugr only allowed in .ddata\n", line_no);
+                } else if ((tok[1] == 'u' || tok[1] == 'U') && start % 8u != 0) {
+                    tjs_io_eprintf("line %d: .ugr needs an address that is a multiple of 8 (.align8)\n", line_no);
                     ctx->errors++;
-                } else {
-                    uint32_t start_cnt = ctx->ddata_count;
-                    char *cur = rest;
-                    while (*cur) {
-                        char *comma = strchr(cur, ',');
-                        if (comma) *comma = '\0';
-                        char *item = trim_ws(cur);
-                        TjsUgr u;
-                        int64_t iv = 0;
-                        if (tjs_ugr_parse(&u, item) != TJS_OK) {
-                            if (eval_int_expr(ctx, item, &iv, false)) {
-                                tjs_ugr_from_i64(&u, iv, 0, 1);
-                            } else {
-                                tjs_io_eprintf("line %d: invalid .ugr literal '%s'\n", line_no, item);
-                                ctx->errors++;
-                                break;
-                            }
-                        }
-                        size_t elen = 0;
-                        if (tjs_ugr_encode_stream(&u, ctx->ddata + ctx->ddata_len,
-                                                  MAX_BYTES - ctx->ddata_len, &elen) != TJS_OK) {
-                            tjs_io_eprintf("line %d: .ddata buffer overflow\n", line_no);
-                            ctx->errors++;
-                            break;
-                        }
-                        ctx->ddata_len += elen;
-                        ctx->ddata_count++;
-                        if (!comma) break;
-                        cur = comma + 1;
-                    }
-                    if (pending_data_label[0]) {
-                        define_len_sym(ctx, pending_data_label, (int64_t)(ctx->ddata_count - start_cnt), line_no);
-                        pending_data_label[0] = '\0';
-                    }
+                } else if (!data_directive(ctx, tok, rest, line_no)) {
+                    tjs_io_eprintf("line %d: invalid operand of %s\n", line_no, tok);
+                    ctx->errors++;
+                } else if (pending_data_label[0]) {
+                    define_len_sym(ctx, pending_data_label, (int64_t)(ctx->data_len - start), line_no);
                 }
+                pending_data_label[0] = '\0';
             } else {
                 tjs_io_eprintf("line %d: unknown directive '%s'\n", line_no, tok);
                 ctx->errors++;
@@ -634,44 +650,7 @@ static void parse_source(AsmCtx *ctx, const uint8_t *src, size_t src_len) {
         memset(in, 0, sizeof(*in));
         in->line_no = line_no;
 
-        /* Special check 1: Orthogonal Memory instructions (LOAD/STORE/LEA + .L/.D/.B/.BS with [...]) */
-        bool is_orth_mem = false;
-        if (nargs == 1 && args[0][0] == '[') {
-            char sp = 0;
-            uint8_t op_t = 0, mode_t = 0, mod_t = 0;
-            bool signed_b = false;
-            if      (stricmp_a(tok, "LOAD.L")  == 0) { sp = 'L'; op_t = TJS_TRIT_POS;  is_orth_mem = true; }
-            else if (stricmp_a(tok, "STORE.L") == 0) { sp = 'L'; op_t = TJS_TRIT_NEG;  is_orth_mem = true; }
-            else if (stricmp_a(tok, "LEA.L")   == 0) { sp = 'L'; op_t = TJS_TRIT_ZERO; is_orth_mem = true; }
-            else if (stricmp_a(tok, "LOAD.D")  == 0) { sp = 'D'; op_t = TJS_TRIT_POS;  is_orth_mem = true; }
-            else if (stricmp_a(tok, "STORE.D") == 0) { sp = 'D'; op_t = TJS_TRIT_NEG;  is_orth_mem = true; }
-            else if (stricmp_a(tok, "LEA.D")   == 0) { sp = 'D'; op_t = TJS_TRIT_ZERO; is_orth_mem = true; }
-            else if (stricmp_a(tok, "LOAD.B")  == 0) { sp = 'B'; op_t = TJS_TRIT_POS;  is_orth_mem = true; }
-            else if (stricmp_a(tok, "LOAD.BS") == 0) { sp = 'B'; op_t = TJS_TRIT_POS;  is_orth_mem = true; signed_b = true; }
-            else if (stricmp_a(tok, "STORE.B") == 0) { sp = 'B'; op_t = TJS_TRIT_NEG;  is_orth_mem = true; }
-            else if (stricmp_a(tok, "LEA.B")   == 0) { sp = 'B'; op_t = TJS_TRIT_ZERO; is_orth_mem = true; }
-
-            if (is_orth_mem) {
-                char imm_str[128];
-                if (!parse_orth_mem_arg(args[0], &mode_t, &mod_t, imm_str, sizeof(imm_str))) {
-                    tjs_io_eprintf("line %d: invalid memory operand '%s'\n", line_no, args[0]);
-                    ctx->errors++;
-                    continue;
-                }
-                if (signed_b) mod_t = TJS_TRIT_NEG;
-                in->op_len = 2;
-                tjs_isa_encode_orth_mem(sp, op_t, mode_t, mod_t, &in->b0, &in->b1);
-                if (mode_t == TJS_TRIT_ZERO || mode_t == TJS_TRIT_POS) {
-                    in->kind = IR_OP_INT;
-                    snprintf(in->arg[0], sizeof(in->arg[0]), "%.*s", (int)(sizeof(in->arg[0]) - 1), imm_str);
-                } else {
-                    in->kind = IR_FIXED;
-                }
-                continue;
-            }
-        }
-
-        /* Special check 2: Orthogonal Shift instructions (SHL/SHR .T / .T1 / .M / .Y) */
+        /* Orthogonal Shift instructions (SHL/SHR .T / .T1 / .M / .Y) */
         {
             bool is_sh = false;
             uint8_t unit_t = TJS_TRIT_NEG, src_t = TJS_TRIT_ZERO, dir_t = TJS_TRIT_NEG;
@@ -779,11 +758,18 @@ static bool encode_ugr_operand(AsmCtx *ctx, const char *arg, uint8_t *out, size_
                                size_t *out_len, bool strict, int line_no) {
     TjsUgr u;
     int64_t iv = 0;
-    /* Check user symbol first (so labels & .const resolve cleanly) */
+    /* User symbols (.const, <label>.len) first */
     Symbol *sym = sym_find(ctx, arg);
     if (sym && sym->defined) {
         if (sym->kind == SYM_CONST_UGR) {
             u = sym->ugr_val;
+        } else if (is_label(sym)) {
+            if (strict) {
+                tjs_io_eprintf("line %d: '%s' is an address: use LIT.W32\n", line_no, arg);
+                ctx->errors++;
+            }
+            tjs_ugr_zero(&u);
+            if (strict) return false;
         } else {
             tjs_ugr_from_i64(&u, sym->val, 0, 1);
         }
@@ -914,17 +900,7 @@ static bool relax_and_emit(AsmCtx *ctx) {
         if (in->op_len == 2) ctx->code[ctx->code_len++] = in->b1;
 
         if (in->kind == IR_OP_U32) {
-            int64_t v = 0;
-            if (!eval_int_expr(ctx, in->arg[0], &v, false)) {
-                tjs_io_eprintf("line %d: undefined symbol or invalid u32 '%s'\n", in->line_no, in->arg[0]);
-                ctx->errors++;
-                return false;
-            }
-            uint32_t u = (uint32_t)v;
-            ctx->code[ctx->code_len++] = (uint8_t)(u & 0xFFu);
-            ctx->code[ctx->code_len++] = (uint8_t)((u >> 8) & 0xFFu);
-            ctx->code[ctx->code_len++] = (uint8_t)((u >> 16) & 0xFFu);
-            ctx->code[ctx->code_len++] = (uint8_t)((u >> 24) & 0xFFu);
+            ctx->code_len += 4u; /* filled in below, when the length of the code is known */
         } else if (in->kind == IR_OP_INT) {
             int64_t v = 0;
             if (!eval_int_expr(ctx, in->arg[0], &v, false)) {
@@ -978,6 +954,38 @@ static bool relax_and_emit(AsmCtx *ctx) {
         }
     }
 
+    /* All addresses are known now */
+    for (size_t i = 0; i < ctx->ninsns; i++) {
+        AsmInsn *in = &ctx->insns[i];
+        int64_t v = 0;
+        if (in->kind != IR_OP_U32) continue;
+        if (!eval_int_expr(ctx, in->arg[0], &v, false) || v < INT32_MIN || v > (int64_t)UINT32_MAX) {
+            tjs_io_eprintf("line %d: undefined symbol or invalid 32-bit word '%s'\n", in->line_no, in->arg[0]);
+            ctx->errors++;
+            return false;
+        }
+        put_le32(ctx->code + in->pc + in->op_len, (uint32_t)v);
+    }
+    size_t end = ALIGN8(ALIGN8(ctx->code_len) + ctx->data_len) + ctx->bss_len;
+    if (ALIGN8(ctx->code_len) + ctx->data_len > MAX_BYTES || end > TJS_VHEAP_BASE - TJS_SDRAM_BASE) {
+        tjs_io_eprintf("tjsas: the program needs %zu bytes; there is room for %u below the V-Heap\n",
+                       end, (unsigned)(TJS_VHEAP_BASE - TJS_SDRAM_BASE));
+        ctx->errors++;
+        return false;
+    }
+    if (ctx->data_len > 0) while (ctx->code_len % 8u != 0) ctx->code[ctx->code_len++] = OP_NOP;
+    for (size_t i = 0; i < ctx->nfix; i++) {
+        int64_t v = 0;
+        if (strncmp(ctx->fix[i].expr, ".pool+", 6) == 0) {
+            v = (int64_t)TJS_SDRAM_BASE + (int64_t)(ctx->code_len + ctx->pool_at) + strtol(ctx->fix[i].expr + 6, NULL, 10);
+        } else if (!eval_int_expr(ctx, ctx->fix[i].expr, &v, false)) {
+            tjs_io_eprintf("line %d: undefined symbol or invalid word '%s'\n", ctx->fix[i].line_no, ctx->fix[i].expr);
+            ctx->errors++;
+            return false;
+        }
+        put_le32(ctx->data + ctx->fix[i].off, (uint32_t)v);
+    }
+
     if (ctx->has_entry) {
         Symbol *es = sym_find(ctx, ctx->entry_label);
         if (!es || !es->defined || es->kind != SYM_CODE) {
@@ -988,13 +996,6 @@ static bool relax_and_emit(AsmCtx *ctx) {
         ctx->hdr.entry_off = (uint32_t)es->val;
     }
     return ctx->errors == 0;
-}
-
-static void put_le32(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)(v & 0xFFu);
-    p[1] = (uint8_t)((v >> 8) & 0xFFu);
-    p[2] = (uint8_t)((v >> 16) & 0xFFu);
-    p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
 static bool write_tjs_file(AsmCtx *ctx, const char *out_path) {
@@ -1009,13 +1010,12 @@ static bool write_tjs_file(AsmCtx *ctx, const char *out_path) {
         for (size_t i = 0; i < ctx->nsyms; i++) {
             Symbol *s = &ctx->syms[i];
             if (!s->defined) continue;
-            if (s->kind != SYM_CODE && s->kind != SYM_BDATA && s->kind != SYM_DDATA) continue;
+            if (!is_label(s)) continue;
             size_t nlen = strlen(s->name);
             if (nlen > 255 || symlen + 6 + nlen > symcap) break;
-            symbuf[symlen++] = (uint8_t)(s->kind == SYM_CODE ? TJS_SYM_CODE :
-                                         (s->kind == SYM_BDATA ? TJS_SYM_BDATA : TJS_SYM_DDATA));
+            symbuf[symlen++] = (uint8_t)(s->kind == SYM_CODE ? TJS_SYM_CODE : TJS_SYM_DATA);
             symbuf[symlen++] = (uint8_t)nlen;
-            put_le32(symbuf + symlen, (uint32_t)s->val);
+            put_le32(symbuf + symlen, (uint32_t)sym_addr(ctx, s) - TJS_SDRAM_BASE);
             symlen += 4;
             memcpy(symbuf + symlen, s->name, nlen);
             symlen += nlen;
@@ -1024,17 +1024,9 @@ static bool write_tjs_file(AsmCtx *ctx, const char *out_path) {
 
     uint32_t off = TJS_HEADER_SIZE;
     ctx->hdr.code_off    = off;
-    ctx->hdr.code_size   = (uint32_t)ctx->code_len;
+    ctx->hdr.code_size   = (uint32_t)(ctx->code_len + ctx->data_len);
+    ctx->hdr.data_off    = (uint32_t)ctx->code_len;
     off += ctx->hdr.code_size;
-
-    ctx->hdr.bdata_off   = off;
-    ctx->hdr.bdata_size  = (uint32_t)ctx->bdata_len;
-    off += ctx->hdr.bdata_size;
-
-    ctx->hdr.ddata_off   = off;
-    ctx->hdr.ddata_size  = (uint32_t)ctx->ddata_len;
-    ctx->hdr.ddata_count = ctx->ddata_count;
-    off += ctx->hdr.ddata_size;
 
     if (symlen > 0) {
         ctx->hdr.symtab_off  = off;
@@ -1045,7 +1037,7 @@ static bool write_tjs_file(AsmCtx *ctx, const char *out_path) {
         ctx->hdr.symtab_size = 0;
     }
 
-    strncpy(ctx->hdr.author_meta, "tjsas 0.4", sizeof(ctx->hdr.author_meta) - 1);
+    strncpy(ctx->hdr.author_meta, "tjsas 0.7", sizeof(ctx->hdr.author_meta) - 1);
 
     size_t payload_len = off - TJS_HEADER_SIZE;
     size_t total_len   = TJS_HEADER_SIZE + payload_len;
@@ -1058,15 +1050,14 @@ static bool write_tjs_file(AsmCtx *ctx, const char *out_path) {
     uint8_t *payload = blob + TJS_HEADER_SIZE;
     size_t ppos = 0;
     if (ctx->code_len  > 0) { memcpy(payload + ppos, ctx->code,  ctx->code_len);  ppos += ctx->code_len; }
-    if (ctx->bdata_len > 0) { memcpy(payload + ppos, ctx->bdata, ctx->bdata_len); ppos += ctx->bdata_len; }
-    if (ctx->ddata_len > 0) { memcpy(payload + ppos, ctx->ddata, ctx->ddata_len); ppos += ctx->ddata_len; }
-    if (symlen         > 0) { memcpy(payload + ppos, symbuf,     symlen);         ppos += symlen; }
+    if (ctx->data_len  > 0) { memcpy(payload + ppos, ctx->data,  ctx->data_len);  ppos += ctx->data_len; }
+    if (symlen         > 0) { memcpy(payload + ppos, symbuf,     symlen); }
     free(symbuf);
 
-    ctx->hdr.payload_crc32 = crc32_ieee(payload, payload_len);
+    ctx->hdr.payload_crc32 = tjs_crc32(payload, payload_len);
     ctx->hdr.header_crc32  = 0;
     tjs_header_encode(&ctx->hdr, blob);
-    ctx->hdr.header_crc32 = crc32_ieee(blob, TJS_HEADER_SIZE);
+    ctx->hdr.header_crc32 = tjs_crc32(blob, TJS_HEADER_SIZE);
     tjs_header_encode(&ctx->hdr, blob);
 
     char err[256];
@@ -1082,12 +1073,17 @@ static bool write_tjs_file(AsmCtx *ctx, const char *out_path) {
 static int tjsas_app_main(int argc, char **argv) {
     const char *in_path  = NULL;
     const char *out_path = NULL;
+    const char *inc[8];
+    int ninc = 0;
     bool strip_syms = false;
     bool verbose    = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             out_path = argv[++i];
+        } else if (strncmp(argv[i], "-I", 2) == 0 && (argv[i][2] != '\0' || i + 1 < argc)) {
+            const char *d = argv[i][2] != '\0' ? argv[i] + 2 : argv[++i];
+            if (ninc < 8) inc[ninc++] = d;
         } else if (strcmp(argv[i], "--strip") == 0) {
             strip_syms = true;
         } else if (strcmp(argv[i], "-v") == 0) {
@@ -1098,7 +1094,7 @@ static int tjsas_app_main(int argc, char **argv) {
     }
 
     if (!in_path || !out_path) {
-        tjs_io_eprintf("Usage: %s <input.tja> -o <output.tjs> [--strip] [-v]\n",
+        tjs_io_eprintf("Usage: %s <input.tja> -o <output.tjs> [-I <dir>] [--strip] [-v]\n",
                        (argc > 0 && argv[0]) ? argv[0] : "tjsas");
         return 1;
     }
@@ -1120,7 +1116,11 @@ static int tjsas_app_main(int argc, char **argv) {
     tjs_header_init_default(&ctx->hdr);
     ctx->strip_syms = strip_syms;
 
-    parse_source(ctx, src_buf, src_len);
+    for (int i = 0; i < ninc; i++) snprintf(ctx->inc_dirs[ctx->ninc_dirs++], sizeof(ctx->inc_dirs[0]), "%s", inc[i]);
+
+    parse_source(ctx, src_buf, src_len, in_path, 0);
+    ctx->pool_at = ctx->data_len;
+    put_data(ctx, ctx->pool, ctx->pool_len, 0);
     free(src_buf);
 
     if (ctx->errors > 0 || !relax_and_emit(ctx)) {
@@ -1135,10 +1135,8 @@ static int tjsas_app_main(int argc, char **argv) {
     }
 
     if (verbose) {
-        tjs_io_printf("tjsas: '%s' -> '%s' | code=%zuB, bdata=%zuB, ddata=%u items (%zuB), syms=%zu, total=%zuB\n",
-               in_path, out_path, ctx->code_len, ctx->bdata_len, ctx->ddata_count,
-               ctx->ddata_len, ctx->nsyms,
-               (size_t)TJS_HEADER_SIZE + ctx->code_len + ctx->bdata_len + ctx->ddata_len + ctx->hdr.symtab_size);
+        tjs_io_printf("tjsas: '%s' -> '%s' | code=%zuB, data=%zuB, bss=%zuB, syms=%zu\n", in_path, out_path,
+                      ctx->hdr.code_size - ctx->data_len, ctx->data_len, ctx->bss_len, ctx->nsyms);
     }
     free(ctx);
     return 0;

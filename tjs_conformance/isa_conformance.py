@@ -55,7 +55,7 @@ class U(namedtuple("U", "re im")):
         return int(self.re * d), int(self.im * d), d
 
 ERR = "ERR"
-W = namedtuple("W", "v")                       # TN20K の 32bit 二進記述子
+W = namedtuple("W", "v")                       # 32bit 二進数
 
 def gcd(a, b):
     while b:
@@ -83,44 +83,32 @@ def expect_desc(x):
     fl = (0x08 if i == 0 else 0) | (0x04 if i == 0 and d == 1 else 0)
     return fl, (3 if i else (n > 0) + 2 * (n < 0)), bct_ugr(x)
 
-# ---- 命令表と分類 ------------------------------------------------------------------------------
-# 分類: 共通 = 3 者で同じ意味 / VM専用 / TN20K専用 = もう一方では TRAP_ILLEGAL
-#       別意味 = 番号は共通だが、番地の表し方（VM は整数、TN20K は 32bit 二進）などが異なる
+# ---- 命令表 ------------------------------------------------------------------------------------
 
-ISA = {}
-def _ops(cls, text):
-    for item in text.split():
-        name, code = item.split("=")
-        ISA[name] = (bytes.fromhex(code), cls)
-_ops("共通", """HALT=2A NOP=28 RET=22 BR3=20 CALL=21 LIT.N1=26 LIT.0=24 LIT.P1=25 DROP=0A DUP=08 OVER=09 SWAP=02
+ISA = {k: bytes.fromhex(v) for k, v in (x.split("=") for x in """
+ HALT=2A NOP=28 SYS=29 RET=22 BR3=20 CALL=21 LIT.N1=26 LIT.0=24 LIT.P1=25 DROP=0A DUP=08 OVER=09 SWAP=02
  LIT.S=00 ROT=01 STORE.L=06 CMP=04 LOAD.L=05 SUB=1A NEG=18 ADD=19 DIV=12 MOD=10 MUL=11 TLA.MIN=16 TLA.MUL=14
- TLA.MAX=15 TRAP=6A2A SET.LIM=682A GET.LIM=6828 SET.POL=6829 JMP=6200 BR.Z=620A BR.NZ=6209 BR.ERR=6222
- LEAVE=602A ENTER=6029 IS.ERR=6102 IS.ZERO=6100 IS.INT=6101 IS.REAL=6106 TRIT.LEN=6104 BYTE.LEN=6105
- LIT.I=6601 LIT.NI=6602 LIT.ERR=662A DUP2=4A08 DROP2=4A0A NIP=4A22 TUCK=4A21 DEPTH=4A14 CONJ=5A02 INV=5A00
- NORM2=5A01 ABS=5A06 SGN=5A04 RE=5829 IM=5821 NUM=5825 DEN=5809 UNPACK=5802 PACK=5801 ROUND.T=5902
- ROUND.N=5900 ROUND.Q=5901 DIVMOD=5104 GCD=5105 IDIV=5106 IREM=5102 TLA.NEG=5608
- TLA.CONS=5400 TLA.ADD3=5401 TLA.DETP=5405 TLA.DETN=5406""")
-_ops("TN20K専用", """IRQ.DIS=6A04 IRQ.EN=6A05 CTX.GET.EPC=6A10 CTX.GET.SP=6A11 CTX.GET.CAUSE=6A12 CTX.GET.ARG=6A14
- CTX.SET.EPC=6A20 CTX.SET.SP=6A21 CTX.SET.RET=6A22 W32.ADD=6901 W32.SUB=6902 W32.AND=6904 W32.OR=6905
- W32.SHL8=6906 W32.XOR=6908 W32.SHL=6909 W32.SHR=690A W32.FROM.BCT=6910 BCT.FROM.W32=6911 LIT.W32=6604
- R.POP=600A R.PEEK=6008 R.PUSH=6009""")
-_ops("別意味", "SYS=29 RET.TRAP=6A29 GET.TH=6A02 SET.TH=6A01 GC.RUN=6820 GC.STAT=6821 JMP.IND=6201 CALL.IND=6206")
-# 表引きではなく桁の組で作る命令（tjsas の綴り: 符号, 即値の有無）
-ORTH = {}
+ TLA.MAX=15 TRAP=6A2A RET.TRAP=6A29 GET.TH=6A02 SET.TH=6A01 IRQ.DIS=6A04 IRQ.EN=6A05
+ CTX.GET.EPC=6A10 CTX.GET.SP=6A11 CTX.GET.CAUSE=6A12 CTX.GET.ARG=6A14 CTX.SET.EPC=6A20 CTX.SET.SP=6A21 CTX.SET.RET=6A22
+ SET.LIM=682A GET.LIM=6828 SET.POL=6829 GC.STAT=6821 JMP=6200 JMP.IND=6201 CALL.IND=6206 BR.Z=620A BR.NZ=6209 BR.ERR=6222
+ LEAVE=602A ENTER=6029 R.POP=600A R.PEEK=6008 R.PUSH=6009
+ IS.ERR=6102 IS.ZERO=6100 IS.INT=6101 IS.REAL=6106 TRIT.LEN=6104 BYTE.LEN=6105
+ LIT.I=6601 LIT.NI=6602 LIT.ERR=662A LIT.W32=6604 DUP2=4A08 DROP2=4A0A NIP=4A22 TUCK=4A21 DEPTH=4A14
+ LOAD.V=4618 STORE.V=4628 LOAD.D=4418 STORE.D=4428 LOAD.B=4518 STORE.B=4528
+ W32.ADD=6901 W32.SUB=6902 W32.AND=6904 W32.OR=6905 W32.SHL8=6906 W32.XOR=6908 W32.SHL=6909 W32.SHR=690A
+ W32.FROM.BCT=6910 BCT.FROM.W32=6911 CONJ=5A02 INV=5A00 NORM2=5A01 ABS=5A06 SGN=5A04
+ RE=5829 IM=5821 NUM=5825 DEN=5809 UNPACK=5802 PACK=5801 ROUND.T=5902 ROUND.N=5900 ROUND.Q=5901
+ DIVMOD=5104 GCD=5105 IDIV=5106 IREM=5102 TLA.NEG=5608
+ TLA.CONS=5400 TLA.ADD3=5401 TLA.DETP=5405 TLA.DETN=5406""".split())}
+# 表引きではなく桁の組で作る命令（tjsas の綴り: 即値の有無）
+SHIFTS = {}
 for sn, un in (("T", 2), ("M", 0), ("Y", 1)):
     for dn, dr in (("SHL", 2), ("SHR", 1)):
-        ORTH[f"{dn}.{sn}"] = (bytes([0x52, un << 4 | dr]), "共通")
-        ORTH[f"{dn}.{sn} k"] = (bytes([0x52, un << 4 | 1 << 2 | dr]), "共通")
+        SHIFTS[f"{dn}.{sn}"] = bytes([0x52, un << 4 | dr])
+        SHIFTS[f"{dn}.{sn} k"] = bytes([0x52, un << 4 | 1 << 2 | dr])
         if sn == "T":
-            ORTH[f"{dn}.T1"] = (bytes([0x52, un << 4 | 2 << 2 | dr]), "共通")
-for sp, b0 in (("L", 0x46), ("D", 0x44), ("B", 0x45)):
-    for on, ot in (("LOAD", 1), ("STORE", 2), ("LEA", 0)):
-        for mn, mt in (("[k]", 0), ("[TOS+k]", 1), ("[TOS]", 2)):
-            for pn, pt in (("", 0), ("+", 1), ("S", 2)):
-                # 46 18 / 46 28 は、TN20K では LOAD.V / STORE.V（ISA v0.7）
-                cls = "別意味" if (on != "LEA" and mn == "[TOS]" and pn == "") else "VM専用"
-                ORTH[f"{on}.{sp}{mn}{pn}"] = (bytes([b0, ot << 4 | mt << 2 | pt]), cls)
-CODE = {k: v[0] for k, v in {**ISA, **ORTH}.items()}
+            SHIFTS[f"{dn}.T1"] = bytes([0x52, un << 4 | 2 << 2 | dr])
+CODE = {**ISA, **SHIFTS}
 
 def I(name, *imm):
     return CODE[name] + b"".join(bct_int(k) for k in imm)
@@ -215,9 +203,8 @@ ORACLE = {
     "IS.REAL": lambda a: u(-1 if a.im else 1), "IS.ZERO": lambda a: u(-1 if a.re or a.im else 1),
     "IS.ERR": lambda a: u(-1),
 }
-for _n in list(ORTH):
-    if _n.startswith("SH"):
-        ORACLE[_n] = shift({"T": 1, "M": 3, "Y": 6}[_n[4]], _n[2] == "L")
+for _n in SHIFTS:
+    ORACLE[_n] = shift({"T": 1, "M": 3, "Y": 6}[_n[4]], _n[2] == "L")
 def _real_only(f):
     def g(a):
         if a.im:
@@ -264,13 +251,13 @@ def auto_round(x, lim, pol):
     raise Trap("DIGIT_LIMIT")
 
 # ---- 試験の一覧 --------------------------------------------------------------------------------
-# targets の V, R, S はそれぞれ VM, RTL, SIM。trap が NONE 以外のとき、残るスタックは比較しない。
+# trap が NONE 以外のとき、stack が None なら残るスタックは比較しない。
 
-Case = namedtuple("Case", "name code trap stack targets ops group")
+Case = namedtuple("Case", "name code trap stack ops group")
 CASES = []
-def add(name, code, stack=None, trap="NONE", targets="VRS", ops=(), group=None):
+def add(name, code, stack=None, trap="NONE", ops=(), group=None):
     group = group or (name.split()[0] if name.startswith("スタック不足") else ops[0].split(" ")[0])
-    CASES.append(Case(name, code + H, trap, stack, targets, tuple(ops), group))
+    CASES.append(Case(name, code + H, trap, stack, tuple(ops), group))
 
 def op_case(name, op, args, group=None):
     if " k" in op:                              # 即値シフト
@@ -340,10 +327,10 @@ def build_cases():
     for op, pre in (("LOAD.L", b""), ("STORE.L", S(A))):
         add(f"{op} 範囲外 (-1)", pre + I(op, -1), trap="ILLEGAL", ops=[op])
         for k in (31, 32, 40, 63, 1000, 265720, -265720):
-            add(f"{op} 範囲外 ({k})", pre + I(op, k), trap="ILLEGAL", targets="RS", ops=[op], group="局所変数の範囲")
-        add(f"{op} 範囲外 (基準 20 + 11)", I("ENTER", 20) + I("ENTER", 1) + pre + I(op, 11), trap="ILLEGAL", targets="RS", ops=[op], group="局所変数の範囲")
-    add("STORE.L/LOAD.L 30 番", S(A) + I("STORE.L", 30) + I("LOAD.L", 30), [A], targets="RS", ops=["STORE.L", "LOAD.L"], group="局所変数の範囲")
-    add("STORE.L 30 番の後の ENTER", S(A) + I("STORE.L", 30) + I("ENTER", 1), trap="STACK", targets="RS", ops=["STORE.L", "ENTER"], group="局所変数の範囲")
+            add(f"{op} 範囲外 ({k})", pre + I(op, k), trap="ILLEGAL", ops=[op], group="局所変数の範囲")
+        add(f"{op} 範囲外 (基準 20 + 11)", I("ENTER", 20) + I("ENTER", 1) + pre + I(op, 11), trap="ILLEGAL", ops=[op], group="局所変数の範囲")
+    add("STORE.L/LOAD.L 30 番", S(A) + I("STORE.L", 30) + I("LOAD.L", 30), [A], ops=["STORE.L", "LOAD.L"], group="局所変数の範囲")
+    add("STORE.L 30 番の後の ENTER", S(A) + I("STORE.L", 30) + I("ENTER", 1), trap="STACK", ops=["STORE.L", "ENTER"], group="局所変数の範囲")
     skip = S(B)
     add("JMP", I("JMP", len(skip)) + skip + S(A), [A], ops=["JMP"])
     back = I("LIT.0") + H                        # 後方への分岐
@@ -427,7 +414,7 @@ def build_cases():
                           ("SHR.T", 100, "NONE", [z(0)]), ("SHR.Y", 100, "NONE", [z(0)])):
         add(f"{op} {x} 回数 2^32", S(z(x)) + S(z(2**32)) + I(op), r_, t_, ops=[op])
     # --- シフト
-    for op in [o for o in ORTH if o.startswith("SH")]:
+    for op in SHIFTS:
         if op.endswith("1"):
             for x in (0, 100, -100, 3**20):
                 op_case(f"{op} {x}", op, [z(x)])
@@ -527,60 +514,49 @@ def build_cases():
             [z(len(trits((x if isinstance(x, U) else z(x)).nid()[0])))], ops=["TRIT.LEN"])
     add("ENTER 負の個数", I("ENTER", -1), trap="STACK", ops=["ENTER"])
     for op in ("R.POP", "R.PEEK"):
-        add(f"スタック不足 {op}", I(op), trap="STACK", targets="RS", ops=[op])
-    # TN20K のスタックは 1 バンク 31 段。超えたら折り返さずに TRAP_STACK（VM は段数が違うので対象外）
+        add(f"スタック不足 {op}", I(op), trap="STACK", ops=[op])
+    # スタックは 1 バンク 31 段。超えたら折り返さずに TRAP_STACK
     ones = lambda n: I("LIT.P1") * n
     grow = {"LIT.0": I("LIT.0"), "LIT.S": S(3**20), "LIT.S ERR": S(ERR), "DUP": I("DUP"), "OVER": I("OVER"), "TUCK": I("TUCK"),
             "DEPTH": I("DEPTH"), "LIT.I": I("LIT.I"), "LIT.W32": L32(5), "GET.LIM": I("GET.LIM"), "GET.TH": I("GET.TH"),
             "LOAD.L": I("LOAD.L", 0), "CTX.GET.SP": I("CTX.GET.SP")}
     for n, c in grow.items():
         op, pre = n.split()[0], I("ENTER", 1)
-        add(f"31 段目 {n}", pre + ones(30) + c + I("DROP") * 31 + I("DEPTH"), [z(0)], targets="RS", ops=[op], group="スタックの上限")
-        add(f"32 段目 {n}", pre + ones(31) + c, trap="STACK", targets="RS", ops=[op], group="スタックの上限")
+        add(f"31 段目 {n}", pre + ones(30) + c + I("DROP") * 31 + I("DEPTH"), [z(0)], ops=[op], group="スタックの上限")
+        add(f"32 段目 {n}", pre + ones(31) + c, trap="STACK", ops=[op], group="スタックの上限")
     for op in ("DUP2", "UNPACK"):
-        add(f"32 段目 {op}", ones(30) + I(op), trap="STACK", targets="RS", ops=[op], group="スタックの上限")
-        add(f"31 段目 {op}", ones(29) + I(op) + I("DROP") * 31 + I("DEPTH"), [z(0)], targets="RS", ops=[op], group="スタックの上限")
-    add("31 段で演算", ones(31) + I("ADD") * 30, [z(31)], targets="RS", ops=["ADD"], group="スタックの上限")
-    add("R.PUSH 31 段", (ones(1) + I("R.PUSH")) * 31 + I("R.PEEK"), [z(1)], targets="RS", ops=["R.PUSH"], group="スタックの上限")
-    add("R.PUSH 32 段", (ones(1) + I("R.PUSH")) * 32, trap="STACK", targets="RS", ops=["R.PUSH"], group="スタックの上限")
-    add("R.POP 32 段目", ones(1) + I("R.PUSH") + ones(31) + I("R.POP"), trap="STACK", targets="RS", ops=["R.POP"], group="スタックの上限")
-    add("CALL の際限ない再帰", I("CALL", -2), trap="STACK", targets="RS", ops=["CALL"], group="スタックの上限")
-    add("CALL.IND の際限ない再帰", L32(CODE_BASE) + I("CALL.IND"), trap="STACK", targets="RS", ops=["CALL.IND"], group="スタックの上限")
-    add("ENTER 31 個", I("ENTER", 31) + I("LOAD.L", 30), [z(0)], targets="RS", ops=["ENTER"], group="スタックの上限")
+        add(f"32 段目 {op}", ones(30) + I(op), trap="STACK", ops=[op], group="スタックの上限")
+        add(f"31 段目 {op}", ones(29) + I(op) + I("DROP") * 31 + I("DEPTH"), [z(0)], ops=[op], group="スタックの上限")
+    add("31 段で演算", ones(31) + I("ADD") * 30, [z(31)], ops=["ADD"], group="スタックの上限")
+    add("R.PUSH 31 段", (ones(1) + I("R.PUSH")) * 31 + I("R.PEEK"), [z(1)], ops=["R.PUSH"], group="スタックの上限")
+    add("R.PUSH 32 段", (ones(1) + I("R.PUSH")) * 32, trap="STACK", ops=["R.PUSH"], group="スタックの上限")
+    add("R.POP 32 段目", ones(1) + I("R.PUSH") + ones(31) + I("R.POP"), trap="STACK", ops=["R.POP"], group="スタックの上限")
+    add("CALL の際限ない再帰", I("CALL", -2), trap="STACK", ops=["CALL"], group="スタックの上限")
+    add("CALL.IND の際限ない再帰", L32(CODE_BASE) + I("CALL.IND"), trap="STACK", ops=["CALL.IND"], group="スタックの上限")
+    add("ENTER 31 個", I("ENTER", 31) + I("LOAD.L", 30), [z(0)], ops=["ENTER"], group="スタックの上限")
     for n, c in (("32", I("ENTER", 32)), ("20+12", I("ENTER", 20) + I("ENTER", 12)), ("256", I("ENTER", 256))):
-        add(f"ENTER {n} 個", c, trap="STACK", targets="RS", ops=["ENTER"], group="スタックの上限")
+        add(f"ENTER {n} 個", c, trap="STACK", ops=["ENTER"], group="スタックの上限")
     for v in (300000, -300000, 2**31 - 1, -2**31):
-        add(f"W32.FROM.BCT/BCT.FROM.W32 {v}", S(v) + I("W32.FROM.BCT") + I("BCT.FROM.W32"), [z(v)], targets="RS", ops=["W32.FROM.BCT", "BCT.FROM.W32"])
+        add(f"W32.FROM.BCT/BCT.FROM.W32 {v}", S(v) + I("W32.FROM.BCT") + I("BCT.FROM.W32"), [z(v)], ops=["W32.FROM.BCT", "BCT.FROM.W32"])
     for x in (ERR, z(F(1, 3)), z(2**63)):
-        add(f"W32.FROM.BCT {x if x == ERR else x.re} は範囲外", S(x) + I("W32.FROM.BCT"), trap="DOMAIN", targets="RS", ops=["W32.FROM.BCT"])
+        add(f"W32.FROM.BCT {x if x == ERR else x.re} は範囲外", S(x) + I("W32.FROM.BCT"), trap="DOMAIN", ops=["W32.FROM.BCT"])
     pad = I("LIT.N1") * 30                      # 変位が 2 バイト・4 バイトの即値になる分岐
     add("BR3 2 バイトの変位", I("LIT.P1") + I("BR3", 0, 0, len(pad)) + pad + S(A), [A], ops=["BR3"])
     add("JMP 2 バイトの変位", I("JMP", len(pad)) + pad + S(A), [A], ops=["JMP"])
     for c in (1, 2, 4, 5):
         add(f"TRAP {c}", I("TRAP", c), trap=TRAPS[c], ops=["TRAP"])
-    # --- 番地の表し方が違う命令
-    add("SET.TH/GET.TH (整数)", S(100) + I("SET.TH") + I("GET.TH"), [z(100)], targets="V", ops=["SET.TH", "GET.TH"])
-    add("SET.TH/GET.TH (W32)", L32(0x20001234) + I("SET.TH") + I("GET.TH"), [W(0x20001234)], targets="RS", ops=["SET.TH", "GET.TH"])
-    body = S(B) + H
-    code = lambda n, op: S(n) + I(op) + body + S(A) + (I("RET") if op == "CALL.IND" else b"")
+    # --- 番地は 32bit の二進数で渡す
+    add("SET.TH/GET.TH", L32(0x20001234) + I("SET.TH") + I("GET.TH"), [W(0x20001234)], ops=["SET.TH", "GET.TH"])
     for op, r in (("JMP.IND", [A]), ("CALL.IND", [A, B])):
-        tgt = len(S(9)) + 2 + len(body)
-        assert len(S(tgt)) == len(S(9))
-        add(f"{op} (整数)", code(tgt, op), r, targets="V", ops=[op])
-        tgt = 6 + 2 + len(body)
-        add(f"{op} (W32)", L32(CODE_BASE + tgt) + code(0, op)[len(S(0)):], r, targets="RS", ops=[op])
-    h = S(9) + I("SET.TH") + I("TRAP", 5) + S(B) + H    # 処理部はトラップ番号が積まれた状態で始まる
-    assert len(S(len(h))) == len(S(9))
-    add("SET.TH でトラップ捕捉", S(len(h)) + h[len(S(9)):] + S(A), [z(5), A], trap="DOMAIN", targets="V", ops=["SET.TH"])
-    add("GC.RUN", S(3**30) + I("GC.RUN"), [z(3**30)], targets="V", ops=["GC.RUN"])
-    # GC.STAT は V-Heap の使用量そのもの。VM の格納形式は見出し4バイト＋20トリットごとに4バイト（tjs_ugr.h）
-    add("GC.STAT", S(3**30) + I("GC.STAT"), [z(3**30), z(4 + 4 * -(-len(trits(3**30)) // 20))], targets="V", ops=["GC.STAT"])
-    add("RET.TRAP 復帰先なし", I("RET.TRAP"), trap="STACK", targets="V", ops=["RET.TRAP"])
-    add("SYS 未定義番号", I("SYS", 99), trap="ILLEGAL", targets="V", ops=["SYS"])
-    # --- TN20K: システムコール・文脈切替（処理部は Bank 0 の空スタックから始まる）
+        body = S(B) + H
+        add(op, L32(CODE_BASE + 6 + 2 + len(body)) + I(op) + body + S(A) + (I("RET") if op == "CALL.IND" else b""), r, ops=[op])
+    # GC.STAT は V-Heap に置いた BCT のバイト数。4 バイト以下の値は置かない
+    add("GC.STAT", I("GC.STAT") + S(3**30) + S(7) + I("GC.STAT"), [W(0), z(3**30), z(7), W(len(bct_int(3**30)))], ops=["GC.STAT"])
+    add("SYS 処理部なし", S(A) + I("SYS", 99) + S(B), [A, B], ops=["SYS"])
+    # --- システムコール・文脈切替（処理部は Bank 0 の空スタックから始まる）
     def sys_case(name, handler, want, pre=S(A), ops=()):
         main = I("SET.TH") + I("IRQ.DIS") + pre + I("SYS", 5) + S(B) + H
-        add(name, L32(CODE_BASE + 6 + len(main)) + main + handler, want, targets="RS", ops=("SYS", "IRQ.DIS") + tuple(ops))
+        add(name, L32(CODE_BASE + 6 + len(main)) + main + handler, want, ops=("SYS", "IRQ.DIS") + tuple(ops))
         return CODE_BASE + 6 + len(main) - len(S(B) + H)
     ret = sys_case("SYS と CTX.GET.CAUSE", I("CTX.GET.CAUSE"), [W(5)], ops=["CTX.GET.CAUSE"])
     sys_case("CTX.GET.EPC", I("CTX.GET.EPC"), [W(ret)], ops=["CTX.GET.EPC"])
@@ -592,17 +568,17 @@ def build_cases():
         at_main, at_h = CODE_BASE + head, CODE_BASE + head + len(mainb)
         return (L32(at_h) + I("SET.TH") + L32(at_main) + I("CTX.SET.EPC") + L32(1 << 20) + I("CTX.SET.SP")
                 + I("RET.TRAP") + mainb + handler)
-    add("RET.TRAP で Bank 1 へ、CTX.GET.ARG", bank1(I("CTX.GET.ARG")), [A], targets="RS",
+    add("RET.TRAP で Bank 1 へ、CTX.GET.ARG", bank1(I("CTX.GET.ARG")), [A],
         ops=["RET.TRAP", "CTX.SET.EPC", "CTX.SET.SP", "CTX.GET.ARG"])
-    add("CTX.SET.RET", bank1(S(B) + I("CTX.SET.RET") + I("RET.TRAP")), [B], targets="RS", ops=["CTX.SET.RET"])
-    add("IRQ.EN", I("IRQ.EN") + S(A), [A], targets="RS", ops=["IRQ.EN"])
-    # トラップの EPC は失敗した命令の先頭（VM の RET.TRAP と同じ）。元の値も残るので、直してからやり直せる
+    add("CTX.SET.RET", bank1(S(B) + I("CTX.SET.RET") + I("RET.TRAP")), [B], ops=["CTX.SET.RET"])
+    add("IRQ.EN", I("IRQ.EN") + S(A), [A], ops=["IRQ.EN"])
+    # トラップの EPC は失敗した命令の先頭。元の値も残るので、直してからやり直せる
     def trap_case(name, trap, main, fail, handler, want, ops):  # main の後、命令 fail がトラップする。続けて S(B)、HALT
         mainb = main + fail + S(B) + H
         head = 6 + 2 + 6 + 2 + 6 + 2 + 2
         at_main = CODE_BASE + head
         add(name, L32(at_main + len(mainb)) + I("SET.TH") + L32(at_main) + I("CTX.SET.EPC") + L32(1 << 20) + I("CTX.SET.SP")
-            + I("RET.TRAP") + mainb + handler, want(at_main + len(main)), trap=TRAPS[trap], targets="RS", ops=ops, group="トラップからの復帰")
+            + I("RET.TRAP") + mainb + handler, want(at_main + len(main)), trap=TRAPS[trap], ops=ops, group="トラップからの復帰")
     for n, main, fail, code_ in (("DIV", S(A) + S(0), I("DIV"), 1), ("MUL (桁数)", S(3**47) + S(3**47), I("MUL"), 2),
                                  ("DROP", b"", I("DROP"), 3), ("TLA.NEG", S(F(1, 3)), I("TLA.NEG"), 5), ("TRAP", b"", I("TRAP", 5), 5),
                                  ("LOAD.L", b"", I("LOAD.L", -1), 4)):
@@ -622,7 +598,7 @@ def build_cases():
         assert len(back_) == 4 and rest <= 38
         parts = [rest] if rest <= 33 else [5, rest - 5]     # 4 バイト以下の値は V-Heap を使わない
         fill = S(n) + loop + back_ + I("DROP") + b"".join(big(k) + I("DROP") for k in parts)
-        add(name, fill + body, want, trap="NONE" if left >= 100 else "OOM", targets="RS", ops=[op], group="V-Heap の不足")
+        add(name, fill + body, want, trap="NONE" if left >= 100 else "OOM", ops=[op], group="V-Heap の不足")
     x14, y6 = z(from_trits([1, -1, 0] * 14)), z(from_trits([1, 1, 0, 0, 1, 0] * 3))
     q_, r_ = ORACLE["DIVMOD"](x14, y6)
     lx, ly, lq, lr = (len(bct_ugr(v)) for v in (x14, y6, q_, r_))
@@ -636,7 +612,7 @@ def build_cases():
         heap_case(f"UNPACK {n}で不足", lz + sum(sorted(lc)[:i + 1]) - 1, S(zc) + I("UNPACK"), [zc], "UNPACK")
     heap_case("DIVMOD ちょうど足りる", 100, S(x14) + S(y6) + I("DIVMOD"), [q_, r_], "DIVMOD")
     heap_case("ADD で不足", lx + ly, S(x14) + S(y6) + I("ADD"), [x14, y6], "ADD")
-    add("DIVMOD 31 段目", I("LIT.P1") * 29 + S(x14) + S(y6) + I("DIVMOD"), [z(1)] * 29 + [q_, r_], targets="RS", ops=["DIVMOD"], group="スタックの上限")
+    add("DIVMOD 31 段目", I("LIT.P1") * 29 + S(x14) + S(y6) + I("DIVMOD"), [z(1)] * 29 + [q_, r_], ops=["DIVMOD"], group="スタックの上限")
     # 終わりの印（タグ 00）がない 32bit 値や成分が 4 つ以上の値は BCT ではない
     for v in (0x40404040, 0x41414141, 0x55555555, 0x80808080, 0x81414141, 0x01808080, 0x41418141):
         ok = v == 0x01808080
@@ -644,35 +620,35 @@ def build_cases():
             for pos in range(n):
                 if not ok:
                     pre = L32(v) + S(1) if n == 2 and pos == 0 else S(1) + L32(v) if n == 2 else L32(v)
-                    add(f"{op} BCT でない 32bit 値 {v:#x}{' (NOS)' if n == 2 and pos == 0 else ''}", pre + I(op), trap="ILLEGAL", targets="RS",
+                    add(f"{op} BCT でない 32bit 値 {v:#x}{' (NOS)' if n == 2 and pos == 0 else ''}", pre + I(op), trap="ILLEGAL",
                         ops=[op], group="BCT でない 32bit 値")
-    add("NEG 32bit 値の先頭に終わりの印", L32(0x40404001) + I("NEG"), [z(-1)], targets="RS", ops=["NEG"], group="BCT でない 32bit 値")
+    add("NEG 32bit 値の先頭に終わりの印", L32(0x40404001) + I("NEG"), [z(-1)], ops=["NEG"], group="BCT でない 32bit 値")
     for v in (0, 1, 0x12345678, 0xFFFFFFFF):
-        add(f"LIT.W32 {v:#x}", L32(v), [W(v)], targets="RS", ops=["LIT.W32"])
+        add(f"LIT.W32 {v:#x}", L32(v), [W(v)], ops=["LIT.W32"])
     M32 = 0xFFFFFFFF
     fs = {"W32.ADD": lambda a, b: a + b, "W32.SUB": lambda a, b: a - b, "W32.AND": lambda a, b: a & b,
           "W32.OR": lambda a, b: a | b, "W32.XOR": lambda a, b: a ^ b, "W32.SHL8": lambda a, b: a << 8 | b & 0xFF,
           "W32.SHL": lambda a, b: a << (b & 31), "W32.SHR": lambda a, b: a >> (b & 31)}
     for op, f in fs.items():
         for a_, b_ in ((0x12345678, 0x9ABCDEF0), (0x80000001, 4), (5, 5), (0, 0), (0xFFFFFFFF, 33)):
-            add(f"{op} {a_:#x},{b_:#x}", L32(a_) + L32(b_) + I(op), [W(f(a_, b_) & M32)], targets="RS", ops=[op])
+            add(f"{op} {a_:#x},{b_:#x}", L32(a_) + L32(b_) + I(op), [W(f(a_, b_) & M32)], ops=[op])
     for x in (0, 1, -1, 67, 100, -345, 265720, -265720):
-        add(f"W32.FROM.BCT {x}", S(x) + I("W32.FROM.BCT"), [W(x & M32)], targets="RS", ops=["W32.FROM.BCT"])
-        add(f"BCT.FROM.W32 {x}", L32(x) + I("BCT.FROM.W32"), [z(x)], targets="RS", ops=["BCT.FROM.W32"])
-    add("R.PUSH/R.PEEK/R.POP", S(A) + S(B) + I("R.PUSH") + I("R.PEEK") + I("R.POP"), [A, B, B], targets="RS",
+        add(f"W32.FROM.BCT {x}", S(x) + I("W32.FROM.BCT"), [W(x & M32)], ops=["W32.FROM.BCT"])
+        add(f"BCT.FROM.W32 {x}", L32(x) + I("BCT.FROM.W32"), [z(x)], ops=["BCT.FROM.W32"])
+    add("R.PUSH/R.PEEK/R.POP", S(A) + S(B) + I("R.PUSH") + I("R.PEEK") + I("R.POP"), [A, B, B],
         ops=["R.PUSH", "R.PEEK", "R.POP"])
-    add("STORE.D/LOAD.D [TOS]", L32(0xCAFE1234) + L32(SCRATCH) + I("STORE.D[TOS]") + L32(SCRATCH) + I("LOAD.D[TOS]"),
-        [W(0xCAFE1234)], targets="RS", ops=["STORE.D[TOS]", "LOAD.D[TOS]"])
-    add("LOAD.D [TOS] 値 0", L32(0) + L32(SCRATCH) + I("STORE.D[TOS]") + L32(SCRATCH) + I("LOAD.D[TOS]"),
-        [W(0)], targets="RS", ops=["LOAD.D[TOS]"])
+    add("STORE.D/LOAD.D", L32(0xCAFE1234) + L32(SCRATCH) + I("STORE.D") + L32(SCRATCH) + I("LOAD.D"),
+        [W(0xCAFE1234)], ops=["STORE.D", "LOAD.D"])
+    add("LOAD.D 値 0", L32(0) + L32(SCRATCH) + I("STORE.D") + L32(SCRATCH) + I("LOAD.D"),
+        [W(0)], ops=["LOAD.D"])
     for o in range(4):
-        add(f"STORE.B/LOAD.B [TOS] +{o}", L32(0) + L32(SCRATCH) + I("STORE.D[TOS]") + L32(0x1A5) + L32(SCRATCH+o)
-            + I("STORE.B[TOS]") + L32(SCRATCH) + I("LOAD.D[TOS]") + L32(SCRATCH+o) + I("LOAD.B[TOS]"),
-            [W(0xA5 << 8*o), W(0xA5)], targets="RS", ops=["STORE.B[TOS]", "LOAD.B[TOS]"])
-    # LOAD.V / STORE.V（46 18 / 46 28、TN20K）：どの値も 2 語で保存し、読み戻しても変わらない
-    stv = lambda x, o=0: (x if type(x) is bytes else S(x)) + L32(SCRATCH + o) + I("STORE.L[TOS]")
-    ldv = lambda o=0: L32(SCRATCH + o) + I("LOAD.L[TOS]")
-    addv = lambda n, c, r, **k: add(f"LOAD.V/STORE.V {n}", c, r, targets="RS", ops=["LOAD.L[TOS]", "STORE.L[TOS]"], group="LOAD.V/STORE.V", **k)
+        add(f"STORE.B/LOAD.B +{o}", L32(0) + L32(SCRATCH) + I("STORE.D") + L32(0x1A5) + L32(SCRATCH+o)
+            + I("STORE.B") + L32(SCRATCH) + I("LOAD.D") + L32(SCRATCH+o) + I("LOAD.B"),
+            [W(0xA5 << 8*o), W(0xA5)], ops=["STORE.B", "LOAD.B"])
+    # LOAD.V / STORE.V：どの値も 2 語で保存し、読み戻しても変わらない
+    stv = lambda x, o=0: (x if type(x) is bytes else S(x)) + L32(SCRATCH + o) + I("STORE.V")
+    ldv = lambda o=0: L32(SCRATCH + o) + I("LOAD.V")
+    addv = lambda n, c, r, **k: add(f"LOAD.V/STORE.V {n}", c, r, ops=["LOAD.V", "STORE.V"], group="LOAD.V/STORE.V", **k)
     long_ = z(F(3**47 + 5, 3**40 + 2), F(-7, 3**40 + 2))
     for n, x in {"0": z(0), "5": z(5), "-345": B, "1/3+i/7": C, "3i": z(0, 3), "ERR": ERR, "3^47": z(3**47), "長い複素分数": long_}.items():
         addv(n, stv(x) + S(7) + ldv(), [z(7), x])
@@ -680,46 +656,22 @@ def build_cases():
     addv("隣の値は変わらない", stv(C) + stv(long_, 8) + stv(B, 16) + stv(A, 8) + ldv() + ldv(8) + ldv(16), [C, A, B])
     addv("番地の下位 3 ビットは無視", stv(C, 3) + stv(B, 12) + ldv() + ldv(5) + ldv(8) + ldv(15), [C, C, B, B])
     addv("読んだ値で計算", stv(z(F(1, 3))) + stv(long_, 8) + ldv() + ldv(8) + I("MUL") + ldv() + I("DIV"), [long_])
-    fill0 = b"".join(L32(0) + L32(SCRATCH + o) + I("STORE.D[TOS]") for o in (0, 4))
+    fill0 = b"".join(L32(0) + L32(SCRATCH + o) + I("STORE.D") for o in (0, 4))
     addv("0 で埋めたメモリは 0", fill0 + ldv() + ldv() + I("IS.ZERO") + ldv() + S(5) + I("ADD"), [z(0), z(1), z(5)])
-    addv("STORE.V 0 は 0 を 2 語", stv(z(0)) + L32(SCRATCH) + I("LOAD.D[TOS]") + L32(SCRATCH + 4) + I("LOAD.D[TOS]"), [W(0), W(0)])
-    addv("スタック不足 LOAD.V", I("LOAD.L[TOS]"), None, trap="STACK")
-    addv("スタック不足 STORE.V", L32(SCRATCH) + I("STORE.L[TOS]"), None, trap="STACK")
+    addv("STORE.V 0 は 0 を 2 語", stv(z(0)) + L32(SCRATCH) + I("LOAD.D") + L32(SCRATCH + 4) + I("LOAD.D"), [W(0), W(0)])
+    addv("スタック不足 LOAD.V", I("LOAD.V"), None, trap="STACK")
+    addv("スタック不足 STORE.V", L32(SCRATCH) + I("STORE.V"), None, trap="STACK")
     addv("31 段で LOAD.V", stv(C) + I("LIT.P1") * 30 + ldv(), [z(1)] * 30 + [C])
     # 1 成分は 33 バイト、途中の計算は 160bit まで。上限なし（SET.LIM 0、SET.POL 2）でも TRAP_DIGIT_LIMIT
     for n, pre in (("SET.LIM 0", S(0) + I("SET.LIM")), ("SET.POL 2", S(2) + I("SET.POL"))):
         for m, c in (("MUL 100 トリット", S(z(3**50)) + S(z(3**49)) + I("MUL")), ("ADD 100 トリット", S(z((3**99 - 1)//2)) + S(1) + I("ADD")),
                      ("SHL.T 99", S(1) + S(99) + I("SHL.T")), ("TLA.DETP 100 トリット", S(1) + S(100) + I("TLA.DETP")),
                      ("MUL 160bit 超", S(z(3**60)) + S(z(3**60)) + I("MUL")), ("NEG 160bit 超の値", S(z(3**105)) + I("NEG"))):
-            add(f"{n} {m}", pre + c, trap="DIGIT_LIMIT", targets="RS", ops=[n.split()[0]], group="33 バイトの上限")
+            add(f"{n} {m}", pre + c, trap="DIGIT_LIMIT", ops=[n.split()[0]], group="33 バイトの上限")
         add(f"{n} MUL 99 トリット", pre + S(z(3**49)) + S(z(3**49)) + I("MUL"), [z(3**98)], ops=[n.split()[0]], group="33 バイトの上限")
-        add(f"{n} DIV 分母 100 トリット", pre + S(z(F(1, 3**60 + 1))) + S(z(F(3**45 + 1, 2))) + I("DIV"), trap="DIGIT_LIMIT", targets="RS", ops=[n.split()[0]], group="33 バイトの上限")
-    add("LIT.S 127 バイト", b"\0" + bytes([0x40] * 126 + [0]) + I("DROP"), [], targets="RS", ops=["LIT.S"], group="33 バイトの上限")
-    add("LIT.S 128 バイト", b"\0" + bytes([0x40] * 127 + [0]), trap="DIGIT_LIMIT", targets="RS", ops=["LIT.S"], group="33 バイトの上限")
-    # --- VM のメモリ命令（番地は整数。D は記述子、B はバイト）
-    for sp, v, sv in (("D", C, C), ("B", z(200), z(-56)), ("L", C, C)):
-        st = lambda a: S(v) + I(f"STORE.{sp}[k]", a)
-        add(f"STORE.{sp}/LOAD.{sp} [k]", st(3) + I(f"LOAD.{sp}[k]", 3), [v], targets="V", ops=[f"STORE.{sp}[k]", f"LOAD.{sp}[k]"])
-        add(f"LOAD.{sp} [TOS+k]", st(5) + S(3) + I(f"LOAD.{sp}[TOS+k]", 2), [v], targets="V", ops=[f"LOAD.{sp}[TOS+k]"])
-        add(f"STORE.{sp} [TOS+k]", S(v) + S(3) + I(f"STORE.{sp}[TOS+k]", 2) + I(f"LOAD.{sp}[k]", 5), [v], targets="V", ops=[f"STORE.{sp}[TOS+k]"])
-        add(f"STORE.{sp}/LOAD.{sp} [TOS] (整数)", S(v) + S(4) + I(f"STORE.{sp}[TOS]") + S(4) + I(f"LOAD.{sp}[TOS]"), [v],
-            targets="V", ops=[f"STORE.{sp}[TOS]", f"LOAD.{sp}[TOS]"])
-        add(f"LOAD.{sp} [TOS]+", st(4) + S(4) + I(f"LOAD.{sp}[TOS]+"), [v, z(5)], targets="V", ops=[f"LOAD.{sp}[TOS]+"])
-        add(f"STORE.{sp} [TOS]+", S(v) + S(4) + I(f"STORE.{sp}[TOS]+") + I(f"LOAD.{sp}[k]", 4), [z(5), v], targets="V",
-            ops=[f"STORE.{sp}[TOS]+"])
-        add(f"LEA.{sp}", I(f"LEA.{sp}[k]", 7) + S(3) + I(f"LEA.{sp}[TOS+k]", 7), [z(7), z(10)], targets="V",
-            ops=[f"LEA.{sp}[k]", f"LEA.{sp}[TOS+k]"])
-        add(f"LOAD.{sp} 範囲外", I(f"LOAD.{sp}[k]", 100000), trap="ILLEGAL", targets="V", ops=[f"LOAD.{sp}[k]"])
-        if sp == "B":
-            add("LOAD.BS [k]", st(3) + I("LOAD.B[k]S", 3), [sv], targets="V", ops=["LOAD.B[k]S"])
-    # --- 相手側にしかない命令は TRAP_ILLEGAL
-    pad = S(1) + S(2) + S(3)
-    for op, (_, cls) in {**ISA, **ORTH}.items():
-        imm = b"\0\0\0\0" if op == "LIT.W32" else bct_int(1) if "k]" in op else b""
-        if cls == "TN20K専用":
-            add(f"VM では未定義: {op}", pad + I(op) + imm, trap="ILLEGAL", targets="V", ops=[op], group=f"専用命令/{op.split('.')[0]}")
-        elif cls == "VM専用":
-            add(f"TN20K では未定義: {op}", pad + I(op) + imm, trap="ILLEGAL", targets="RS", ops=[op], group=f"専用命令/{op.split('[')[0]}")
+        add(f"{n} DIV 分母 100 トリット", pre + S(z(F(1, 3**60 + 1))) + S(z(F(3**45 + 1, 2))) + I("DIV"), trap="DIGIT_LIMIT", ops=[n.split()[0]], group="33 バイトの上限")
+    add("LIT.S 127 バイト", b"\0" + bytes([0x40] * 126 + [0]) + I("DROP"), [], ops=["LIT.S"], group="33 バイトの上限")
+    add("LIT.S 128 バイト", b"\0" + bytes([0x40] * 127 + [0]), trap="DIGIT_LIMIT", ops=["LIT.S"], group="33 バイトの上限")
     # --- 乱数（種は固定。実数・複素・分数、4B 以下 / 7B 以下 / 上限付近）
     rng = random.Random(20261223)
     ri = lambda t: rng.randint(-(3**t-1)//2, (3**t-1)//2)
@@ -754,7 +706,7 @@ def build_cases():
 
 def build_sweep():
     """定義のない符号をすべて並べる。期待は 3 者とも TRAP_ILLEGAL。"""
-    defined = set(CODE.values()) | {bytes([b0, u_ << 4 | s << 2 | d]) for b0 in [0x52] for u_ in range(3) for s in range(3) for d in (1, 2)}
+    defined = set(CODE.values()) | {bytes([0x52, u_ << 4 | s << 2 | d]) for u_ in range(3) for s in range(3) for d in (1, 2)}
     ones = [bytes([b]) for b in list(range(0x40)) + list(range(0x80, 0x100))]
     twos = [bytes([b0, b1]) for b0 in range(0x40, 0x80) for b1 in range(0x40)]
     twos += [bytes([c[0], c[1] | tag]) for c in CODE.values() if len(c) == 2 for tag in (0x40, 0x80, 0xC0)]
@@ -771,7 +723,7 @@ def build_sweep():
             g = "未定義/2 バイト目のタグが 00 以外"
         else:
             g = f"未定義/0x{c[0]:02X} の副命令"
-        out.append(Case(f"未定義 {c.hex()}", I("LIT.P1") * 4 + c + H, "ILLEGAL", None, "VRS", (), g))
+        out.append(Case(f"未定義 {c.hex()}", I("LIT.P1") * 4 + c + H, "ILLEGAL", None, (), g))
     return out
 
 # ---- 実行 --------------------------------------------------------------------------------------
@@ -794,15 +746,12 @@ def build(bdir):
         run["R"] = lambda p, n, s: vvp + [bdir / "core.vvp", f"+slots={p}.hex", f"+slot={s}", f"+n={n}", "+max=400000"]
     return run
 
-NOT_RUN = Case("対象外", H, None, None, "", (), "")
-
 def execute(run, cases, bdir, tag, slot, parts):
     """各対象で cases を実行し、{対象: [(停止, トラップ, [(フラグ, 符号, 16 進)])]} を返す。"""
     jobs, res = [], {t: [None] * len(cases) for t in run}
     for t in run:
         k = parts if t == "R" else 1
-        mine = [c if t in c.targets else NOT_RUN for c in cases]     # 対象外の命令列は停止しないことがある
-        jobs += [(t, a, k, mine[a::k]) for a in range(k)]       # 重い試験が偏らないよう交互に配る
+        jobs += [(t, a, k, cases[a::k]) for a in range(k)]       # 重い試験が偏らないよう交互に配る
     def go(job):
         t, a, k, cs = job
         path = bdir / f"{tag}_{t}_{a}"
@@ -879,9 +828,8 @@ def check_isa_table():
     table = {}
     for name, ln, b0, b1 in re.findall(r'\{\s*"([\w.]+)",\s*([12]),\s*(\w+),\s*0x(\w+)u,', src):
         table[name] = bytes([consts[b0]] + ([int(b1, 16)] if ln == "2" else []))
-    mine = {k: v[0] for k, v in ISA.items()}
-    bad = [f"命令表の相違 {k}: 実装 {table.get(k)} / 試験 {mine.get(k)}" for k in sorted(set(table) | set(mine)) if table.get(k) != mine.get(k)]
-    used = {o for c in CASES if "未定義:" not in c.name for o in c.ops}
+    bad = [f"命令表の相違 {k}: 実装 {table.get(k)} / 試験 {ISA.get(k)}" for k in sorted(set(table) | set(ISA)) if table.get(k) != ISA.get(k)]
+    used = {o for c in CASES for o in c.ops}
     bad += [f"試験のない命令 {k}" for k in ISA if k not in used]
     if len(set(CODE.values())) != len(CODE):
         bad.append("同じ符号を持つ命令がある")
@@ -916,9 +864,7 @@ def main():
     groups = {}                                 # (項目, 対象) -> [(試験名, 期待, 観測)]
     for cases, res in sets:
         for i, c in enumerate(cases):
-            for t in c.targets:
-                if t not in run:
-                    continue
+            for t in run:
                 obs = judge(c, res[t][i])
                 total[t] += 1
                 match[t] += obs is None

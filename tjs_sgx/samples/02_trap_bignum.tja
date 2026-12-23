@@ -1,17 +1,21 @@
-; 02_trap_bignum.tja - A-Plan Demo: ALU Limit Trap -> Software Bignum Recovery
+; 02_trap_bignum.tja - Digit Limit Trap -> the Handler lifts the Limit -> the Instruction runs again
 .name "trap_bignum"
-.lim 2                      ; Deliberately narrow 2B (6 trits = +-364) ALU limit
-.pol POL_TRAP               ; Raise TRAP_DIGIT_LIMIT when > 2B
-
-.bdata
-msg_trap: .ascii "[TRAP HANDLER] Caught TRAP_DIGIT_LIMIT -> switching to POL_BIGNUM\n"
-msg_res:  .ascii "Exact result of 1/31 + 1/37 = "
-nl:       .ascii "\n"
 
 .code
 main:
-    ; Register trap handler address (label resolved by multi-pass relaxation!)
-    LIT.S trap_handler
+    ; A trap runs its handler in bank 0 with empty stacks, so the program itself moves to bank 1
+    LIT.W32 bank1
+    CTX.SET.EPC
+    LIT.W32 0x100000        ; bank 1, empty stacks
+    CTX.SET.SP
+    RET.TRAP
+
+bank1:
+    LIT.S 2                 ; Deliberately narrow 2B (6 trits = +-364) ALU limit
+    SET.LIM
+    LIT.S POL_TRAP          ; Raise TRAP_DIGIT_LIMIT when > 2B
+    SET.POL
+    LIT.W32 trap_handler
     SET.TH
 
     ; 1/31 + 1/37 = 68/1147 (denominator 1147 > 364 -> triggers TRAP_DIGIT_LIMIT!)
@@ -19,23 +23,31 @@ main:
     LIT.S 1/37
     ADD                     ; Traps first time, retries after RET.TRAP and succeeds!
 
-    ; Print exact recovered result
-    LIT.S msg_res
-    LIT.S msg_res.len
-    SYS SYS_PUTS
+    LIT.W32 msg_res
+    CALL tjs_puts
     LIT.S FMT_EXACT
-    SYS SYS_PUT_UGR
-    LIT.S nl
-    LIT.S nl.len
-    SYS SYS_PUTS
+    CALL tjs_put_ugr
+    LIT.S '\n'
+    CALL tjs_putc
     HALT
 
 trap_handler:
-    ; D-Stack TOS = trap_code (operands remain safely below it)
-    DROP                    ; discard trap_code
-    LIT.S msg_trap
-    LIT.S msg_trap.len
-    SYS SYS_PUTS
-    LIT.S POL_BIGNUM        ; switch to exact soft Bignum (+2)
+    ; The operands are still on the D-Stack of bank 1, and EPC is the address of ADD
+    CTX.GET.CAUSE
+    LIT.W32 0xF2            ; 0xF0 + 2: TRAP_DIGIT_LIMIT
+    W32.XOR
+    BR.NZ other
+    LIT.W32 msg_trap
+    CALL tjs_puts
+    LIT.S POL_BIGNUM        ; go beyond the limit, up to the 99 trits of the ALU
     SET.POL
     RET.TRAP                ; retry faulting ADD instruction
+other:
+    LIT.P1
+    HALT
+
+.include "tjsio.tja"
+
+.data
+msg_trap: .asciiz "[TRAP HANDLER] Caught TRAP_DIGIT_LIMIT -> switching to POL_BIGNUM\n"
+msg_res:  .asciiz "Exact result of 1/31 + 1/37 = "

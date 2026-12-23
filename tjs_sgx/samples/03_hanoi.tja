@@ -3,18 +3,10 @@
 .name "hanoi4"
 .entry main
 
-.bdata
-hdr:    .ascii "=== Tower of Hanoi (N=4) on TJS ===\n"
-m_move: .ascii "Move disk "
-m_from: .ascii " : "
-m_to:   .ascii " -> "
-nl:     .ascii "\n"
-
 .code
 main:
-    LIT.S hdr
-    LIT.S hdr.len
-    SYS SYS_PUTS
+    LIT.W32 hdr
+    CALL tjs_puts
 
     ; hanoi(n=4, from='A', aux='B', to='C')
     LIT.S 4
@@ -46,25 +38,21 @@ h_rec:
     CALL hanoi
 
     ; Print "Move disk <n> : <from> -> <to>\n"
-    LIT.S m_move
-    LIT.S m_move.len
-    SYS SYS_PUTS
+    LIT.W32 m_move
+    CALL tjs_puts
     LOAD.L 0
     LIT.S FMT_EXACT
-    SYS SYS_PUT_UGR
-    LIT.S m_from
-    LIT.S m_from.len
-    SYS SYS_PUTS
+    CALL tjs_put_ugr
+    LIT.W32 m_from
+    CALL tjs_puts
     LOAD.L 1
-    SYS SYS_PUTC
-    LIT.S m_to
-    LIT.S m_to.len
-    SYS SYS_PUTS
+    CALL tjs_putc
+    LIT.W32 m_to
+    CALL tjs_puts
     LOAD.L 3
-    SYS SYS_PUTC
-    LIT.S nl
-    LIT.S nl.len
-    SYS SYS_PUTS
+    CALL tjs_putc
+    LIT.W32 nl
+    CALL tjs_puts
 
     ; hanoi(n - 1, aux, from, to)
     LOAD.L 0
@@ -78,3 +66,12 @@ h_rec:
 h_done:
     LEAVE
     RET
+
+.include "tjsio.tja"
+
+.data
+hdr:    .asciiz "=== Tower of Hanoi (N=4) on TJS ===\n"
+m_move: .asciiz "Move disk "
+m_from: .asciiz " : "
+m_to:   .asciiz " -> "
+nl:     .asciiz "\n"

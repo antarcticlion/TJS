@@ -1,7 +1,7 @@
-# Tang Nano 20K TJS SoC（1コア）— Wishbone B4 レジスタマップ仕様書 (v0.2)
+# Tang Nano 20K TJS SoC（1コア）— Wishbone B4 レジスタマップ仕様書 (v0.3)
 
 **著者・署名**: 南極 獅子 / Gemini Neon / Claude Opus / TJS project  
-**日付**: 2026年12月23日（v0.2：2コアから1コアへ変更）
+**日付**: 2026年12月24日（v0.3：ISA v0.7。ホスト VM が持つレジスタを追記。v0.2：2コアから1コアへ変更）
 
 **ターゲット**: Sipeed Tang Nano 20K (`GW2AR-LV18QN88C8/I7`: 20,736 LUT4 / 15,552 FF / 46 BSRAM / 41.5Kb SSRAM / 48 DSP / 8MB 32-bit SDRAM / 8MB QSPI NOR Flash)
 **アーキテクチャ**: 3t TJS 1コア（1リング・MMUなし・コプロなし）＋ `TJSBEATOS` ハードウェア支援 ＋ **DMA-L 8ch（チャネル別コンテキスト・Scatter-Gather・BCT `TAG_END` 終端）** ＋ 22ピン MCULINK ＋ UART0/1 ＋ SWD ＋ 16bit GPIO
@@ -18,7 +18,7 @@
 | :---: | :--- | :---: | :--- | :--- |
 | `S0` | `0x0000_0000` – `0x0000_0FFF` | 4 KB | **BootROM** (2 BSRAM) | リセット直後の QSPI / UART0 ローダ（Read-Only。書き込みは無視する） |
 | `S1` | `0x1000_0000` – `0x1000_6FFF` | 28 KB | **Shared Fast SRAM** (14 BSRAM) | `TJSBEATOS` カーネル・共有 TCB・IPC ワーク（0ウェイト） |
-| `S2` | `0x2000_0000` – `0x207F_FFFF` | 8 MB | **32-bit SDRAM** | コードとデータは先頭（`0x2000_0000`）から、V-Heap は `0x2010_0000` – `0x2017_FFFF`（512 KB。回収はなく、使い切ると `TRAP_OOM`） |
+| `S2` | `0x2000_0000` – `0x207F_FFFF` | 8 MB | **32-bit SDRAM** | `.tjs` の像（コードと変数。最大 1 MB）は先頭（`0x2000_0000`）から、V-Heap は `0x2010_0000` – `0x2017_FFFF`（512 KB。回収はなく、使い切ると `TRAP_OOM`） |
 | `S3` | `0x3000_0000` – `0x307F_FFFF` | 8 MB | **QSPI NOR Flash (XIP)** | `0x3010_0000`〜 がユーザ領域（~7 MB、MSPI Dual-Purpose） |
 | `S4` | `0x4000_0000` – `0x4000_FFFF` | 64 KB | **Peripheral Sub-Decoder** | 低速ペリフェラル群（下記 4 KB スロット割当） |
 | `S5` | `0x5000_0000` – `0x5000_FFFF` | 64 KB | **Expansion Aperture** | 将来アクセラレータ予約（GCD/NTT 等を後から挿入可能） |
@@ -37,6 +37,8 @@
 | `P7` | `0x4000_7000` | `tjs_wb_qspi` | QSPI NOR Flash コマンド／消去／ページプログラム制御 |
 | `P8` | `0x4000_8000` | `tjs_wb_debug` | デバッグ制御（SWD 経由の Halt/Resume/Step・状態参照）。`DBG_STAT[0]` は、実行中の命令が終わってから `1` になる |
 | `P9`〜`PF` | `0x4000_9000`〜 | 割り当てなし | バスエラーを返す（`0x4001_0000` 以降も同じ）。コアはエラーを無視して続け、読んだ値は `0` になる |
+
+**ホスト VM（`tjsvm`）にあるもの**（ISA v0.7）：`S1`、`S2` のうち像と V-Heap、`P0` の `SYS_VER`・`MTIME`・スピンロック、`P4` の `DATA`・`STAT`。`MTIME` は PC の時計から 54 MHz に換算した値である。UART0 はいつでも送信でき、`DATA` を読むと入力を待つ（入力の終わりは `0xFFFF_FFFF`）。そのほかのレジスタは 0 を返し、書き込みを無視する。割り込みは起きない。
 
 ---
 

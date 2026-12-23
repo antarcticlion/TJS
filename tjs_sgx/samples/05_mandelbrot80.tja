@@ -1,26 +1,26 @@
 ; 05_mandelbrot80.tja - 80x24 ASCII Mandelbrot Set in Native Complex UGR!
-; Uses ROUND.T(k=9 trits = 3B, 100% INLINE in 64-bit descriptor -> ZERO V-Heap GC!)
+; Rounds to 9 ternary places (ROUND.T). The lower half is the mirror image of the upper half: only one half is
+; calculated, which also keeps the values within the 512 KB of the V-Heap.
 .name "mandelbrot80"
-.lim 16
-.pol POL_ROUND_FAST
 
 .const WIDTH   80
-.const HEIGHT  24
+.const HALF    12           ; 24 rows
 .const MAX_IT  16
-.const K_TRITS 9            ; 3^9 = 19,683 resolution (~4.3 dec digits, 4B inline fast!)
-
-.bdata
-palette: .ascii " .:-=+*#%@&$MWB#@"
+.const K_TRITS 9            ; 3^9 = 19,683 resolution (~4.3 dec digits)
 
 .code
 main:
-    ENTER 5
+    LIT.S POL_ROUND_FAST
+    SET.POL
+    ENTER 6
+    LIT.W32 image
+    STORE.L 5               ; where the next character goes
     LIT.0
     STORE.L 0               ; py = 0
 
 row_loop:
     LOAD.L 0
-    LIT.S HEIGHT
+    LIT.S HALF
     CMP
     BR3 row_body, done, done
 
@@ -48,7 +48,7 @@ col_body:
     ADD                     ; ci
     ADD                     ; c = cr + ci
     LIT.S K_TRITS
-    ROUND.T                 ; keep c compact (3^9 denominator -> 3^k shift fast path!)
+    ROUND.T                 ; keep c compact
     STORE.L 2
 
     LIT.0
@@ -89,12 +89,13 @@ iter_step:
     JMP iter_loop
 
 emit_px:
-    ; putc(palette[it])
-    LIT.S palette
+    ; *image++ = palette[it]
+    LIT.W32 palette
     LOAD.L 4
-    ADD
-    LOAD.B [TOS]
-    SYS SYS_PUTC
+    W32.FROM.BCT
+    W32.ADD
+    LOAD.B
+    CALL put_px
 
     ; px = px + 1
     LOAD.L 1
@@ -104,8 +105,11 @@ emit_px:
     JMP col_loop
 
 row_end:
-    LIT.S '\n'
-    SYS SYS_PUTC
+    ; a line end and a zero, so that the row is a string
+    LIT.W32 10
+    CALL put_px
+    LIT.W32 0
+    CALL put_px
 
     ; py = py + 1
     LOAD.L 0
@@ -115,5 +119,47 @@ row_end:
     JMP row_loop
 
 done:
+    ; Rows 0 .. 11, then 11 .. 0
+    LIT.W32 image
+    STORE.L 5
+down:
+    LOAD.L 5
+    CALL tjs_puts
+    LOAD.L 5
+    LIT.W32 82
+    W32.ADD
+    STORE.L 5
+    LOAD.L 5
+    LIT.W32 image+984
+    W32.XOR
+    BR.NZ down
+up:
+    LOAD.L 5
+    LIT.W32 82
+    W32.SUB
+    STORE.L 5
+    LOAD.L 5
+    CALL tjs_puts
+    LOAD.L 5
+    LIT.W32 image
+    W32.XOR
+    BR.NZ up
     LEAVE
     HALT
+
+put_px:                     ; ( char -- ), uses local 5 of main
+    LOAD.L 5
+    STORE.B
+    LOAD.L 5
+    LIT.W32 1
+    W32.ADD
+    STORE.L 5
+    RET
+
+.include "tjsio.tja"
+
+.data
+palette: .ascii " .:-=+*#%@&$MWB#@"
+
+.bss
+image:   .space 984         ; 12 rows of 80 characters, a line end and a zero

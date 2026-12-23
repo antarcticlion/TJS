@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 build_tjsbeatos_kernel.py — Real-Hardware Bootable TJSBEATOS Preemptive Kernel
-Target: Tang Nano 20K 3t TJS (one core) Wishbone B4 SoC (v0.6 / Core v0.5)
+Target: Tang Nano 20K 3t TJS (one core) Wishbone B4 SoC (ISA v0.7)
 
 Generates:
   - tjsbeatos_tn20k.tjs : Bootable 256B-header .tjs image (QSPI 0x3010_0000 or UART0)
@@ -662,11 +662,11 @@ def build_tjsbeatos_image():
 def build_tjs_image(code_bytes):
     hdr = bytearray(256)
     hdr[0:4] = b"TJS0"
-    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 6)
+    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 7)
     struct.pack_into("<IIII", hdr, 0x08, 0, 0, 256, len(code_bytes))
     struct.pack_into("<H h", hdr, 0x3C, 16, -1)
     name = b"tjsbeatos_tn20k_os"
-    tool = b"build_tjsbeatos_kernel v0.6"
+    tool = b"build_tjsbeatos_kernel v0.7"
     hdr[0x58:0x58+len(name)] = name
     hdr[0x78:0x78+len(tool)] = tool
 

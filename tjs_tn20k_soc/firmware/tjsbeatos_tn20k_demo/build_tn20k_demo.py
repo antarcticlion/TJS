@@ -119,11 +119,11 @@ def build_tjs_image(code_bytes, entry_off):
     # Standard 256-byte TJS0 binary header (exact layout of tjs_vm.h)
     hdr = bytearray(256)
     hdr[0:4] = b"TJS0"
-    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 6)        # header_size=256, ISA v0.6
+    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 7)        # header_size=256, ISA v0.7
     struct.pack_into("<IIII", hdr, 0x08, 0, entry_off, 256, len(code_bytes))
     struct.pack_into("<H h", hdr, 0x3C, 16, -1)           # default_lim=16B, pol=-1
     name = b"tjsbeatos_tn20k_demo"
-    tool = b"build_tn20k_demo v0.6"
+    tool = b"build_tn20k_demo v0.7"
     hdr[0x58:0x58+len(name)] = name
     hdr[0x78:0x78+len(tool)] = tool
 

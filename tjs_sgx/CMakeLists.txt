@@ -29,7 +29,7 @@ if(TJS_BUILD_SGX)
 
     include("${SGX_SDK_DIR}/sgx.cmake")
 
-    # 1. tjsvm.sgx — TJS Virtual Machine (ISA v0.4: IDIV/IREM + Stdio/Screen I/O + REPL + --test)
+    # 1. tjsvm.sgx — TJS Virtual Machine (ISA v0.7: Stdio/Screen I/O + REPL + --test)
     sgx_add_program(tjsvm
         NAME "TJS VM"
         FLAGS 9

@@ -4,10 +4,10 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 TMPB="${TJS_TMP_BUILD:-/tmp/tjs_verify_build}"
 mkdir -p "$TMPB"
 
-echo "=== [1/8] TJS SW Toolchain (tjsvm 289 tests + tjsas + tjsdis + sgtcc + 18 C99 samples + Math Labs 3-10 + Chaos Tradeoff) ==="
+echo "=== [1/8] TJS SW Toolchain (tjsvm built-in tests, tjsas + tjsdis + sgtcc on 24 samples, random C programs, Math Labs 1-10 + Chaos Tradeoff) ==="
 if command -v make >/dev/null 2>&1; then
-  (cd "$ROOT/tjs_sgx" && make all mock test samples samples_c)
-  BM_TJS="$ROOT/tjs_sgx/build_c/10_tn20k_baremetal.tjs"
+  (cd "$ROOT/tjs_sgx" && make all mock test)
+  BIN="$ROOT/tjs_sgx"
 else
   (cd "$ROOT/tjs_sgx" && \
     FL="-std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc" && \
@@ -16,21 +16,14 @@ else
     gcc $FL -o "$TMPB/tjsas"  $CO src/tjs_isa.c src/tjs_hal_host.c src/tjsas.c && \
     gcc $FL -o "$TMPB/tjsdis" $CO src/tjs_isa.c src/tjs_hal_host.c src/tjsdis.c && \
     gcc $FL -o "$TMPB/sgtcc"  $CO src/sgtcc_parse.c src/sgtcc_codegen.c src/tjs_hal_host.c && \
-    "$TMPB/tjsvm" --test && \
-    for f in samples_c/*.c; do
-      base="$(basename "$f" .c)"
-      "$TMPB/sgtcc" -Iinclude "$f" -o "$TMPB/$base.tja"
-      "$TMPB/tjsas" "$TMPB/$base.tja" -o "$TMPB/$base.tjs"
-      if [ "$base" = "10_tn20k_baremetal" ]; then
-        "$TMPB/tjsdis" --emit-tja "$TMPB/$base.tjs" > /dev/null
-      else
-        "$TMPB/tjsvm" --stdio "$TMPB/$base.tjs" > /dev/null
-      fi
-    done && \
-    echo "  [PASS] All 10/18 C99 samples + Math Labs 3-10 + Chaos Tradeoff compiled, assembled, and verified (gcc fallback)")
-  BM_TJS="$TMPB/10_tn20k_baremetal.tjs"
+    "$TMPB/tjsvm" --test)
+  BIN="$TMPB"
 fi
+python3 "$ROOT/tjs_sgx/tests/check_samples.py" "$BIN" --out "$TMPB/samples"
+python3 "$ROOT/tjs_sgx/tests/fuzz_sgtcc.py" "$BIN" --programs 60 --values 1000
+BM_TJS="$TMPB/samples/10_tn20k_baremetal.tjs"
 
+(cd "$ROOT/tjs_sgx" && for n in "" 2; do gcc -std=c99 -D_POSIX_C_SOURCE=199309L -O2 -Wall -Wextra -Werror -pedantic -Isrc "tests/tjs_math_lab$n.c" src/tjs_bct.c src/tjs_ugr.c src/tjs_vm.c -lm -o "$TMPB/tjs_math_lab$n" && "$TMPB/tjs_math_lab$n" > /dev/null || exit 1; done && echo "  [PASS] tjs_math_lab, tjs_math_lab2 (Domains 1..8) ran to the end")
 
 (cd "$ROOT/tjs_sgx" && gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_lab3.c src/tjs_bct.c src/tjs_ugr.c -lm -o "$TMPB/tjs_math_lab3" && "$TMPB/tjs_math_lab3" > /dev/null && echo "  [PASS] tjs_math_lab3 (8 Advanced Math Domains vs IEEE-754 double): 31/31 PASS!")
 
@@ -75,7 +68,7 @@ echo "=== [4/8] Tang Nano 20K Firmware Builders (BootROM, Demo, TJSBEATOS, tjssh
   python3 tools/tjs_pack_qspi.py --tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs -o "$TMPB/tjs_qspi_chk.bin" --verify && \
   python3 tools/tjs_pack_qspi.py --tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -o "$TMPB/tjs_qspi_sh.bin" --verify)
 
-echo "=== [5/8] Fast C99 Tang Nano 20K SoC Emulator (tn20k_sim: 5 Cold-Boot Tests) ==="
+echo "=== [5/8] Fast C99 Tang Nano 20K SoC Emulator (tn20k_sim: 5 Cold-Boot Tests, samples and random C programs as on the VM) ==="
 (cd "$ROOT/tjs_tn20k_soc" && \
   python3 tools/tjs_ucode_table.py --check && \
   gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I../tjs_sgx/src -I../tjs_rp2350_mculink/include \
@@ -94,12 +87,14 @@ echo "=== [5/8] Fast C99 Tang Nano 20K SoC Emulator (tn20k_sim: 5 Cold-Boot Test
   grep -q "LED=0x00003F00 TRIT=0x0000FF09" "$TMPB/s5.txt" && \
   grep -q "BYE" "$TMPB/s5.txt" && \
   echo "  [PASS] All 5 cold-boot tests (Demo, TJSBEATOS QSPI/UART, Pure C99, tjssh interactive) PASSED!")
+python3 "$ROOT/tjs_sgx/tests/check_samples.py" "$BIN" --sim "$TMPB/tjs_tn20k_sim" --out "$TMPB/samples"
+python3 "$ROOT/tjs_sgx/tests/fuzz_sgtcc.py" "$BIN" --programs 20 --values 1 --seed 2 --sim "$TMPB/tjs_tn20k_sim"
 
 echo "=== [6/8] ISA Conformance (VM / RTL / tn20k_sim vs independent Python model) ==="
 python3 "$ROOT/tjs_conformance/isa_conformance.py" --build "$TMPB/conformance"
 
 if command -v iverilog >/dev/null 2>&1; then
-  echo "=== [7/8] Tang Nano 20K Verilog-2001 RTL Simulations (sim_tn20k, sim_boot, sim_os_boot) ==="
+  echo "=== [7/8] Tang Nano 20K Verilog-2001 RTL Simulations (clock table, sim_tn20k, sim_boot, a C program, sim_os_boot) ==="
   # The unit tests end with exit code 0 either way, so look at their verdict
   (cd "$ROOT/tjs_tn20k_soc" && \
     python3 tools/tjs_insn_clocks.py --check && \
@@ -107,6 +102,7 @@ if command -v iverilog >/dev/null 2>&1; then
     iverilog -g2012 -o "$TMPB/sim_int_bct" rtl/core/tjs_int_bct.v tb/tb_tjs_int_bct.v && vvp "$TMPB/sim_int_bct" +step=80 | tee "$TMPB/sim_int_bct.txt" && grep -q "^\[PASS\]" "$TMPB/sim_int_bct.txt" && \
     iverilog -g2001 -Wall -o "$TMPB/sim_tn20k" rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_soc.v && vvp "$TMPB/sim_tn20k" && \
     iverilog -g2001 -Wall -o "$TMPB/sim_boot" rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v && vvp "$TMPB/sim_boot" && \
+    python3 tools/tjs_rtl_run.py --build "$TMPB/rtl_run" --expect-dir "$ROOT/tjs_sgx/tests/expected" "$TMPB/samples/10_tn20k_baremetal.tjs" && \
     iverilog -g2001 -Wall -o "$TMPB/sim_os_boot" rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_os_boot.v && vvp "$TMPB/sim_os_boot")
 
   echo "=== [8/8] AG32 AHB-Lite Accelerator Verilog Simulation ==="

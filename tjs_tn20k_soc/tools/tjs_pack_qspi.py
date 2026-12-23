@@ -22,8 +22,8 @@ USER_OFFSET = 0x100000  # 1 MB boundary (XIP 0x3010_0000)
 def validate_tjs(blob):
     if len(blob) < 256 or blob[:4] != b"TJS0":
         raise ValueError("Invalid .tjs image: missing 256-byte 'TJS0' header")
-    if blob[6:8] != bytes([0, 6]):
-        raise ValueError(f".tjs is for ISA v{blob[6]}.{blob[7]}, but v0.6 is required; rebuild it")
+    if blob[6:8] != bytes([0, 7]):
+        raise ValueError(f".tjs is for ISA v{blob[6]}.{blob[7]}, but v0.7 is required; rebuild it")
     entry_off, code_off, code_size = struct.unpack_from("<III", blob, 0x0C)
     hdr_crc_exp, pay_crc_exp = struct.unpack_from("<II", blob, 0x50)
     core1_pc = struct.unpack_from("<I", blob, 0x70)[0]

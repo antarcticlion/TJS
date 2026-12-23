@@ -8,15 +8,17 @@
 #include <stdbool.h>
 
 /*
- * sgtcc v0.2 - C99 + Ternary/UGR Extension Compiler targeting TJS (.tja)
- * Features:
- *   - Real #include "file.h" / <file.h> (-I search paths), #ifndef/#ifdef/#else/#endif
- *   - Object-like & function-like #define macros
- *   - struct / typedef / . / -> / sizeof / switch-case-default
- *   - Reentrant D-Mem frame stack (__gd_dsp) for &local, local structs, local arrays
- *   - Global & local array/struct initializer lists
+ * sgtcc v0.3 - C99 + Ternary/UGR Extension Compiler targeting TJS ISA v0.7 (.tja)
+ *   - #include "file.h" / <file.h> (-I search paths), #ifndef/#ifdef/#else/#endif, object-like & function-like macros
+ *   - struct / typedef / . / -> / sizeof / switch, array and struct initializer lists
+ *   - A scalar in memory is a cell of 8 bytes (LOAD.V / STORE.V); sizeof counts cells, and bytes for char arrays
+ *   - Pointers and the type w32 are raw 32-bit words; other integers are exact BCT integers without a size.
+ *     w32 -> int takes the word as signed; int -> w32 keeps the low 32 bits.
+ *   - Locals live in the 31 local cells of the bank as far as the deepest chain of calls leaves room, then in memory.
+ *     Recursive functions keep theirs in memory; calls can nest 31 deep (R-Stack).
  *   - Explicit binary wrap/mask for int8_t..uint64_t, C99 IDIV/IREM, UGR folding,
- *     <=> (CMP), branch3 (BR3), __trap (RET.TRAP), and TLA/UGR intrinsics.
+ *     <=> (CMP), branch3 (BR3), __trap (RET.TRAP), and TLA/UGR/W32 intrinsics.
+ *   - Input and output are C code in include/tjsio.h (UART0)
  */
 
 #ifdef TJS_TARGET_SGX
@@ -44,6 +46,8 @@
 #endif
 
 #define SGTCC_NAME_MAX     48
+#define SGTCC_MAX_KONSTS   256
+#define SGTCC_LIB_CELLS    16   /* Local cells that a library may use (--lib); the program has the rest */
 #define SGTCC_MAX_FIELDS   24
 
 /* ---- Type System ---- */
@@ -53,8 +57,8 @@ typedef enum {
     TY_INT,         /* Unbounded integer UGR (int, long, short, bool) */
     TY_TRIT,        /* 3-value scalar (-1, 0, +1) */
     TY_UGR,         /* Gaussian rational UGR (ugr, _Ugr, float, double, _Complex) */
-    TY_CHAR,        /* Signed 8-bit char (B-Mem when array/ptr) */
-    TY_UCHAR,       /* Unsigned 8-bit char (B-Mem when array/ptr) */
+    TY_CHAR,        /* Signed 8-bit char (bytes when array/ptr) */
+    TY_UCHAR,       /* Unsigned 8-bit char (bytes when array/ptr) */
     TY_I8,          /* int8_t   (explicit 8-bit signed binary wrap) */
     TY_U8,          /* uint8_t  (explicit 8-bit unsigned binary mask) */
     TY_I16,         /* int16_t  (explicit 16-bit signed binary wrap) */
@@ -63,7 +67,8 @@ typedef enum {
     TY_U32,         /* uint32_t (explicit 32-bit unsigned binary mask) */
     TY_I64,         /* int64_t  (explicit 64-bit signed binary wrap) */
     TY_U64,         /* uint64_t (explicit 64-bit unsigned binary mask) */
-    TY_STRUCT       /* Struct aggregate in D-Mem (struct_id indexes cc->structs) */
+    TY_W32,         /* w32: raw 32-bit word */
+    TY_STRUCT       /* Struct aggregate in memory (struct_id indexes cc->structs) */
 } BaseType;
 
 typedef struct {
@@ -77,9 +82,18 @@ static inline bool ctype_is_ptr_or_arr(CType t) {
     return t.ptr_depth > 0 || t.arr_len > 0;
 }
 
+static inline bool ctype_is_byte(CType t) {
+    return t.base == TY_CHAR || t.base == TY_UCHAR || t.base == TY_I8 || t.base == TY_U8;
+}
+
+/* A pointer to, or an array of, bytes */
 static inline bool ctype_is_byte_space(CType t) {
-    return ctype_is_ptr_or_arr(t) &&
-           (t.base == TY_CHAR || t.base == TY_UCHAR || t.base == TY_I8 || t.base == TY_U8);
+    return ctype_is_byte(t) && (t.arr_len > 0 ? t.ptr_depth == 0 : t.ptr_depth == 1);
+}
+
+/* The value is a raw 32-bit word */
+static inline bool ctype_is_word(CType t) {
+    return ctype_is_ptr_or_arr(t) || t.base == TY_W32;
 }
 
 static inline bool ctype_is_ugr(CType t) {
@@ -114,7 +128,7 @@ static inline int ctype_bit_width(CType t) {
 typedef struct {
     char  name[SGTCC_NAME_MAX];
     CType ty;
-    int   offset; /* Offset in D-Mem cells */
+    int   offset; /* in cells */
 } StructField;
 
 typedef struct {
@@ -142,7 +156,7 @@ typedef enum {
     TK_VOID, TK_INT, TK_LONG, TK_SHORT, TK_CHAR, TK_SIGNED, TK_UNSIGNED,
     TK_BOOL, TK_FLOAT, TK_DOUBLE, TK_COMPLEX, TK_TRIT, TK_UGR, TK_CONST,
     TK_STATIC, TK_TRAP_QUAL, TK_STRUCT, TK_TYPEDEF, TK_SIZEOF,
-    TK_I8, TK_U8, TK_I16, TK_U16, TK_I32, TK_U32, TK_I64, TK_U64,
+    TK_I8, TK_U8, TK_I16, TK_U16, TK_I32, TK_U32, TK_I64, TK_U64, TK_W32,
     TK_IF, TK_ELSE, TK_WHILE, TK_DO, TK_FOR, TK_BREAK, TK_CONTINUE, TK_RETURN,
     TK_BRANCH3, TK_NEG_LBL, TK_ZERO_LBL, TK_POS_LBL, TK_ERR_LBL,
     TK_SWITCH, TK_CASE, TK_DEFAULT,
@@ -194,7 +208,7 @@ typedef enum {
     ND_DO_WHILE,
     ND_FOR,
     ND_BRANCH3,
-    ND_SWITCH,      /* a = expr, b = linked list of ND_CASE */
+    ND_SWITCH,      /* a = expr, b = linked list of ND_CASE, sym_idx = hidden local for the value */
     ND_CASE,        /* op: 0=case (ival=val), 1=default; a = body stmt list */
     ND_BREAK,
     ND_CONTINUE,
@@ -226,18 +240,20 @@ typedef struct {
 /* ---- Symbols & Functions ---- */
 
 typedef enum {
-    SYM_LOCAL = 0,      /* Scalar in L-Mem */
-    SYM_LOCAL_DFRM,     /* Reentrant D-Mem frame local (&local, local struct, local D-array) */
-    SYM_GLOBAL_D,       /* Static scalar / struct / array in D-Mem */
-    SYM_GLOBAL_B        /* Static char/byte array in B-Mem */
+    SYM_LOCAL = 0,      /* Scalar; the code generator gives it a local cell or makes it SYM_LOCAL_MEM */
+    SYM_LOCAL_MEM,      /* In the frame of the function in memory (&local, struct, array, no local cell left) */
+    SYM_GLOBAL
 } VarStorage;
 
 typedef struct {
     char       name[SGTCC_NAME_MAX];
     CType      ty;
     VarStorage storage;
-    int        slot;        /* L-Mem slot, D-frame offset, D-Mem cell, or B-Mem offset */
+    int        slot;        /* Local cell, or byte offset in the frame */
     int        scope_depth;
+    int        start, end;  /* Locals: AST nodes between which it is in scope */
+    int64_t    weight;      /* Locals: uses, those in loops count more */
+    bool       is_byte;     /* A char whose address is taken: one byte in memory */
     bool       has_init;
     TjsUgr     init_ugr;
     int        init_str_id;
@@ -256,14 +272,20 @@ typedef struct {
     int    body_node;
     int    nlocals;
     VarSym locals[128];
-    int    dframe_size;     /* Reentrant D-Mem frame size in cells */
-    int    dfp_slot;        /* L-Mem slot holding D-Mem frame base pointer */
+    /* Set by the code generator */
+    bool   in_main, in_trap;  /* Reachable from main / from a trap handler */
+    bool   dynamic;           /* Recursive, or in both: the frame is allocated at each call */
+    bool   placed;
+    int    lcells;            /* Operand of ENTER */
+    int    below;             /* Local cells of the deepest chain of calls from here, without its own */
+    int    frame_bytes;
 } FuncDef;
 
 typedef struct {
     uint8_t data[256];
     size_t  len;
     char    label[32];
+    bool    used;           /* Its address is in the code or in a global */
 } StrPoolEntry;
 
 typedef struct {
@@ -304,19 +326,18 @@ typedef struct Compiler {
     AstNode *nodes;
     size_t   nnodes;
 
-    /* String literal pool (.bdata) */
+    /* String literal pool */
     StrPoolEntry *strs;
     size_t        nstrs;
 
     /* Global array/struct initializer pool */
     TjsUgr  *ginit_pool;
+    int16_t *ginit_str;     /* String whose address is the value, or -1 */
     size_t   nginit;
 
     /* Globals */
     VarSym   globals[SGTCC_MAX_SYMS];
     size_t   nglobals;
-    int      next_dmem_slot;
-    int      next_bmem_off;
 
     /* Functions */
     FuncDef *funcs;
@@ -330,14 +351,13 @@ typedef struct Compiler {
     size_t   out_cap;
     int      next_lbl;
 
-    /* Runtime flags */
-    bool     need_dframe;
-    bool     need_wrap_u;
-    bool     need_wrap_s;
-    bool     need_bit_bin;
-    bool     need_bit_shl;
-    bool     need_bit_shr;
-    bool     need_puts_cstr;
+    /* Integer constants of more than 4 BCT bytes: LOAD.V of a constant takes no room in the V-Heap, LIT.S does */
+    char     konst[SGTCC_MAX_KONSTS][144];
+    int      nkonst;
+
+    /* Runtime helpers in use, see emit_helpers() */
+    unsigned need;
+    bool     library;       /* --lib: every function, no start code */
 
     /* Loop / Switch break & continue stacks */
     int      break_lbl[32];
@@ -354,6 +374,17 @@ bool      sgtcc_lex(Compiler *cc, const uint8_t *src, size_t len);
 bool      sgtcc_parse(Compiler *cc);
 bool      sgtcc_codegen(Compiler *cc);
 
+/* Functions that are one instruction */
+typedef struct {
+    const char *name;
+    const char *insn;
+    const char *args;       /* One letter per argument: i = BCT value, w = word, r = as it is, n = number in the instruction */
+    BaseType    ret;
+} Intrinsic;
+
+const Intrinsic *sgtcc_find_intrinsic(const char *name);
+
+CType     sgtcc_usual_type(CType a, CType b);
 int       sgtcc_new_node(Compiler *cc, NodeKind kind, int line);
 int       sgtcc_add_str(Compiler *cc, const uint8_t *data, size_t len);
 FuncDef  *sgtcc_find_func(Compiler *cc, const char *name);

@@ -501,17 +501,16 @@ static void lab_statistics(void) {
     }
 
     /* 4b. Exact OLS Linear Regression y = a*x + b on rational measurements + R^2 (no sqrt needed) vs r (needs sqrt!) */
-    printf("  (4b) Exact OLS Linear Regression on 50 fractional points (VM Heap + GC stress)\n");
+    printf("  (4b) Exact OLS Linear Regression on 50 fractional points (values kept in the VM)\n");
     {
         const int M = 50;
-        TjsConfig cfg;
-        tjs_config_default(&cfg);
-        cfg.vheap_half_size = 4096; /* Small 4KB semi-space to observe realistic sgnano GC behavior */
-        TjsVm vm;
-        tjs_vm_init(&vm, &cfg, NULL);
+        static TjsVm vm;
+        TjsDesc cell[2 * 50];
+        unsigned inline_vals = 0;
+        if (tjs_vm_init(&vm, NULL, NULL) != TJS_OK) return;
 
         double t0 = now_ms();
-        /* Store (x_i, y_i) in D-Mem[0..99], where x_i = i/7, y_i = (3/5)*x_i + 2/3 + ((i%3)-1)/11 */
+        /* Store (x_i, y_i) in 100 cells, where x_i = i/7, y_i = (3/5)*x_i + 2/3 + ((i%3)-1)/11 */
         TjsUgr sx, sy, sxx, sxy, syy, m_u;
         tjs_ugr_zero(&sx); tjs_ugr_zero(&sy);
         tjs_ugr_zero(&sxx); tjs_ugr_zero(&sxy); tjs_ugr_zero(&syy);
@@ -529,14 +528,15 @@ static void lab_statistics(void) {
             tjs_ugr_add(&tmp, &tmp, &intercept_true);
             tjs_ugr_add(&yi, &tmp, &noise);
 
-            /* Store into VM D-Mem to exercise V-Heap + GC */
-            tjs_vm_store_ugr(&vm, &xi, &vm.dmem[2 * i]);
-            tjs_vm_store_ugr(&vm, &yi, &vm.dmem[2 * i + 1]);
+            /* Up to 4 BCT bytes stay in the descriptor, the others go to the V-Heap */
+            tjs_vm_store_ugr(&vm, &xi, &cell[2 * i]);
+            tjs_vm_store_ugr(&vm, &yi, &cell[2 * i + 1]);
+            for (int k = 0; k < 2; k++) inline_vals += (cell[2 * i + k].flags & TJS_DESC_INLINE) != 0u;
 
             /* Load back and accumulate */
             TjsUgr lx, ly, xx, xy, yy;
-            tjs_vm_load_ugr(&vm, &vm.dmem[2 * i], &lx);
-            tjs_vm_load_ugr(&vm, &vm.dmem[2 * i + 1], &ly);
+            tjs_vm_load_ugr(&vm, &cell[2 * i], &lx);
+            tjs_vm_load_ugr(&vm, &cell[2 * i + 1], &ly);
             tjs_ugr_add(&sx, &sx, &lx);
             tjs_ugr_add(&sy, &sy, &ly);
             tjs_ugr_mul(&xx, &lx, &lx); tjs_ugr_add(&sxx, &sxx, &xx);
@@ -564,9 +564,8 @@ static void lab_statistics(void) {
         print_ugr_short("slope a_hat", &a_hat);
         print_ugr_short("intercept b_hat", &b_hat);
         print_ugr_short("exact R^2", &r2);
-        printf("       Time=%.2f ms | V-Heap=%u/%uB | inline=%u heap=%u GCs=%u\n",
-               t1_ms - t0, vm.vheap_top, vm.vheap_half_size,
-               vm.gc_stats.inline_allocs, vm.gc_stats.heap_allocs, vm.gc_stats.collections);
+        printf("       Time=%.2f ms | V-Heap=%u/%uB | inline=%u heap=%u\n",
+               t1_ms - t0, vm.vheap_top - vm.vheap_base, vm.vheap_size, inline_vals, 2u * (unsigned)M - inline_vals);
 
         tjs_vm_free(&vm);
     }

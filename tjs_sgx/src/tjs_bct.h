@@ -7,7 +7,7 @@
 
 /*
  * TJS (Ternary Junction Streamer) - BCT & Single Stream Reader Core
- * ISA v0.6 / C99 Portable Implementation
+ * ISA v0.7 / C99 Portable Implementation
  *
  * Units:
  *   crumb      = 1 trit  (2 bits BCT)

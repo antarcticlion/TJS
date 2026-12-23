@@ -310,7 +310,7 @@ def build_design_pdf():
         "---\n"
         'title: "TLA-VM（Setun-Stream アーキテクチャ）設計仕様書"\n'
         'subtitle: "— 平衡三進法・3値論理代数（TLA）・単一ガウス有理数に基づく仮想マシン概念設計およびMCU/FPGAハイブリッド実装設計 —"\n'
-        'date: "TJS Project　ISA v0.6 / Theory v1.1"\n'
+        'date: "TJS Project　ISA v0.7 / Theory v1.1"\n'
         "lang: ja-JP\n"
         "---\n\n"
     )
@@ -334,14 +334,16 @@ def build_design_pdf():
         22: [10, 18, 14, 29, 29],
         23: [19, 23, 35, 23],
         24: [8, 42, 50],
-        25: [18, 24, 28, 16, 14],
-        **{i: [18, 18, 8, 24, 16, 16] for i in range(26, 39)},   # Clock table
-        39: [18, 30, 20, 32],
-        40: [14, 34, 30, 22],
-        41: [24, 20, 14, 14, 14, 14],
+        25: [20, 34, 38, 8],                                     # ISA v0.7
+        26: [32, 52, 16],
+        27: [16, 12, 72],
+        **{i: [18, 18, 8, 24, 16, 16] for i in range(28, 41)},   # Clock table
+        41: [18, 30, 20, 32],
+        42: [14, 34, 30, 22],
+        43: [24, 20, 14, 14, 14, 14],
     }
-    sizes = {2: 16, 41: 16, **{i: 16 for i in range(9, 22)}}
-    postprocess_tables(docx, widths, sizes, keep_together={4, 41})
+    sizes = {2: 16, 43: 16, **{i: 16 for i in range(9, 22)}}
+    postprocess_tables(docx, widths, sizes, keep_together={4, 27, 43})
     return docx, HERE / "TLA-VM_Setun-Stream_Architecture_Design.pdf"
 
 def build_test_report_pdf():

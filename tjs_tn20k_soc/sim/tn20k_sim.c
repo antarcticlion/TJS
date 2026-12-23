@@ -1,6 +1,6 @@
 /*
  * tn20k_sim.c — Fast Hardware-Register-Accurate Tang Nano 20K TJS SoC Emulator (one core)
- * Models the exact Wishbone B4 SoC (tjs_tn20k_soc v0.8 / Core v0.8 / Pure-BCT ISA v0.6):
+ * Models the exact Wishbone B4 SoC (tjs_tn20k_soc v0.8 / Core v0.8 / Pure-BCT ISA v0.7):
  *   - 0x0000_0000 : 4 KB BootROM (loaded verbatim from bootrom/bootrom.hex)
  *   - 0x1000_0000 : 32 KB Shared Fast SRAM
  *   - 0x2000_0000 : 8 MB SDRAM
@@ -12,7 +12,7 @@
  *   - 0x4000_4000 : P4 UART0 (BL616 USB-UART: interactive TTY or scripted --rx / --uart-tjs)
  *   - 0x4000_6000 : P6 GPIO (Buttons S1/S2, 6 LEDs, 3-state TRIT_OUT)
  *
- * Time: every instruction takes as many 54 MHz clocks as in the RTL: core states, microcode (tn20k_ucode_clk.h), bus latency
+ * Time: every instruction takes as many 54 MHz clocks as in the RTL: core states, microcode (tjs_ucode.h), bus latency
  * of each region, and waiting while DMA-L owns the bus. UART0 needs 10 bit times per byte. Not timed: SDRAM refresh and its
  * 200 us start-up, and the transfer time of MCULINK.
  * --speed max (default) runs as fast as the host can; --speed real waits so that 54,000,000 clocks take one second.
@@ -31,7 +31,7 @@
 #include <poll.h>
 #include <time.h>
 #include <unistd.h>
-#include "tn20k_ucode_clk.h"
+#include "tjs_ucode.h"
 
 #define SIM_CLK_HZ       54000000u
 #define SIM_UART_FIFO    1024u
@@ -1249,7 +1249,7 @@ int main(int argc, char **argv) {
     if (uart_tjs) {
         size_t sz = 0; uint8_t *blob = read_file_all(uart_tjs, &sz);
         if (!blob || sz < 256u || memcmp(blob, "TJS0", 4) != 0) { fprintf(stderr, "tn20k_sim: invalid UART '%s'\n", uart_tjs); return 1; }
-        if (blob[6] != 0u || blob[7] != 6u) { fprintf(stderr, "tn20k_sim: '%s' is for ISA v%u.%u, but this SoC runs v0.6\n", uart_tjs, blob[6], blob[7]); return 1; }
+        if (blob[6] != 0u || blob[7] != 7u) { fprintf(stderr, "tn20k_sim: '%s' is for ISA v%u.%u, but this SoC runs v0.7\n", uart_tjs, blob[6], blob[7]); return 1; }
         if (rd_le32(blob + 0x70u) != 0u) { fprintf(stderr, "tn20k_sim: '%s' needs a second core, but this SoC has one\n", uart_tjs); return 1; }
         s->gpio_in |= 0x8000u;
         uint32_t entry_off = rd_le32(blob + 0x0Cu), code_off = rd_le32(blob + 0x10u), code_sz = rd_le32(blob + 0x14u);

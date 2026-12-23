@@ -1,4 +1,4 @@
-/* tn20k.h - Tang Nano 20K 3t TJS SoC (one core) Bare-Metal C99 Header for sgtcc (ISA v0.6) */
+/* tn20k.h - Tang Nano 20K 3t TJS SoC (one core) Bare-Metal C99 Header for sgtcc (ISA v0.7) */
 #ifndef TJS_TN20K_SGTCC_H
 #define TJS_TN20K_SGTCC_H
 
@@ -35,15 +35,15 @@
 #define TN20K_GPIO_OUT_CLR     0x4000600C
 #define TN20K_GPIO_TRIT_OUT    0x40006020
 
-/* Inline Bare-Metal Helpers (compiled via sgtcc ISA v0.5 intrinsics!) */
+/* Registers are read and written as w32 */
 void tn20k_uart0_putc(int ch) {
-    while (tjs_w32_and(tjs_mmio_rd32(TN20K_UART0_STAT), tjs_lit_w32(1)) != 0) {}
-    tjs_mmio_wr32(TN20K_UART0_DATA, tjs_w32_from_bct(ch));
+    while (tjs_mmio_rd32(TN20K_UART0_STAT) & 1) {}
+    tjs_mmio_wr32(TN20K_UART0_DATA, ch);
 }
 
 int tn20k_uart0_getc(void) {
-    while (tjs_w32_and(tjs_mmio_rd32(TN20K_UART0_STAT), tjs_lit_w32(4)) != 0) {}
-    return tjs_bct_from_w32(tjs_mmio_rd32(TN20K_UART0_DATA));
+    while (tjs_mmio_rd32(TN20K_UART0_STAT) & 4) {}
+    return tjs_mmio_rd32(TN20K_UART0_DATA);
 }
 
 void tn20k_spin_lock0(void) {

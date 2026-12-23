@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 build_tjssh.py — Interactive TJSBEATOS Monitor & Shell (tjssh_tn20k.tjs)
-Target: Tang Nano 20K 3t TJS (one core) Wishbone B4 SoC (Pure-BCT ISA v0.6)
+Target: Tang Nano 20K 3t TJS (one core) Wishbone B4 SoC (Pure-BCT ISA v0.7)
 
 Interactive Commands on BL616 USB-UART0 (115200 8N1):
   h : Command help
@@ -329,7 +329,7 @@ def build_tjssh():
 def build_tjs_image(code_bytes):
     hdr = bytearray(256)
     hdr[0:4] = b"TJS0"
-    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 6)
+    struct.pack_into("<HBB", hdr, 0x04, 256, 0, 7)
     struct.pack_into("<IIII", hdr, 0x08, 0, 0, 256, len(code_bytes))
     struct.pack_into("<H h", hdr, 0x3C, 16, -1)
     name = b"tjssh_tn20k"
