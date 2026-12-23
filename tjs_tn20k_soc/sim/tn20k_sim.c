@@ -41,10 +41,12 @@
 #define SIM_QSPI_SIZE    (2u * 1024u * 1024u)
 #define SIM_QSPI_USER    0x00100000u
 
+/* Same bits as in tjs_core_3t_wb.v, because STORE.V writes them to memory */
 #define DESC_INLINE 0x01u
-#define DESC_INT    0x02u
-#define DESC_REAL   0x04u
-#define DESC_ERR    0x08u
+#define DESC_ERR    0x02u
+#define DESC_INT    0x04u
+#define DESC_REAL   0x08u
+#define DESC_ZERO_HI 0x0D000001u /* upper half of the descriptor of 0 */
 #define DESC_FRAME  0x80u  /* R-Stack only: a call frame, vptr = return PC, blen = FP */
 
 typedef struct {
@@ -329,7 +331,7 @@ static uint32_t soc_rd32(Tn20kSoc *s, uint32_t addr) {
         }
         switch (off) {
             case 0x00u: return 0u; /* CORE_ID: the core is master 0 */
-            case 0x04u: return 0x544A0520u;
+            case 0x04u: return 0x544A2001u;
             case 0x08u: return s->core_ctrl;
             case 0x10u: return (uint32_t)(s->clk & 0xFFFFFFFFu);
             case 0x14u: return (uint32_t)(s->clk >> 32);
@@ -601,7 +603,7 @@ static int op_stack_need(uint8_t op0, uint8_t op1) {
         case 0x18u: return 1;                                                      /* NEG */
         case 0x04u: case 0x1Au: case 0x19u: case 0x12u: case 0x10u: case 0x11u:
         case 0x16u: case 0x14u: case 0x15u: return 2;                              /* CMP arithmetic TLA */
-        case 0x44u: case 0x45u: return (op1 == 0x18u) ? 1 : (op1 == 0x28u ? 2 : -1);
+        case 0x44u: case 0x45u: case 0x46u: return (op1 == 0x18u) ? 1 : (op1 == 0x28u ? 2 : -1);
         case 0x4Au:
             switch (op1) {
                 case 0x08u: case 0x0Au: case 0x22u: case 0x21u: return 2;
@@ -707,12 +709,19 @@ static bool result_desc(Tn20kSoc *s, TjsHwCore *c, TjsStatus st, TjsUgr *u, HwDe
     if (st != TJS_OK) { core_raise(c, trap_of_status(st)); return false; }
     return make_desc(s, c, u, d);
 }
+#define SIM_MAX_COMP_BYTES 33u /* MAX_COMP_BYTES in tjs_core_3t_wb.v */
+static bool too_long(const TjsUgr *u) {
+    return !u->is_err && (tjs_int_byte_len(&u->nr) > SIM_MAX_COMP_BYTES || tjs_int_byte_len(&u->ni) > SIM_MAX_COMP_BYTES ||
+                          tjs_int_byte_len(&u->d) > SIM_MAX_COMP_BYTES);
+}
 static bool int_operand(const TjsUgr *u, int64_t *v) { return tjs_ugr_is_int(u) && tjs_int_to_i64(&u->nr, v); }
 #define SIM_MAX_COUNT ((int64_t)TJS_BIGNUM_MAX_BYTES * 3 + 1)
 #define CLK_INT_BCT 14u /* tjs_int_bct.v and S_INT_BCT */
 
-/* Microcoded instruction: the operands d[0..n-1] are read whole, d[n-1] first */
-static void ucode_time(Tn20kSoc *s, const TjsHwCore *c, uint16_t entry, const HwDesc *d, int n, const UcInt *r6) {
+/* Microcoded instruction: the operands d[0..n-1] are read whole, d[n-1] first.
+ * false: a value does not fit in the registers of the core, TRAP_DIGIT_LIMIT was raised */
+static bool ucode_time(Tn20kSoc *s, TjsHwCore *c, uint16_t entry, const HwDesc *d, int n, const UcInt *r6) {
+    bool digit_limit = false;
     uint8_t buf[3][TJS_UGR_MAX_STREAM];
     UcOperand o[3];
     for (int i = 0; i < n; i++) {
@@ -722,7 +731,9 @@ static void ucode_time(Tn20kSoc *s, const TjsHwCore *c, uint16_t entry, const Hw
         if (!inl) vheap_time(s, d[i].vptr, (uint32_t)len);
         o[i].p = buf[i]; o[i].len = len; o[i].is_inline = inl;
     }
-    s->clk += uc_run(entry, o, n, r6, c->alu_lim, c->ovf_pol);
+    s->clk += uc_run(entry, o, n, r6, c->alu_lim, c->ovf_pol, &digit_limit);
+    if (digit_limit) core_raise(c, TRAP_DIGIT_LIMIT);
+    return !digit_limit;
 }
 /* TLA and shifts: the stream engine makes one output byte per clock; `prime` = one step before the first byte */
 static void stream_time(Tn20kSoc *s, const HwDesc *d, uint32_t reads, uint32_t bytes, uint32_t prime) {
@@ -752,7 +763,7 @@ static void exec_ugr_op(Tn20kSoc *s, TjsHwCore *c, uint8_t op0, uint8_t op1, int
     const TjsUgr *a = &v[0], *b = &v[1];
     TjsStatus st = TJS_OK;
     uint16_t entry = uc_entry(op0, op1);
-    if (entry != 0u) ucode_time(s, c, entry, d, pops, NULL);
+    if (entry != 0u) { if (!ucode_time(s, c, entry, d, pops, NULL)) return; }
     else if (op0 != 0x52u && op0 != 0x61u && op0 != 0x68u && tjs_ugr_is_int(a) && (pops == 1 || tjs_ugr_is_int(b))) { /* TLA */
         int64_t w = 0;
         if (op0 == 0x54u && (op1 == 0x05u || op1 == 0x06u)) {
@@ -853,6 +864,7 @@ static void exec_ugr_op(Tn20kSoc *s, TjsHwCore *c, uint8_t op0, uint8_t op1, int
             break;
         }
     }
+    if (entry == 0u && st == TJS_OK && too_long(&r)) st = TJS_ERR_DIGIT_LIMIT;
     if (result_desc(s, c, st, &r, &res[0])) ds_push(c, res[0]);
 }
 
@@ -936,7 +948,7 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
             uint8_t raw[TJS_UGR_MAX_STREAM]; size_t n = 0;
             for (;;) {
                 uint8_t b = fetch8(s, c);
-                if (n == sizeof(raw)) { core_raise(c, TRAP_ILLEGAL); return; }
+                if (n == 127u && (b & 0xC0u) != 0xC0u) { core_raise(c, TRAP_DIGIT_LIMIT); return; }
                 raw[n++] = b;
                 if ((b & 0xC0u) == 0x00u || (b & 0xC0u) == 0xC0u) break;
             }
@@ -959,6 +971,24 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
                 else              soc_wr32(s, a.vptr, v.vptr);
             }
             return;
+        case 0x46u: { /* LOAD.V / STORE.V: the descriptor in two words */
+            HwDesc a = ds_pop(c), v;
+            uint32_t adr = a.vptr & ~7u;
+            if (op1 == 0x18u) {
+                bus(s, adr); v.vptr = soc_rd32(s, adr);
+                s->clk++;
+                bus(s, adr + 4u);
+                uint32_t hi = soc_rd32(s, adr + 4u) ^ DESC_ZERO_HI;
+                v.flg = (uint8_t)(hi >> 24); v.sgn = (uint8_t)(hi >> 16); v.blen = (uint16_t)hi;
+                ds_push(c, v);
+            } else {
+                v = ds_pop(c);
+                bus(s, adr); soc_wr32(s, adr, v.vptr);
+                s->clk++;
+                bus(s, adr + 4u); soc_wr32(s, adr + 4u, (((uint32_t)v.flg << 24) | ((uint32_t)v.sgn << 16) | v.blen) ^ DESC_ZERO_HI);
+            }
+            return;
+        }
         case 0x4Au: {
             HwDesc b = c->dstack[bidx(c->bank, (uint8_t)(c->sp - 1u))], a = c->dstack[bidx(c->bank, (uint8_t)(c->sp - 2u))];
             if (op1 == 0x14u) { s->clk += CLK_INT_BCT; push_i64(s, c, (int64_t)c->sp); return; } /* DEPTH */
@@ -1027,7 +1057,7 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
         case 0x69u: {
             if (op1 == 0x10u) { /* W32.FROM.BCT */
                 HwDesc da = ds_pop(c); TjsUgr u; int64_t iv = 0;
-                if ((da.flg & (DESC_INT | DESC_INLINE)) == DESC_INT) ucode_time(s, c, 0x3F0u, &da, 1, NULL);
+                if ((da.flg & (DESC_INT | DESC_INLINE)) == DESC_INT && !ucode_time(s, c, 0x3F0u, &da, 1, NULL)) return;
                 if (!desc_to_ugr(s, &da, &u)) core_raise(c, TRAP_ILLEGAL);
                 else if (!int_operand(&u, &iv)) core_raise(c, TRAP_DOMAIN);
                 else ds_push(c, mk_w32_desc((uint32_t)iv));
@@ -1036,7 +1066,7 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
             if (op1 == 0x11u) { /* BCT.FROM.W32 */
                 int32_t v = (int32_t)ds_pop(c).vptr;
                 if (v >= -265720 && v <= 265720) s->clk += CLK_INT_BCT;
-                else { UcInt r6; uc_set(&r6, v); ucode_time(s, c, 0x3F8u, NULL, 0, &r6); }
+                else { UcInt r6; uc_set(&r6, v); (void)ucode_time(s, c, 0x3F8u, NULL, 0, &r6); }
                 push_i64(s, c, v);
                 return;
             }

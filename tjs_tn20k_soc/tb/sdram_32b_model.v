@@ -6,7 +6,7 @@
 `timescale 1ns/1ps
 
 module sdram_32b_model #(
-    parameter SIM_WORD_AW = 12 // 2^12 = 4096 words = 16 KB backed in simulation
+    parameter SIM_WORD_AW = 19 // 2^19 words = 2 MB backed in simulation; includes the V-Heap (0x2010_0000, 512 KB)
 )(
     input  wire        clk,
     input  wire        cke,

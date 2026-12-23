@@ -65,7 +65,7 @@ module tb_tjs_tn20k_soc;
         .sdram_dq_o(sd_dq_o), .sdram_dq_oe_o(sd_dq_oe), .sdram_dq_i(sd_dq_bus)
     );
 
-    sdram_32b_model #(.SIM_WORD_AW(12)) u_sdram_chip (
+    sdram_32b_model #(.SIM_WORD_AW(19)) u_sdram_chip (
         .clk(~clk), .cke(sd_cke), .cs_n(sd_cs_n),
         .ras_n(sd_ras_n), .cas_n(sd_cas_n), .wen_n(sd_wen_n),
         .ba(sd_ba), .addr(sd_addr), .dqm(sd_dqm), .dq(sd_dq_bus)
@@ -392,7 +392,7 @@ module tb_tjs_tn20k_soc;
         wb_wr(32'h4000_0008, 32'h0000_0101);
         repeat (25000) @(posedge clk);
         run_at(32'h1000_0A00, 25000);
-        wb_rd(32'h2000_0070, rdat); check_eq(rdat, 32'h2000_1006, "Program 1 10B complex quotient allocated in SDRAM V-Heap (+6B after 2/5-3/11i)");
+        wb_rd(32'h2000_0070, rdat); check_eq(rdat, 32'h2010_0006, "Program 1 10B complex quotient allocated in SDRAM V-Heap (+6B after 2/5-3/11i)");
         wb_rd(32'h2000_0074, rdat); check_eq(rdat, 32'h01648499, "Program 1 V-Heap complex div*mul == 1/3+1/7i EXACT");
         wb_rd(32'h2000_0078, rdat); check_eq(rdat, 32'h00048682, "Program 2 THY-009 PACK(1,-2,-3) == -1/3+2/3i");
 

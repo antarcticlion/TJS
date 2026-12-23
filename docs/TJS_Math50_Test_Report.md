@@ -1,6 +1,6 @@
 # TJS 数学・数理物理 50 分野 試験書
 
-**著者・署名**: 南極 獅子 / Gemini neon / TJS project  
+**著者・署名**: 南極 獅子 / Gemini Neon / Claude Opus / TJS project  
 **試験書の版**: 1.2  
 **試験実施日**: 2026年12月23日  
 **対象**: コミット `5685661` に、ホスト VM の内部形式の変更（1語に20トリット）を加えた `tjs_sgx/`、ISA v0.6、Theory v1.1

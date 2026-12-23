@@ -1,6 +1,6 @@
 # Tang Nano 20K TJS SoC（1コア）— Wishbone B4 レジスタマップ仕様書 (v0.2)
 
-**著者・署名**: 南極 獅子 / Gemini neon / TJS project  
+**著者・署名**: 南極 獅子 / Gemini Neon / Claude Opus / TJS project  
 **日付**: 2026年12月23日（v0.2：2コアから1コアへ変更）
 
 **ターゲット**: Sipeed Tang Nano 20K (`GW2AR-LV18QN88C8/I7`: 20,736 LUT4 / 15,552 FF / 46 BSRAM / 41.5Kb SSRAM / 48 DSP / 8MB 32-bit SDRAM / 8MB QSPI NOR Flash)
@@ -18,7 +18,7 @@
 | :---: | :--- | :---: | :--- | :--- |
 | `S0` | `0x0000_0000` – `0x0000_0FFF` | 4 KB | **BootROM** (2 BSRAM) | リセット直後の QSPI / UART0 ローダ（Read-Only。書き込みは無視する） |
 | `S1` | `0x1000_0000` – `0x1000_6FFF` | 28 KB | **Shared Fast SRAM** (14 BSRAM) | `TJSBEATOS` カーネル・共有 TCB・IPC ワーク（0ウェイト） |
-| `S2` | `0x2000_0000` – `0x207F_FFFF` | 8 MB | **32-bit SDRAM** | タスクコード・V-Heap（Cheney 2-Space）・D/B-Mem |
+| `S2` | `0x2000_0000` – `0x207F_FFFF` | 8 MB | **32-bit SDRAM** | コードとデータは先頭（`0x2000_0000`）から、V-Heap は `0x2010_0000` – `0x2017_FFFF`（512 KB。回収はなく、使い切ると `TRAP_OOM`） |
 | `S3` | `0x3000_0000` – `0x307F_FFFF` | 8 MB | **QSPI NOR Flash (XIP)** | `0x3010_0000`〜 がユーザ領域（~7 MB、MSPI Dual-Purpose） |
 | `S4` | `0x4000_0000` – `0x4000_FFFF` | 64 KB | **Peripheral Sub-Decoder** | 低速ペリフェラル群（下記 4 KB スロット割当） |
 | `S5` | `0x5000_0000` – `0x5000_FFFF` | 64 KB | **Expansion Aperture** | 将来アクセラレータ予約（GCD/NTT 等を後から挿入可能） |
@@ -114,7 +114,8 @@
 **署名**
 
 1. 南極 獅子
-2. Gemini neon
-3. TJS project
+2. Gemini Neon
+3. Claude Opus
+4. TJS project
 
 **日付**: 2026年12月22日

@@ -28,10 +28,7 @@ int main(int argc, char **argv) {
         printf("C %u %d %u %u\n", idx, c->halted ? 1 : 0, c->last_trap, c->sp & 31u);
         for (uint8_t i = 0; i < (c->sp & 31u); i++) {
             const HwDesc *d = &c->dstack[bidx(c->bank, i)];
-            /* The simulator numbers the flag bits differently; print them in the RTL order */
-            unsigned fl = ((d->flg & DESC_INLINE) ? 1u : 0u) | ((d->flg & DESC_ERR) ? 2u : 0u) |
-                          ((d->flg & DESC_INT) ? 4u : 0u) | ((d->flg & DESC_REAL) ? 8u : 0u);
-            printf("D %02x %u %u ", fl, d->sgn, d->blen);
+            printf("D %02x %u %u ", d->flg, d->sgn, d->blen);
             for (uint32_t j = 0; j < d->blen; j++)
                 printf("%02x", (d->flg & DESC_INLINE) ? ((j < 4u ? d->vptr >> (8u * j) : 0u) & 0xFFu)
                                                       : soc_rd8(&s, d->vptr + j));

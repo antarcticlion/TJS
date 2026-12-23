@@ -2,7 +2,8 @@
  * tn20k_ucode_clk.h — Clock count of the value instructions (ADD, DIV, GCD, ROUND, ...) for tn20k_sim.c
  *
  * Follows the microcode of tjs_core_3t_wb.v on 160-bit registers and adds up the clocks of the core states and of
- * tjs_bignum_160.v. It gives only the time: results and traps come from tjs_ugr.c.
+ * tjs_bignum_160.v. It gives the time, and whether the 160-bit registers or 33 bytes per component are too small;
+ * results and all other traps come from tjs_ugr.c.
  * Not counted here, because tn20k_sim.c does it: S_IDLE, fetch, S_EXEC, S_TRAP, and every V-Heap access.
  */
 #include "tn20k_ucode_rom.h"
@@ -12,6 +13,7 @@ typedef struct { uint32_t m[5]; bool neg; } UcInt; /* sign and magnitude; 0 is n
 typedef struct {
     UcInt    r[16];
     uint32_t clk;
+    bool     ovf;    /* an operand does not fit in 160 bits */
     bool     nan;
     uint16_t lim;    /* SET.LIM in bytes, 0 = none */
     int8_t   pol;    /* SET.POL */
@@ -175,7 +177,7 @@ static bool uc_unpack(UcState *u, const UcOperand *o, int base) {
                 uc_set(&t, 27);
                 if (uc_mul(&pw, &pw, &t)) uc_set(&pw, 0);
                 uc_set(&t, val);
-                if (val != 0 && (uc_mul(&t, &t, &pw) || uc_add(&v, &v, &t, false))) return false;
+                if (val != 0 && (count > 33 || uc_mul(&t, &t, &pw) || uc_add(&v, &v, &t, false))) { u->ovf = true; return false; }
             }
             if ((b & 0xC0u) == 0x40u) continue;
             if (count <= 13) uc_set_u64(&v, sum < 0 ? 0u - (uint64_t)sum : (uint64_t)sum, sum < 0);
@@ -214,8 +216,9 @@ static int uc_pack(UcState *u, bool raw) {
     return bytes > 127u ? 2 : 0;
 }
 
-/* Clocks from the first microinstruction to UOP_DONE or a trap. ops[n-1] is the top of the stack. */
-static uint32_t uc_run(uint16_t pc, const UcOperand *ops, int n, const UcInt *r6, uint16_t lim, int8_t pol) {
+/* Clocks from the first microinstruction to UOP_DONE or a trap. ops[n-1] is the top of the stack.
+ * *digit_limit becomes true if the core raises TRAP_DIGIT_LIMIT. */
+static uint32_t uc_run(uint16_t pc, const UcOperand *ops, int n, const UcInt *r6, uint16_t lim, int8_t pol, bool *digit_limit) {
     UcState u;
     uint16_t ret[4] = { 0u };
     unsigned sp = 0;
@@ -231,12 +234,12 @@ static uint32_t uc_run(uint16_t pc, const UcOperand *ops, int n, const UcInt *r6
         u.clk += 2u;                                     /* S_UCODE_FTCH, S_UCODE_EXEC */
         switch (w >> 28) {
             case 0x1: case 0x2:
-                if (n == 0 || !uc_unpack(&u, &ops[--n], (w >> 28) == 0x2u ? 3 : 0)) return u.clk;
+                if (n == 0 || !uc_unpack(&u, &ops[--n], (w >> 28) == 0x2u ? 3 : 0)) { *digit_limit = u.ovf; return u.clk; }
                 break;
             case 0x3: {
                 if (sub == 3u) break;                    /* P_W32 */
                 int st = uc_pack(&u, sub == 1u);
-                if (st == 2) return u.clk;
+                if (st == 2) { *digit_limit = true; return u.clk; }
                 if (st == 1) { if (sub == 2u) next = imm; else { ret[sp++ & 3u] = next; next = 0x3A0u; } }
                 break;
             }
@@ -258,7 +261,7 @@ static uint32_t uc_run(uint16_t pc, const UcOperand *ops, int n, const UcInt *r6
                     u.clk += 1u + uc_div(&a, &b, sub == 4u, &q, &r); /* and S_UCODE_REM */
                     *rd = q; u.r[15] = r;
                 }
-                if (ovf) { if (imm == 0u) return u.clk; next = imm; }
+                if (ovf) { if (imm == 0u) { *digit_limit = true; return u.clk; } next = imm; }
                 break;
             case 0x5:
                 switch (sub) {
@@ -281,8 +284,9 @@ static uint32_t uc_run(uint16_t pc, const UcOperand *ops, int n, const UcInt *r6
             case 0xA: if (sub != 1u || u.nan) next = imm; break;
             case 0xB: ret[sp++ & 3u] = next; next = imm; break;
             case 0xC: next = ret[--sp & 3u]; break;
-            case 0xD: if (u.nan) return u.clk; break;
-            case 0xE: case 0xF: return u.clk;
+            case 0xD: if (u.nan && sub != 1u) return u.clk; break;
+            case 0xE: *digit_limit = imm == 2u; return u.clk; /* UOP_TRAP */
+            case 0xF: return u.clk;
             default: break;                              /* UOP_NOP */
         }
         pc = next;

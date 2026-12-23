@@ -1,12 +1,12 @@
 // =============================================================================
-// tjs_core_3t_wb.v (v0.8 — Pure-BCT ISA v0.6 + W32<->BCT Bridge) — 3-Trit TJS Native SMP CPU Core (Full V-Heap 48t UGR)
+// tjs_core_3t_wb.v (v0.9 — Pure-BCT ISA v0.7 + W32<->BCT Bridge) — 3-Trit TJS Native SMP CPU Core (Full V-Heap 48t UGR)
 // Target: Tang Nano 20K (GW2AR-18), Wishbone B4
 //
 // Upgrades in v0.3 (Option A: Full Arbitrary-Length UGR & V-Heap Hardware):
 //   - True 64-bit TjsDesc D-Stack & L-Mem ({flags[7:0], sign[7:0], len[15:0], v_ptr[31:0]})
 //   - Inline <=4B stream optimization + Wishbone V-Heap bump allocator (>4B streams)
 //   - 16 x 160-bit SSRAM Work Register File + 160-bit Bignum/DSP Engine (tjs_bignum_160)
-//   - Shared True Dual-Port UGR Microcode ROM (604 uops: ADD/SUB/MUL/DIV/INV/NORM2/
+//   - Shared True Dual-Port UGR Microcode ROM (606 uops: ADD/SUB/MUL/DIV/INV/NORM2/
 //     CMP/CONJ/NEG/ABS/SGN/RE/IM/NUM/DEN/PACK/UNPACK/IDIV/IREM/MOD/DIVMOD/GCD/ROUND.N/T/Q)
 //   - Full self-contained 1D BCT stream OP_LIT_S + bare-metal LIT.W32 (0x66, 0x04)
 //   - Bochvar NaN (THY-001), DETP/DETN mask (THY-002), domain traps (THY-003/004/007),
@@ -20,14 +20,19 @@
 //   - A trap restores the D-Stack the instruction started with, and EPC is the address of that instruction
 //     (as tjs_vm.c does), so a handler can repair the cause and retry. EPC after OP_SYS / IRQ is the next one.
 //   - CALL saves the frame base (FP) next to the return PC and RET restores it
+//
+// ISA v0.7:
+//   - LOAD.V / STORE.V [TOS] (46 18 / 46 28) keep any value (fraction, long integer, ERR, W32) in two 32-bit words:
+//     v_ptr at the 8-byte aligned address, then the rest of the descriptor. The low 3 address bits are ignored.
+//     The second word is stored XOR DESC_ZERO_HI, so memory filled with 0 reads as the integer 0.
 // =============================================================================
 `timescale 1ns/1ps
 
 module tjs_core_3t_wb #(
     parameter CORE_ID    = 0,
     parameter RESET_PC   = 32'h0000_0000,
-    parameter VHEAP_BASE = 32'h2000_1000, // Per-core V-Heap partition in SDRAM
-    parameter VHEAP_SIZE = 32'h0000_0F00  // Bytes before TRAP_OOM (GC trigger)
+    parameter VHEAP_BASE = 32'h2010_0000, // V-Heap in SDRAM, behind the program area
+    parameter VHEAP_SIZE = 32'h0008_0000  // Bytes before TRAP_OOM
 )(
     input  wire        clk,
     input  wire        rst_n,
@@ -397,7 +402,7 @@ module tjs_core_3t_wb #(
             endcase
         end else begin
             case (op0_r)
-                OP2_MEM_D, OP2_MEM_B: begin
+                OP2_MEM_D, OP2_MEM_B, OP2_MEM_V: begin
                     op_ok_w   = (op1_r == 8'h18) || (op1_r == 8'h28);
                     op_need_w = (op1_r == 8'h18) ? 2'd1 : 2'd2;
                 end
@@ -512,6 +517,7 @@ module tjs_core_3t_wb #(
     localparam [3:0] UOP_DONE     = 4'hF;
 
     localparam [3:0] J_NAN = 4'd1; // UOP_JMP sub-op
+    localparam [3:0] E_MORE = 4'd1; // UOP_CHK_NAN sub-op
     localparam [3:0] N_SP  = 4'd1; // UOP_NOP sub-ops
     localparam [3:0] N_MV3 = 4'd2;
     localparam [3:0] P_RAW = 4'd1; // UOP_PACK_RES sub-ops (see tjs_ucode_rom_dp.v)
@@ -585,6 +591,7 @@ module tjs_core_3t_wb #(
     reg [1:0]  lits_sgn_r;
     reg        lits_ni_nz_r;
     reg        vheap_from_lits_r;
+    reg        wb_v2_r; // LOAD.V / STORE.V: second word; still set when W_32 writes the stack cell
     reg [31:0] vheap_dst_r;
     reg [6:0]  vheap_widx_r;
     reg [7:0]  pack_flags_r;
@@ -668,6 +675,7 @@ module tjs_core_3t_wb #(
     localparam OP2_FLOW_EXT  = 8'h62; localparam OP2_FLOW_FRM  = 8'h60;
     localparam OP2_FLOW_PRED = 8'h61; localparam OP2_LIT_EXT   = 8'h66;
     localparam OP2_MEM_D     = 8'h44; localparam OP2_MEM_B     = 8'h45;
+    localparam OP2_MEM_V     = 8'h46;
     localparam OP2_SYS_DBG   = 8'h69; localparam OP2_UGR_UNARY = 8'h5A;
     localparam OP2_UGR_COMP  = 8'h58; localparam OP2_UGR_ROUND = 8'h59;
     localparam OP2_SHIFT     = 8'h52; localparam OP2_ARITH_EXT = 8'h51;
@@ -675,6 +683,7 @@ module tjs_core_3t_wb #(
     localparam OP2_TLA_UNARY = 8'h56; localparam OP2_TLA_BIN   = 8'h54;
 
     localparam [7:0] DESC_REAL_INT = DESC_INLINE | DESC_INT | DESC_REAL;
+    localparam [31:0] DESC_ZERO_HI = {DESC_REAL_INT, 8'd0, 16'd1}; // Upper half of the descriptor of 0
 
     // Words for stk_wr. All sources keep their value in the clock after the instruction asked for the write.
     localparam [2:0] W_T     = 3'd0;  // T
@@ -747,7 +756,7 @@ module tjs_core_3t_wb #(
                          K_NI:    sw_d_w = {DESC_INLINE, 8'd3, 16'd2, 32'h0000_0280};
                          default: sw_d_w = {DESC_REAL_INT, 8'd0, 16'd1, 32'd0};
                      endcase
-            W_32:    sw_d_w = {DESC_REAL_INT, 7'd0, w32_nz_w, 16'd4, w32_w};
+            W_32:    sw_d_w = {wb_v2_r ? wb_dat_o : {DESC_REAL_INT, 7'd0, w32_nz_w, 16'd4}, w32_w};
             W_INT:   sw_d_w = {DESC_REAL_INT, (ib_v_r == 20'sd0) ? 8'd0 : (ib_v_r[19] ? 8'd2 : 8'd1), 13'd0, ib_len_w, ib_bct_w};
             W_PACK:  sw_d_w = {pack_flags_r | ((strm_len_r > 7'd4) ? 8'd0 : DESC_INLINE), pack_sgn_r, 9'd0, strm_len_r, pack_v_w};
             default: sw_d_w = {1'b1, 26'd0, fp_r, pc_r};
@@ -972,7 +981,7 @@ module tjs_core_3t_wb #(
             unpk_to_b_r       <= 1'b0;
             strm_idx_r        <= 7'd0;  strm_len_r <= 7'd0; comp_idx_r <= 2'd0; comp_blen_r <= 8'd0;
             cur_byte_r        <= 8'd0;  lits_comp_r <= 2'd0; lits_sgn_r <= 2'd0; lits_ni_nz_r <= 1'b0;
-            vheap_from_lits_r <= 1'b0;  vheap_dst_r <= 32'd0; vheap_widx_r <= 7'd0;
+            vheap_from_lits_r <= 1'b0;  vheap_dst_r <= 32'd0; vheap_widx_r <= 7'd0; wb_v2_r <= 1'b0;
             pack_flags_r      <= 8'd0;  pack_sgn_r <= 8'd0; enc_first_r <= 1'b0; enc_end_comp_r <= 2'd0;
         end
     endtask
@@ -998,6 +1007,7 @@ module tjs_core_3t_wb #(
 
             case (st_r)
                 S_IDLE: begin
+                    wb_v2_r  <= 1'b0;
                     wb_cyc_o <= 1'b0;
                     wb_stb_o <= 1'b0;
                     sp0_r    <= sp_r;
@@ -1197,10 +1207,10 @@ module tjs_core_3t_wb #(
                         endcase
                     end else begin
                         // ---- 2-Byte (1-Tryte) Instructions ----
-                        if (op0_r == OP2_MEM_D || op0_r == OP2_MEM_B) begin
+                        if (op0_r == OP2_MEM_D || op0_r == OP2_MEM_B || op0_r == OP2_MEM_V) begin
                             if (op1_r == 8'h18) begin
-                                // LOAD.D / LOAD.B [TOS] -> Wishbone Read
-                                wb_adr_o     <= {tos_vptr[31:2], 2'b00};
+                                // LOAD.D / LOAD.B / LOAD.V [TOS] -> Wishbone Read
+                                wb_adr_o     <= {tos_vptr[31:3], tos_vptr[2] && (op0_r != OP2_MEM_V), 2'b00};
                                 wb_sel_o     <= (op0_r == OP2_MEM_B) ? (4'b0001 << tos_vptr[1:0]) : 4'hF;
                                 wb_we_o      <= 1'b0; wb_cyc_o <= 1'b1; wb_stb_o <= 1'b1;
                                 wb_is_load_r <= 1'b1;
@@ -1208,14 +1218,14 @@ module tjs_core_3t_wb #(
                                 wb_rd_lane_r <= tos_vptr[1:0];
                                 st_r         <= S_WB_MEM;
                             end else begin
-                                // STORE.D / STORE.B [TOS] -> Wishbone Write
-                                wb_adr_o     <= {tos_vptr[31:2], 2'b00};
+                                // STORE.D / STORE.B / STORE.V [TOS] -> Wishbone Write
+                                wb_adr_o     <= {tos_vptr[31:3], tos_vptr[2] && (op0_r != OP2_MEM_V), 2'b00};
                                 wb_dat_o     <= (op0_r == OP2_MEM_B) ? {4{nos_desc[7:0]}} : nos_desc[31:0];
                                 wb_sel_o     <= (op0_r == OP2_MEM_B) ? (4'b0001 << tos_vptr[1:0]) : 4'hF;
                                 wb_we_o      <= 1'b1; wb_cyc_o <= 1'b1; wb_stb_o <= 1'b1;
                                 wb_is_load_r <= 1'b0;
                                 wb_is_byte_r <= (op0_r == OP2_MEM_B);
-                                sp_add       = M2;
+                                if (op0_r != OP2_MEM_V) sp_add = M2; // STORE.V still reads NOS
                                 st_r         <= S_WB_MEM;
                             end
                         end else if (op0_r == OP2_SYS_DBG) begin
@@ -1497,11 +1507,23 @@ module tjs_core_3t_wb #(
                 S_WB_MEM: begin
                     if (wb_ack_i || wb_err_i) begin
                         wb_cyc_o <= 1'b0; wb_stb_o <= 1'b0;
-                        if (wb_is_load_r) begin
+                        if (op0_r == OP2_MEM_V && !wb_v2_r) begin
+                            imm_r       <= wb_dat_i;
+                            wb_adr_o[2] <= 1'b1;
+                            wb_dat_o    <= nos_desc[63:32] ^ DESC_ZERO_HI;
+                            wb_v2_r     <= 1'b1;
+                        end else if (op0_r == OP2_MEM_V) begin
+                            if (wb_is_load_r) begin
+                                stk_wr(da_m1, W_32, V_IMM);
+                                wb_dat_o <= wb_dat_i ^ DESC_ZERO_HI;
+                            end else sp_add = M2;
+                        end else if (wb_is_load_r) begin
                             stk_wr(da_m1, W_32, V_IMM);
                             imm_r <= wb_is_byte_r ? {24'd0, inl_byte(wb_dat_i, wb_rd_lane_r)} : wb_dat_i;
                         end
-                        st_r <= S_IDLE;
+                        if (op0_r != OP2_MEM_V || wb_v2_r) st_r <= S_IDLE;
+                    end else if (!wb_cyc_o) begin // Second word of LOAD.V / STORE.V
+                        wb_cyc_o <= 1'b1; wb_stb_o <= 1'b1;
                     end
                 end
 
@@ -1602,9 +1624,8 @@ module tjs_core_3t_wb #(
                             st_r       <= S_UCODE_FTCH;
                         end
                         UOP_CHK_NAN: begin
-                            if (u_nan_r) begin
-                                push_err;
-                            end else begin
+                            if (u_nan_r) push_err;
+                            if (!u_nan_r || u_sub == E_MORE) begin
                                 upc_inc = 1'b1;
                                 st_r       <= S_UCODE_FTCH;
                             end

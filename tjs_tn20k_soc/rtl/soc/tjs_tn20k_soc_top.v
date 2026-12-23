@@ -141,7 +141,7 @@ module tjs_tn20k_soc_top #(
     );
 
     // ---- 1b. 3t TJS Core (v0.4: V-Heap 48t UGR + BootROM ISA) ----
-    tjs_core_3t_wb #(.CORE_ID(0), .RESET_PC(32'h0000_0000), .VHEAP_BASE(32'h2000_1000), .VHEAP_SIZE(32'h0000_0F00)) u_core0 (
+    tjs_core_3t_wb #(.CORE_ID(0), .RESET_PC(32'h0000_0000), .VHEAP_BASE(32'h2010_0000), .VHEAP_SIZE(32'h0008_0000)) u_core0 (
         .clk(sys_clk), .rst_n(rst_n),
         .run_en_i(c0_run), .sw_rst_i(c0_sw_rst), .boot_pc_i(32'h0000_0000),
         .dbg_halt_req_i(c0_halt_req), .dbg_step_pulse_i(c0_step),

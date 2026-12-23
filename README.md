@@ -48,7 +48,7 @@ cd tjs_tn20k_soc
 
 ---
 
-**署名**: 南極 獅子 / Gemini neon / TJS project  
+**署名**: 南極 獅子 / Gemini Neon / Claude Opus / TJS project  
 **日付**: 2026年12月22日
 
 ## リポジトリ

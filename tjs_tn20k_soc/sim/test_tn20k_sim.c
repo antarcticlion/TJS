@@ -41,7 +41,8 @@ static const struct { const char *name, *hex; uint32_t clk; } PROG[] = {
     { "CALL.IND",       "66040c000010620600582a2a00610522", 74 },
     { "CALL/RET",       "210500582a2a00610522", 49 },
     { "STORE.L/LOAD.L", "602905006105060600582a0506", 68 },
-    { "ROT",            "00610500582a009984640101", 62 }
+    { "ROT",            "00610500582a009984640101", 62 },
+    { "STORE.V/LOAD.V", "0081800466040020001046286604002000104618", 105 }
 };
 
 static void test_programs(void) {

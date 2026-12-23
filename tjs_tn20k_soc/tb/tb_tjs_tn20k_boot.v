@@ -119,7 +119,7 @@ module tb_tjs_tn20k_boot;
         .sdram_dq_o(sd_dq_o), .sdram_dq_oe_o(sd_dq_oe), .sdram_dq_i(sd_dq_bus)
     );
 
-    sdram_32b_model #(.SIM_WORD_AW(12)) u_sdram_chip (
+    sdram_32b_model #(.SIM_WORD_AW(19)) u_sdram_chip (
         .clk(~clk), .cke(sd_cke), .cs_n(sd_cs_n),
         .ras_n(sd_ras_n), .cas_n(sd_cas_n), .wen_n(sd_wen_n),
         .ba(sd_ba), .addr(sd_addr), .dqm(sd_dqm), .dq(sd_dq_bus)

@@ -38,6 +38,7 @@
 - 以前の表の合計 23,377 には、コアの制御部と DMA-L が入っておらず、UART0 も 64 B の FIFO として数えていました。
 - 2026-12-23 に、UART と MCULINK の FIFO を共通の `tjs_fifo.v` に、コアの作業レジスタ `ureg`（160 bit×16本）を「書き込み1つ・読み出し2つ」のメモリに置き換えました。それ以前は、MCULINK が 4,391、UART0 が 1,716、制御部が 19,841 でした。割り算・UNPACK・PACK のマイクロ命令は、1〜3クロック長くかかります。
 - 2026-12-23 に、DMA-L のチャネル表と、コアの出力バッファ `ugr_buf` を BSRAM に移しました。それ以前は、DMA-L 8ch が 7,265、制御部が 15,438 でした。DMA-L は、チャネルの読み込みに6クロック、保存に4クロックかかります。以前は各1クロックでした。コアの結果の書き出しは1クロック長くかかります。
+- 上の表は V1 のものです。V2 の手順1（`LOAD.V`／`STORE.V`、V-Heap の移動、`DIVMOD`・`SGN` の修正）の後のコアは 9,048（+23）で、ほかの部品が同じなら合計は 14,922（LUT の上限の約72%）です（`見積もり`）。
 - SSRAM は LUT と同じ場所（CFU）を使いますが、LUT の列には数えていません。
 - 部品をつなぐ回路、クロック生成、Gowin EDA での合成、最大動作周波数、実機での動作は【未測定】です。
 
@@ -49,7 +50,7 @@
   - `build_bootrom.py`：TJS 4 KB BootROM アセンブラ＆両経路自己検証シミュレータ
   - `bootrom.hex` / `bootrom.lst`：**718 バイト BootROM**（QSPI `0x3010_0000` `"TJS0"` 自動検出→ISA v0.6 の版検査（合わなければ `VER?` を表示して UART ローダへ）→DMA-L Ch0→SDRAM ロード、および S2 押下／Flash 空時の UART0 `'TJ'` バイナリローダ）
 - `tools/tjs_uart_boot.py`：ホスト PC から BL616 USB-UART 経由で `.tjs`／生バイナリを転送・実行するアップローダ
-- `rtl/core/`：3t 演算器（5 モジュール。`tjs_trit_shifter.v` は v0.8 からコアでは使わず、シフトはコア内のストリームエンジンが処理）＋ `tjs_bignum_160.v`＋ `tjs_int_bct.v`（二進の小さな整数→BCT、1クロック1トリット）＋ `tjs_ucode_rom_dp.v`（604 語・共有 True Dual-Port 2 BSRAM）＋ `tjs_core_3t_wb.v`（v0.8：ISA v0.6 の全命令、未定義符号の `TRAP_ILLEGAL`、スタックの不足・超過（1 バンク 31 段）の `TRAP_STACK`、除算の事前約分、自動丸め。回路の増加量は【未測定】＋v0.5：8バンク二重スタックHWコンテキスト切替＋`OP_SYS`＋`CTX.GET/SET`＋`W32.XOR/SHL/SHR`＋v0.4：64bit `TjsDesc`・V-Heap 48t UGR・`JMP.IND`/`CALL.IND`・`LOAD.B`/`STORE.B`・多バイト BCT 分岐・`W32.*`）
+- `rtl/core/`：3t 演算器（5 モジュール。`tjs_trit_shifter.v` は v0.8 からコアでは使わず、シフトはコア内のストリームエンジンが処理）＋ `tjs_bignum_160.v`＋ `tjs_int_bct.v`（二進の小さな整数→BCT、1クロック1トリット）＋ `tjs_ucode_rom_dp.v`（606 語・共有 True Dual-Port 2 BSRAM）＋ `tjs_core_3t_wb.v`（v0.9：ISA v0.7 の `LOAD.V`／`STORE.V`（値を8バイト境界の2語で保存）と、`0x2010_0000` から 512 KB の V-Heap＋v0.8：ISA v0.6 の全命令、未定義符号の `TRAP_ILLEGAL`、スタックの不足・超過（1 バンク 31 段）の `TRAP_STACK`、除算の事前約分、自動丸め。回路の増加量は【未測定】＋v0.5：8バンク二重スタックHWコンテキスト切替＋`OP_SYS`＋`CTX.GET/SET`＋`W32.XOR/SHL/SHR`＋v0.4：64bit `TjsDesc`・V-Heap 48t UGR・`JMP.IND`/`CALL.IND`・`LOAD.B`/`STORE.B`・多バイト BCT 分岐・`W32.*`）
 - `rtl/soc/`：
   - `tjs_tn20k_board_top.v`（**Gowin EDA 実機合成トップ**：rPLL・IOBUF・GW2AR-18 内蔵 SDRAM マジックポート接続）
   - `tjs_tn20k_clk_rst.v`（27→54 MHz `rPLL`［VCO=864 MHz］＋180°位相 `O_sdram_clk`＋リセット同期）
@@ -110,8 +111,10 @@ gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I../tjs_sgx/src -I../tjs_rp235
 - どちらの速さでも、プログラムから見える時間（`MTIME`、Beat、UART）は同じ 54 MHz のクロックで進みます。ただし、`-i` で `--speed max` のときは、キー入力を待つ間クロックが止まります。
 - 1命令のクロック数は RTL に合わせています。命令の取り込み、マイクロコード、V-Heap の読み書き、接続先ごとのバスの待ち（SRAM と周辺回路 3、SDRAM 7、QSPI 132）、DMA-L とのバスの取り合いを数えます。
 - マイクロコードの表 `sim/tn20k_ucode_rom.h` は `tools/tjs_ucode_table.py` が RTL から作ります。RTL のマイクロコードを変えたら作り直してください（`verify_all.sh` が一致を確かめます）。
+- 命令ごとのクロック数は、設計仕様書 第4部3節の表にあります。`tools/tjs_insn_clocks.py` が `tb/tb_insn_clocks.v` を使って V1 と V2 の RTL を測り、表を書き込みます。`--check` は、表と今の RTL が一致するかを確かめます。
+- 1成分の上限（33バイト、二進の160 bit）、`SYS_VER`、V-Heap の位置と大きさ（`0x2010_0000` から 512 KB）も RTL と同じです。
 - UART0 は1文字に10ビット分の時間がかかり、送信 FIFO（1,024バイト）が満杯のときに書いた文字は失われます。
-- RTL との差（`シミュレーション`、2026-12-24）：
+- RTL との差（`シミュレーション`、2026-12-24、V1 の RTL で測定）：
   - 適合試験の1,775プログラムのうち1,737本で、合計クロックが一致。残る38本は、BCT でない値や V-Heap の不足などを検出してトラップする経路です。
   - `TJSBEATOS` の起動から停止まで：RTL 813,240、エミュレータ 812,666（−0.07%）。MCULINK の相手が返すデータは、RTL の試験台と同じ16バイトにそろえて比べました。
 - 時間に入れていないもの：SDRAM のリフレッシュと電源投入後の約200 µs の初期化、MCULINK の転送時間。DMA-L の Scatter-Gather、折り返し（リング）、割り込みは動作自体を模擬していません。RP2350B 側の応答時間は【未測定】です。

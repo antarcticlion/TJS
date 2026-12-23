@@ -129,7 +129,7 @@ def make_ref_docx(out_path, title_half_points):
             zout.writestr(item, data)
 
 def postprocess_tables(docx_path, width_weights, table_sizes, keep_together=()):
-    """Set widths and font sizes. Tables in keep_together stay on one page."""
+    """Set widths and font sizes. Tables in keep_together stay on one page; others keep their first rows with the heading."""
     tmp_path = docx_path.with_suffix(".docx.tmp")
     with zipfile.ZipFile(docx_path) as zin:
         items = [(item, zin.read(item.filename)) for item in zin.infolist()]
@@ -177,6 +177,15 @@ def postprocess_tables(docx_path, width_weights, table_sizes, keep_together=()):
                     col.set(q("w"), str(width))
                 cell_sz = table_sizes.get(table_idx, 17)
                 rows = tbl.findall("w:tr", NS)
+                heading = tbl.getprevious()  # A bold line above the table stays with it
+                if heading is not None and heading.tag == q("p"):
+                    pPr = heading.find("w:pPr", NS)
+                    if pPr is None:
+                        pPr = etree.Element(q("pPr"))
+                        heading.insert(0, pPr)
+                    if pPr.find("w:keepNext", NS) is None:
+                        pStyle = pPr.find("w:pStyle", NS)
+                        pPr.insert(0 if pStyle is None else 1, etree.Element(q("keepNext")))
                 for row_idx, tr in enumerate(rows):
                     trPr = tr.find("w:trPr", NS)
                     if trPr is None:
@@ -204,7 +213,7 @@ def postprocess_tables(docx_path, width_weights, table_sizes, keep_together=()):
                                 pStyle = etree.Element(q("pStyle"))
                                 pPr.insert(0, pStyle)
                             pStyle.set(q("val"), f"TableText{cell_sz}")
-                            if table_idx in keep_together and row_idx < len(rows) - 1:
+                            if row_idx < (len(rows) - 1 if table_idx in keep_together else min(3, len(rows) - 1)):
                                 pStyle.addnext(etree.Element(q("keepNext")))
                         for r in tc.iter(q("r")):
                             rPr = r.find("w:rPr", NS)
@@ -321,13 +330,18 @@ def build_design_pdf():
         6: [22, 36, 42],
         7: [12, 20, 68],
         8: [22, 30, 48],
-        9: [20, 7, 16, 12, 45],
-        10: [18, 30, 20, 32],
-        11: [14, 34, 30, 22],
-        12: [24, 20, 14, 14, 14, 14],
+        **{i: [9, 16, 12, 16, 33, 6, 8] for i in range(9, 22)},  # ISA v0.6
+        22: [10, 18, 14, 29, 29],
+        23: [19, 23, 35, 23],
+        24: [8, 42, 50],
+        25: [18, 24, 28, 16, 14],
+        **{i: [18, 18, 8, 24, 16, 16] for i in range(26, 39)},   # Clock table
+        39: [18, 30, 20, 32],
+        40: [14, 34, 30, 22],
+        41: [24, 20, 14, 14, 14, 14],
     }
-    sizes = {2: 16, 12: 16}
-    postprocess_tables(docx, widths, sizes, keep_together={4})
+    sizes = {2: 16, 41: 16, **{i: 16 for i in range(9, 22)}}
+    postprocess_tables(docx, widths, sizes, keep_together={4, 41})
     return docx, HERE / "TLA-VM_Setun-Stream_Architecture_Design.pdf"
 
 def build_test_report_pdf():

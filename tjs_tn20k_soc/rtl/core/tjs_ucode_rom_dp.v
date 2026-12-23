@@ -72,6 +72,7 @@ module tjs_ucode_rom_dp (
 
     // JMP / PACK sub-ops
     localparam [3:0] J_NAN   = 4'd1; // Jump only if an unpacked operand was ERR
+    localparam [3:0] E_MORE  = 4'd1; // CHK_NAN: go on after pushing ERR
     localparam [3:0] P_RAW   = 4'd1; // Push without the SET.LIM check (NUM / DEN / RE / IM / UNPACK)
     localparam [3:0] P_TRY   = 4'd2; // Over SET.LIM -> jump to imm12 instead of pushing
     localparam [3:0] P_W32   = 4'd3; // Push R6 as a raw 32-bit word (outside signed 64 bits -> TRAP_DOMAIN)
@@ -297,7 +298,7 @@ module tjs_ucode_rom_dp (
         rom[10'h12F] = u_ins(UOP_DONE,     4'd0, 4'd0, 4'd0, 4'd0,  12'd0);
 
         rom[10'h140] = u_ins(UOP_UNPACK_A, 4'd0, 4'd0, 4'd0, 4'd0,  12'd0);
-        rom[10'h141] = u_ins(UOP_CHK_NAN,  4'd0, 4'd0, 4'd0, 4'd0,  12'd0);
+        rom[10'h141] = u_ins(UOP_JMP,      4'd0, 4'd0, 4'd0, J_NAN, 12'h0DC); // ERR -> TRAP_DOMAIN, as CMP
         rom[10'h142] = u_ins(UOP_BR_NZ,    4'd0, 4'd1, 4'd0, 4'd0,  12'h0DC); // real-only
         rom[10'h143] = u_ins(UOP_UNARY,    4'd6, 4'd0, 4'd0, U_SGN, 12'd0);
         rom[10'h144] = u_ins(UOP_UNARY,    4'd7, 4'd0, 4'd0, U_LDI, 12'd0);
@@ -447,7 +448,7 @@ module tjs_ucode_rom_dp (
         // =====================================================================
         rom[10'h238] = u_ins(UOP_UNPACK_B, 4'd0,  4'd0,  4'd0,  4'd0,    12'd0);
         rom[10'h239] = u_ins(UOP_UNPACK_A, 4'd0,  4'd0,  4'd0,  4'd0,    12'd0);
-        rom[10'h23A] = u_ins(UOP_CHK_NAN,  4'd0,  4'd0,  4'd0,  4'd0,    12'd0);
+        rom[10'h23A] = u_ins(UOP_JMP,      4'd0,  4'd0,  4'd0,  J_NAN,   12'h24D);
         rom[10'h23B] = u_ins(UOP_CALL,     4'd0,  4'd0,  4'd0,  4'd0,    12'h210); // Q=(R9,R10,1), R=(R6,R7,R8)
         rom[10'h23C] = u_ins(UOP_CALL,     4'd0,  4'd0,  4'd0,  4'd0,    12'h010);
         rom[10'h23D] = u_ins(UOP_UNARY,    4'd0,  4'd6,  4'd0,  U_MOV,   12'd0);
@@ -466,6 +467,8 @@ module tjs_ucode_rom_dp (
         rom[10'h24A] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_SP,   12'd1);
         rom[10'h24B] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_MV3,  12'd0); // Q replaces a
         rom[10'h24C] = u_ins(UOP_DONE,     4'd0, 4'd0, 4'd0, 4'd0,   12'd0);
+        rom[10'h24D] = u_ins(UOP_CHK_NAN,  4'd0, 4'd0, 4'd0, E_MORE, 12'd0); // ERR operand: both results are ERR
+        rom[10'h24E] = u_ins(UOP_CHK_NAN,  4'd0, 4'd0, 4'd0, 4'd0,   12'd0);
 
         // =====================================================================
         // UGR MOD @ 0x250: push R only

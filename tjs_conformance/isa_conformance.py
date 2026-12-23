@@ -117,7 +117,8 @@ for sp, b0 in (("L", 0x46), ("D", 0x44), ("B", 0x45)):
     for on, ot in (("LOAD", 1), ("STORE", 2), ("LEA", 0)):
         for mn, mt in (("[k]", 0), ("[TOS+k]", 1), ("[TOS]", 2)):
             for pn, pt in (("", 0), ("+", 1), ("S", 2)):
-                cls = "別意味" if (sp in "DB" and on != "LEA" and mn == "[TOS]" and pn == "") else "VM専用"
+                # 46 18 / 46 28 は、TN20K では LOAD.V / STORE.V（ISA v0.7）
+                cls = "別意味" if (on != "LEA" and mn == "[TOS]" and pn == "") else "VM専用"
                 ORTH[f"{on}.{sp}{mn}{pn}"] = (bytes([b0, ot << 4 | mt << 2 | pt]), cls)
 CODE = {k: v[0] for k, v in {**ISA, **ORTH}.items()}
 
@@ -372,6 +373,13 @@ def build_cases():
             op_case(f"{op} {n}", op, [x])
     for op in ("NEG", "CONJ", "INV", "NORM2", "TLA.NEG"):
         add(f"{op} ERR", S(ERR) + I(op), [ERR], ops=[op])
+    for op, r in (("ABS", [ERR]), ("RE", [ERR]), ("IM", [ERR]), ("NUM", [ERR]), ("DEN", [ERR]), ("ROUND.N", [ERR]), ("UNPACK", [z(0), z(0), z(1)]),
+                  ("TRIT.LEN", [z(0)]), ("BYTE.LEN", [z(1)])):
+        add(f"{op} ERR", S(7) + S(ERR) + I(op), [z(7)] + r, ops=[op])
+    add("SGN ERR", S(ERR) + I("SGN"), trap="DOMAIN", ops=["SGN"])
+    for n, x, y in (("ERR,7", ERR, z(7)), ("7,ERR", z(7), ERR), ("ERR,ERR", ERR, ERR)):
+        add(f"DIVMOD {n}", S(5) + S(x) + S(y) + I("DIVMOD"), [z(5), ERR, ERR], ops=["DIVMOD"])
+        add(f"GCD {n}", S(5) + S(x) + S(y) + I("GCD"), [z(5), ERR], ops=["GCD"])
     op_case("PACK 100,20,21", "PACK", [A, z(20), z(21)])
     op_case("PACK 100,20,-21 (符号反転)", "PACK", [A, z(20), z(-21)])
     op_case("PACK 6,0,4 (約分)", "PACK", [z(6), z(0), z(4)])
@@ -661,6 +669,33 @@ def build_cases():
         add(f"STORE.B/LOAD.B [TOS] +{o}", L32(0) + L32(SCRATCH) + I("STORE.D[TOS]") + L32(0x1A5) + L32(SCRATCH+o)
             + I("STORE.B[TOS]") + L32(SCRATCH) + I("LOAD.D[TOS]") + L32(SCRATCH+o) + I("LOAD.B[TOS]"),
             [W(0xA5 << 8*o), W(0xA5)], targets="RS", ops=["STORE.B[TOS]", "LOAD.B[TOS]"])
+    # LOAD.V / STORE.V（46 18 / 46 28、TN20K）：どの値も 2 語で保存し、読み戻しても変わらない
+    stv = lambda x, o=0: (x if type(x) is bytes else S(x)) + L32(SCRATCH + o) + I("STORE.L[TOS]")
+    ldv = lambda o=0: L32(SCRATCH + o) + I("LOAD.L[TOS]")
+    addv = lambda n, c, r, **k: add(f"LOAD.V/STORE.V {n}", c, r, targets="RS", ops=["LOAD.L[TOS]", "STORE.L[TOS]"], group="LOAD.V/STORE.V", **k)
+    long_ = z(F(3**47 + 5, 3**40 + 2), F(-7, 3**40 + 2))
+    for n, x in {"0": z(0), "5": z(5), "-345": B, "1/3+i/7": C, "3i": z(0, 3), "ERR": ERR, "3^47": z(3**47), "長い複素分数": long_}.items():
+        addv(n, stv(x) + S(7) + ldv(), [z(7), x])
+    addv("32bit 値", stv(L32(0xCAFE1234)) + ldv() + stv(L32(0), 8) + ldv(8), [W(0xCAFE1234), W(0)])
+    addv("隣の値は変わらない", stv(C) + stv(long_, 8) + stv(B, 16) + stv(A, 8) + ldv() + ldv(8) + ldv(16), [C, A, B])
+    addv("番地の下位 3 ビットは無視", stv(C, 3) + stv(B, 12) + ldv() + ldv(5) + ldv(8) + ldv(15), [C, C, B, B])
+    addv("読んだ値で計算", stv(z(F(1, 3))) + stv(long_, 8) + ldv() + ldv(8) + I("MUL") + ldv() + I("DIV"), [long_])
+    fill0 = b"".join(L32(0) + L32(SCRATCH + o) + I("STORE.D[TOS]") for o in (0, 4))
+    addv("0 で埋めたメモリは 0", fill0 + ldv() + ldv() + I("IS.ZERO") + ldv() + S(5) + I("ADD"), [z(0), z(1), z(5)])
+    addv("STORE.V 0 は 0 を 2 語", stv(z(0)) + L32(SCRATCH) + I("LOAD.D[TOS]") + L32(SCRATCH + 4) + I("LOAD.D[TOS]"), [W(0), W(0)])
+    addv("スタック不足 LOAD.V", I("LOAD.L[TOS]"), None, trap="STACK")
+    addv("スタック不足 STORE.V", L32(SCRATCH) + I("STORE.L[TOS]"), None, trap="STACK")
+    addv("31 段で LOAD.V", stv(C) + I("LIT.P1") * 30 + ldv(), [z(1)] * 30 + [C])
+    # 1 成分は 33 バイト、途中の計算は 160bit まで。上限なし（SET.LIM 0、SET.POL 2）でも TRAP_DIGIT_LIMIT
+    for n, pre in (("SET.LIM 0", S(0) + I("SET.LIM")), ("SET.POL 2", S(2) + I("SET.POL"))):
+        for m, c in (("MUL 100 トリット", S(z(3**50)) + S(z(3**49)) + I("MUL")), ("ADD 100 トリット", S(z((3**99 - 1)//2)) + S(1) + I("ADD")),
+                     ("SHL.T 99", S(1) + S(99) + I("SHL.T")), ("TLA.DETP 100 トリット", S(1) + S(100) + I("TLA.DETP")),
+                     ("MUL 160bit 超", S(z(3**60)) + S(z(3**60)) + I("MUL")), ("NEG 160bit 超の値", S(z(3**105)) + I("NEG"))):
+            add(f"{n} {m}", pre + c, trap="DIGIT_LIMIT", targets="RS", ops=[n.split()[0]], group="33 バイトの上限")
+        add(f"{n} MUL 99 トリット", pre + S(z(3**49)) + S(z(3**49)) + I("MUL"), [z(3**98)], ops=[n.split()[0]], group="33 バイトの上限")
+        add(f"{n} DIV 分母 100 トリット", pre + S(z(F(1, 3**60 + 1))) + S(z(F(3**45 + 1, 2))) + I("DIV"), trap="DIGIT_LIMIT", targets="RS", ops=[n.split()[0]], group="33 バイトの上限")
+    add("LIT.S 127 バイト", b"\0" + bytes([0x40] * 126 + [0]) + I("DROP"), [], targets="RS", ops=["LIT.S"], group="33 バイトの上限")
+    add("LIT.S 128 バイト", b"\0" + bytes([0x40] * 127 + [0]), trap="DIGIT_LIMIT", targets="RS", ops=["LIT.S"], group="33 バイトの上限")
     # --- VM のメモリ命令（番地は整数。D は記述子、B はバイト）
     for sp, v, sv in (("D", C, C), ("B", z(200), z(-56)), ("L", C, C)):
         st = lambda a: S(v) + I(f"STORE.{sp}[k]", a)
