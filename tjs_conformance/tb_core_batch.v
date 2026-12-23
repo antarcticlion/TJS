@@ -20,7 +20,7 @@ module tb_core_batch;
     reg  [63:0] d;
     integer i, j, k, n, slot, maxc, cnt;
 
-    tjs_core_3t_wb #(.CORE_ID(0), .RESET_PC(32'h1000_0000), .VHEAP_BASE(32'h2000_1000), .VHEAP_SIZE(32'h0000_4000)) dut (
+    tjs_core_3t_wb #(.CORE_ID(0), .RESET_PC(32'h1000_0000), .VHEAP_BASE(32'h2000_1000), .VHEAP_SIZE(32'h0000_0400)) dut (
         .clk(clk), .rst_n(rst_n), .run_en_i(1'b1), .sw_rst_i(1'b0), .boot_pc_i(32'h1000_0000),
         .dbg_halt_req_i(1'b0), .dbg_step_pulse_i(1'b0), .dbg_halted_o(halted), .dbg_pc_o(pc), .dbg_sp_fp_o(spfp),
         .last_trap_o(trap), .ucode_pc_o(upc), .ucode_insn_i(uins), .ext_irq_i(1'b0),

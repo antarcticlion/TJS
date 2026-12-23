@@ -118,14 +118,75 @@ module tb_tjs_tn20k_soc;
         end
     endtask
 
+    // The BootROM is read-only on the bus, so test programs go straight into the array
+    task rom_wr;
+        input [31:0] adr;
+        input [31:0] dat;
+        begin
+            dut.u_bootrom.mem[adr[11:2]] = dat;
+        end
+    endtask
+
+    // Read with a time limit: status 0 = no answer, 1 = ack, 2 = err
+    task wb_probe;
+        input         we;
+        input  [31:0] adr;
+        output [1:0]  status;
+        output [31:0] dat;
+        integer k;
+        begin
+            @(negedge clk);
+            force dut.m3_adr = adr; force dut.m3_wdat = 32'hFFFF_FFFF; force dut.m3_sel = 4'hF;
+            force dut.m3_we  = we;  force dut.m3_cyc  = 1'b1;          force dut.m3_stb = 1'b1;
+            @(posedge clk);
+            for (k = 0; k < 500 && !dut.m3_ack && !dut.m3_err; k = k + 1) @(posedge clk);
+            status = dut.m3_err ? 2'd2 : (dut.m3_ack ? 2'd1 : 2'd0);
+            dat    = dut.m3_rdat;
+            @(negedge clk);
+            force dut.m3_cyc = 1'b0; force dut.m3_stb = 1'b0;
+            @(posedge clk);
+            release dut.m3_adr; release dut.m3_wdat; release dut.m3_sel;
+            release dut.m3_we;  release dut.m3_cyc;  release dut.m3_stb;
+        end
+    endtask
+
+    // SPI mode 0 monitor: MOSI must be stable around every rising edge of SCK (the flash samples there)
+    localparam SPI_MARGIN = 10; // ns, about half a system clock
+    time    t_mosi, t_sck;
+    integer spi_bits, spi_viol;
+    reg [31:0] spi_cmd;
+    always @(qspi_io_o[0]) begin
+        t_mosi = $time;
+        if ($time - t_sck < SPI_MARGIN) spi_viol = spi_viol + 1;
+    end
+    always @(posedge qspi_sck) begin
+        t_sck = $time;
+        if ($time - t_mosi < SPI_MARGIN) spi_viol = spi_viol + 1;
+        if (spi_bits < 32) spi_cmd = {spi_cmd[30:0], qspi_io_o[0]};
+        spi_bits = spi_bits + 1;
+    end
+
+    // Core monitors: "halted" only between instructions, and no bus cycle dropped without an answer
+    integer halt_viol, drop_viol;
+    reg     c0_cyc_d, c0_end_d;
+    always @(posedge clk) begin
+        if (rst_n && dut.c0_halted && dut.u_core0.st_r != 5'd0 && dut.u_core0.st_r != 5'd18) halt_viol = halt_viol + 1;
+        if (rst_n && c0_cyc_d && !c0_end_d && !dut.u_core0.wb_cyc_o) drop_viol = drop_viol + 1;
+        c0_cyc_d <= dut.u_core0.wb_cyc_o;
+        c0_end_d <= dut.u_core0.wb_ack_i | dut.u_core0.wb_err_i;
+    end
+    integer i, bad;
+    reg [1:0]  st;
+    reg [31:0] pc0;
+
     // The core starts at 0: put "LIT.W32 pc; JMP.IND" there, restart it and let it run
     task run_at;
         input [31:0] pc;
         input integer cycles;
         begin
             wb_wr(32'h4000_0008, 32'h0000_0000);
-            wb_wr(32'h0000_0000, {pc[15:0], 16'h0466});
-            wb_wr(32'h0000_0004, {16'h0162, pc[31:16]});
+            rom_wr(32'h00000000, {pc[15:0], 16'h0466});
+            rom_wr(32'h00000004, {16'h0162, pc[31:16]});
             wb_wr(32'h4000_0008, 32'h0000_0101);
             repeat (cycles) @(posedge clk);
         end
@@ -134,7 +195,7 @@ module tb_tjs_tn20k_soc;
     task check_eq;
         input [31:0] got;
         input [31:0] exp;
-        input [255:0] label;
+        input [511:0] label;
         begin
             if (got === exp) pass_cnt = pass_cnt + 1;
             else begin
@@ -146,6 +207,7 @@ module tb_tjs_tn20k_soc;
 
     initial begin
         pass_cnt = 0; fail_cnt = 0;
+        t_mosi = 0; t_sck = 0; spi_bits = 0; spi_viol = 0; spi_cmd = 0; halt_viol = 0; drop_viol = 0; c0_cyc_d = 0; c0_end_d = 0;
         rst_n = 1'b0;
         uart0_rx = 1'b1; uart1_rx = 1'b1;
         swclk = 1'b0; swdio_in = 1'b1;
@@ -235,10 +297,10 @@ module tb_tjs_tn20k_soc;
         check_eq(gpio_oe [2:0],          3'b011, "GPIO TRIT_OUT oe (+1=1, -1=1, 0=Hi-Z)");
 
         // ---- [Test 7] Bare-Metal Wishbone MMIO via LIT.W32 ----
-        wb_wr(32'h00000000, 32'h00000466);
-        wb_wr(32'h00000004, 32'h0466CAFE);
-        wb_wr(32'h00000008, 32'h20000040);
-        wb_wr(32'h0000000C, 32'h002A2844);
+        rom_wr(32'h00000000, 32'h00000466);
+        rom_wr(32'h00000004, 32'h0466CAFE);
+        rom_wr(32'h00000008, 32'h20000040);
+        rom_wr(32'h0000000C, 32'h002A2844);
         wb_wr(32'h10000800, 32'h00010466);
         wb_wr(32'h10000804, 32'h0466BEEF);
         wb_wr(32'h10000808, 32'h20000044);
@@ -251,15 +313,15 @@ module tb_tjs_tn20k_soc;
 
         // ---- [Test 8] uCode ROM programs, two in turn (Real 1D BCT Streams) ----
         wb_wr(32'h4000_0008, 32'h0000_0000);
-        wb_wr(32'h00000000, 32'h001A6800);
-        wb_wr(32'h00000004, 32'h11025144);
-        wb_wr(32'h00000008, 32'h00500466);
-        wb_wr(32'h0000000C, 32'h28442000);
-        wb_wr(32'h00000010, 32'h01556000);
-        wb_wr(32'h00000014, 32'h01624400);
-        wb_wr(32'h00000018, 32'h04660551);
-        wb_wr(32'h0000001C, 32'h20000054);
-        wb_wr(32'h00000020, 32'h002A2844);
+        rom_wr(32'h00000000, 32'h001A6800);
+        rom_wr(32'h00000004, 32'h11025144);
+        rom_wr(32'h00000008, 32'h00500466);
+        rom_wr(32'h0000000C, 32'h28442000);
+        rom_wr(32'h00000010, 32'h01556000);
+        rom_wr(32'h00000014, 32'h01624400);
+        rom_wr(32'h00000018, 32'h04660551);
+        rom_wr(32'h0000001C, 32'h20000054);
+        rom_wr(32'h00000020, 32'h002A2844);
         wb_wr(32'h10000900, 32'h04002600);
         wb_wr(32'h10000904, 32'h04660651);
         wb_wr(32'h10000908, 32'h20000058);
@@ -289,17 +351,17 @@ module tb_tjs_tn20k_soc;
         // Program 1: ((1/3 + 1/7i) / (2/5 - 3/11i)) -> allocates 9B stream in SDRAM V-Heap! -> * (2/5 - 3/11i) == 1/3+1/7i
         // Program 2: PACK(1, -2, -3) -> -1/3+2/3i (THY-009 D<0 sign flip)
         wb_wr(32'h4000_0008, 32'h0000_0000);
-        wb_wr(32'h00000000, 32'h04808100);
-        wb_wr(32'h00000004, 32'h19818000);
-        wb_wr(32'h00000008, 32'h81650019);
-        wb_wr(32'h0000000C, 32'h06418254);
-        wb_wr(32'h00000010, 32'h04660812);
-        wb_wr(32'h00000014, 32'h20000070);
-        wb_wr(32'h00000018, 32'h65002844);
-        wb_wr(32'h0000001C, 32'h41825481);
-        wb_wr(32'h00000020, 32'h04661106);
-        wb_wr(32'h00000024, 32'h20000074);
-        wb_wr(32'h00000028, 32'h002A2844);
+        rom_wr(32'h00000000, 32'h04808100);
+        rom_wr(32'h00000004, 32'h19818000);
+        rom_wr(32'h00000008, 32'h81650019);
+        rom_wr(32'h0000000C, 32'h06418254);
+        rom_wr(32'h00000010, 32'h04660812);
+        rom_wr(32'h00000014, 32'h20000070);
+        rom_wr(32'h00000018, 32'h65002844);
+        rom_wr(32'h0000001C, 32'h41825481);
+        rom_wr(32'h00000020, 32'h04661106);
+        rom_wr(32'h00000024, 32'h20000074);
+        rom_wr(32'h00000028, 32'h002A2844);
         wb_wr(32'h10000A00, 32'h09000100);
         wb_wr(32'h10000A04, 32'h01580800);
         wb_wr(32'h10000A08, 32'h00780466);
@@ -367,6 +429,107 @@ module tb_tjs_tn20k_soc;
         check_eq(rdat, 32'h0000_0043, "ISA v0.5 W32.FROM.BCT(67) == 0x43 ('C')");
         wb_rd(32'h1000_0444, rdat);
         check_eq(rdat, 32'h0000_0655, "ISA v0.5 BCT.FROM.W32(0x43) == 0x0655");
+        wb_wr(32'h4000_0008, 32'h0000_0000);
+
+        // ---- [Test 13] Unassigned peripheral addresses answer with a bus error ----
+        wb_probe(1'b0, 32'h4000_9000, st, rdat); check_eq({30'd0, st}, 32'd2, "0x4000_9000 read -> bus error");
+        wb_probe(1'b1, 32'h4000_F000, st, rdat); check_eq({30'd0, st}, 32'd2, "0x4000_F000 write -> bus error");
+        wb_wr(32'h4000_6004, 32'h0000_0A5A);
+        wb_probe(1'b1, 32'h4001_6004, st, rdat); check_eq({30'd0, st}, 32'd2, "0x4001_6004 is not an alias of GPIO");
+        wb_rd(32'h4000_6004, rdat); check_eq(rdat & 32'hFFFF, 32'h0000_0A5A, "GPIO OUT kept after the alias write");
+        // The core itself must survive such an access: LIT.W32 0x40009000; LOAD.D; DROP; then store 0x600D
+        wb_wr(32'h1000_0500, 32'h90_00_04_66);
+        wb_wr(32'h1000_0504, 32'h18_44_40_00);
+        wb_wr(32'h1000_0508, 32'h0D_04_66_0A);
+        wb_wr(32'h1000_050C, 32'h66_00_00_60);
+        wb_wr(32'h1000_0510, 32'h00_05_80_04);
+        wb_wr(32'h1000_0514, 32'h2A_28_44_10);
+        wb_wr(32'h1000_0580, 32'd0);
+        run_at(32'h1000_0500, 600);
+        wb_rd(32'h1000_0580, rdat); check_eq(rdat, 32'h0000_600D, "Core continues after a bus error");
+
+        // ---- [Test 14] The BootROM is read-only ----
+        rom_wr(32'h0000_0FF0, 32'h1234_5678);
+        wb_wr(32'h0000_0FF0, 32'hFFFF_FFFF);
+        wb_rd(32'h0000_0FF0, rdat); check_eq(rdat, 32'h1234_5678, "BootROM ignores writes");
+
+        // ---- [Test 15] UART STATUS counts ----
+        wb_rd(32'h4000_5004, rdat); check_eq(rdat, 32'h0000_0006, "UART1 STATUS idle");
+        wb_wr(32'h4000_5008, 32'd0); // stop the transmitter so that the count stands still
+        for (i = 0; i < 64; i = i + 1) wb_wr(32'h4000_5000, i);
+        wb_rd(32'h4000_5004, rdat); check_eq(rdat, 32'h0000_4005, "UART1 STATUS full, 64 bytes");
+        wb_wr(32'h4000_4008, 32'd0);
+        for (i = 0; i < 200; i = i + 1) wb_wr(32'h4000_4000, i);
+        wb_rd(32'h4000_4004, rdat); check_eq(rdat, 32'h0000_C804, "UART0 STATUS 200 bytes");
+        for (i = 0; i < 100; i = i + 1) wb_wr(32'h4000_4000, i);
+        wb_rd(32'h4000_4004, rdat); check_eq(rdat, 32'h0000_FF04, "UART0 STATUS count saturates at 255");
+
+        // ---- [Test 16] QSPI: MOSI setup and hold around SCK, command and address bits ----
+        spi_bits = 0; spi_viol = 0;
+        wb_rd(32'h3015_5554, rdat);
+        check_eq(spi_bits, 32'd64, "QSPI XIP read takes 64 clocks");
+        check_eq(spi_cmd, 32'h0315_5554, "QSPI XIP command and address");
+        check_eq(spi_viol, 32'd0, "QSPI XIP MOSI stable around SCK");
+        wb_wr(32'h4000_7000, 32'hA5C3_9600);
+        for (i = 0; i < 3; i = i + 1) begin // three bytes in one chip select
+            if (i == 0) begin spi_bits = 0; spi_cmd = 0; spi_viol = 0; end
+            wb_wr(32'h4000_7004, 32'h0000_0002);
+            repeat (30) @(posedge clk);
+        end
+        check_eq(spi_bits, 32'd24, "QSPI manual transfer clocks");
+        check_eq(spi_cmd, 32'h00A5_C396, "QSPI manual bytes");
+        check_eq(spi_viol, 32'd0, "QSPI manual MOSI stable around SCK");
+        wb_wr(32'h4000_7004, 32'h0000_0005); // release the chip select
+
+        // ---- [Test 17] Debugger halt: "halted" means the current instruction has finished ----
+        // LIT.S 3^12; DUP; MUL; DROP; JMP back
+        wb_wr(32'h1000_0600, 32'h40_40_40_00);
+        wb_wr(32'h1000_0604, 32'h11_08_01_40);
+        wb_wr(32'h1000_0608, 32'h28_00_62_0A); // ...; JMP -12
+        run_at(32'h1000_0600, 100);
+        bad = 0; halt_viol = 0;
+        for (i = 0; i < 12; i = i + 1) begin
+            repeat (7 + 5 * i) @(posedge clk);
+            wb_wr(32'h4000_8000, 32'h0000_0001); // halt request
+            rdat = 0; pc0 = 0;
+            while (rdat[0] == 1'b0 && pc0 < 200) begin wb_rd(32'h4000_8004, rdat); pc0 = pc0 + 1; end
+            if (!rdat[0]) bad = bad + 1;
+            pc0 = dut.c0_pc; repeat (40) @(posedge clk);
+            if (dut.c0_pc !== pc0 || dut.u_core0.st_r !== 5'd0) bad = bad + 1;
+            wb_wr(32'h4000_8000, 32'h0000_0000); // resume
+        end
+        check_eq(bad, 32'd0, "Debugger halt stops the core between instructions");
+        check_eq(halt_viol, 32'd0, "halted is never shown inside an instruction");
+
+        // ---- [Test 18] Core reset during a division or a bus cycle leaves nothing behind ----
+        // At 0: LIT.P1; LIT.P1; ADD; LIT.W32 0x10000580; STORE.D; HALT. The long division runs from SDRAM.
+        bad = 0; drop_viol = 0;
+        for (i = 0; i < 6; i = i + 1) begin
+            // LIT.S (a 14-byte integer); LIT.S 41; IDIV; DROP; HALT
+            wb_wr(32'h2000_0100, 32'h5A_5A_5A_00); wb_wr(32'h2000_0104, 32'h5A_5A_5A_5A);
+            wb_wr(32'h2000_0108, 32'h5A_5A_5A_5A); wb_wr(32'h2000_010C, 32'h00_12_5A_5A);
+            wb_wr(32'h2000_0110, 32'h06_51_06_6A); wb_wr(32'h2000_0114, 32'h2A_2A_2A_0A);
+            run_at(32'h2000_0100, 1);
+            if (i < 4) begin : wait_div
+                integer k;
+                for (k = 0; k < 20000 && !(dut.u_core0.u_bn.st_r == 3'd3 && dut.u_core0.u_bn.op_r == 4'h3 && dut.u_core0.u_bn.cnt_r == 90 - 20 * i); k = k + 1) @(posedge clk);
+                if (k == 20000) bad = bad + 100;
+            end else repeat (90 + i) @(posedge clk);
+            rom_wr(32'h0, 32'h66_19_25_25); rom_wr(32'h4, 32'h00_05_80_04); rom_wr(32'h8, 32'h2A_28_44_10);
+            wb_wr(32'h1000_0580, 32'd0);
+            wb_wr(32'h4000_0008, 32'h0000_0101);
+            repeat (400) @(posedge clk);
+            wb_rd(32'h1000_0580, rdat);
+            if (rdat !== 32'h0000_0006) bad = bad + 1;
+        end
+        check_eq(bad, 32'd0, "1+1 == 2 after a core reset during a division");
+        // Resets at 24 different points of a program running from SDRAM
+        for (i = 0; i < 24; i = i + 1) begin
+            run_at(32'h2000_0100, 30 + i);
+            wb_wr(32'h4000_0008, 32'h0000_0101);
+            repeat (3) @(posedge clk);
+        end
+        check_eq(drop_viol, 32'd0, "Core reset waits for the end of a bus cycle");
         wb_wr(32'h4000_0008, 32'h0000_0000);
 
         $display("=== tb_tjs_tn20k_soc RESULT: %0d PASSED, %0d FAILED ===", pass_cnt, fail_cnt);

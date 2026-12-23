@@ -31,6 +31,7 @@
 #define DESC_INT    0x02u
 #define DESC_REAL   0x04u
 #define DESC_ERR    0x08u
+#define DESC_FRAME  0x80u  /* R-Stack only: a call frame, vptr = return PC, blen = FP */
 
 typedef struct {
     uint32_t vptr;
@@ -43,6 +44,7 @@ typedef struct {
     bool     run_en;
     bool     halted;
     uint32_t pc;
+    uint32_t pc0;       /* address of the current instruction: EPC of a trap */
     uint8_t  sp, rsp, fp, ltop;
     uint8_t  sp0;       /* sp at the start of the instruction, restored by core_raise() */
     uint8_t  bank;
@@ -55,7 +57,7 @@ typedef struct {
     uint16_t alu_lim;
     int8_t   ovf_pol;
     HwDesc   dstack[256];
-    HwDesc   rstack[256];   /* return PC in vptr, or a value from R.PUSH */
+    HwDesc   rstack[256];   /* call frame (DESC_FRAME), or a value from R.PUSH */
     HwDesc   lmem[256];
     uint64_t insn_cnt;
 } TjsHwCore;
@@ -465,8 +467,8 @@ static bool fetch_bct_imm(Tn20kSoc *s, TjsHwCore *c, int32_t *out) {
     return false;
 }
 
-static void core_enter_trap(TjsHwCore *c, uint8_t cause) {
-    c->epc = c->pc; c->esp = c->sp & 31u; c->ersp = c->rsp & 31u;
+static void core_enter_trap(TjsHwCore *c, uint8_t cause, uint32_t epc) {
+    c->epc = epc; c->esp = c->sp & 31u; c->ersp = c->rsp & 31u;
     c->efp = c->fp & 31u; c->eltop = c->ltop & 31u; c->ebank = c->bank & 7u;
     c->ecause = cause; c->bank = 0u;
     c->sp = c->rsp = c->fp = c->ltop = 0u;
@@ -478,7 +480,7 @@ enum { TRAP_DIV_ZERO = 1, TRAP_DIGIT_LIMIT = 2, TRAP_STACK = 3, TRAP_ILLEGAL = 4
 static void core_raise(TjsHwCore *c, uint8_t code) {
     c->last_trap = code;
     c->sp = c->sp0;
-    if (c->trap_vec != 0u) core_enter_trap(c, (uint8_t)(0xF0u | (code & 0x0Fu)));
+    if (c->trap_vec != 0u) core_enter_trap(c, (uint8_t)(0xF0u | (code & 0x0Fu)), c->pc0); /* RET.TRAP retries it */
     else c->halted = true;
 }
 
@@ -569,9 +571,14 @@ static uint8_t trap_of_status(TjsStatus st) {
     }
 }
 
+static bool make_desc(Tn20kSoc *s, TjsHwCore *c, const TjsUgr *u, HwDesc *d) {
+    *d = ugr_to_desc(s, c, u);
+    if (d->blen == 0u) core_raise(c, TRAP_OOM);
+    return d->blen != 0u;
+}
 static bool push_raw_ugr(Tn20kSoc *s, TjsHwCore *c, const TjsUgr *u) {
-    HwDesc d = ugr_to_desc(s, c, u);
-    if (d.blen == 0u) { core_raise(c, TRAP_OOM); return false; }
+    HwDesc d;
+    if (!make_desc(s, c, u, &d)) return false;
     ds_push(c, d);
     return true;
 }
@@ -579,10 +586,10 @@ static void push_i64(Tn20kSoc *s, TjsHwCore *c, int64_t v) {
     TjsUgr u; tjs_ugr_from_i64(&u, v, 0, 1); (void)push_raw_ugr(s, c, &u);
 }
 /* Same rule as vm_commit_ugr_result() in tjs_vm.c */
-static bool commit_ugr(Tn20kSoc *s, TjsHwCore *c, TjsStatus st, TjsUgr *u) {
+static bool result_desc(Tn20kSoc *s, TjsHwCore *c, TjsStatus st, TjsUgr *u, HwDesc *d) {
     if (st == TJS_OK) st = tjs_ugr_enforce_limit(u, c->alu_lim, (TjsLimitPolicy)c->ovf_pol);
     if (st != TJS_OK) { core_raise(c, trap_of_status(st)); return false; }
-    return push_raw_ugr(s, c, u);
+    return make_desc(s, c, u, d);
 }
 static bool int_operand(const TjsUgr *u, int64_t *v) { return tjs_ugr_is_int(u) && tjs_int_to_i64(&u->nr, v); }
 #define SIM_MAX_COUNT ((int64_t)TJS_BIGNUM_MAX_BYTES * 3 + 1)
@@ -603,7 +610,7 @@ static TjsStatus tla_result(TjsUgr *r, const TjsUgr *a, const TjsUgr *b, TlaOp o
 /* Value instructions: operands are UGR streams, semantics are shared with tjs_vm.c through tjs_ugr.c */
 static void exec_ugr_op(Tn20kSoc *s, TjsHwCore *c, uint8_t op0, uint8_t op1, int pops, int32_t imm) {
     TjsUgr v[3], r, r2;
-    HwDesc d[3];
+    HwDesc d[3], res[3]; /* results are pushed only when none of them can trap any more */
     for (int i = pops - 1; i >= 0; i--) d[i] = ds_pop(c);
     for (int i = 0; i < pops; i++) if (!desc_to_ugr(s, &d[i], &v[i])) { core_raise(c, TRAP_ILLEGAL); return; }
     const TjsUgr *a = &v[0], *b = &v[1];
@@ -627,8 +634,8 @@ static void exec_ugr_op(Tn20kSoc *s, TjsHwCore *c, uint8_t op0, uint8_t op1, int
         case 0x5608u: st = tla_result(&r, a, a, TLA_OP_NEG); break;
         case 0x5104u:
             st = tjs_ugr_divmod(a, b, &r, &r2);
-            if (!commit_ugr(s, c, st, &r)) return;
-            r = r2; break;
+            if (!result_desc(s, c, st, &r, &res[0]) || !result_desc(s, c, st, &r2, &res[1])) return;
+            ds_push(c, res[0]); ds_push(c, res[1]); return;
         case 0x5105u: st = tjs_ugr_gcd(&r, a, b); break;
         case 0x5106u: case 0x5102u:
             if (a->is_err || b->is_err || !tjs_ugr_is_int(a) || !tjs_ugr_is_int(b)) st = TJS_ERR_DOMAIN;
@@ -646,9 +653,13 @@ static void exec_ugr_op(Tn20kSoc *s, TjsHwCore *c, uint8_t op0, uint8_t op1, int
         case 0x5809u: tjs_ugr_den(&r, a); break;
         case 0x5801u: st = tjs_ugr_pack(&r, &v[0], &v[1], &v[2]); break;
         case 0x5802u: /* UNPACK */
-            r.nr = a->nr;                      if (!push_raw_ugr(s, c, &r)) return;
-            tjs_ugr_zero(&r); r.nr = a->ni;    if (!push_raw_ugr(s, c, &r)) return;
-            tjs_ugr_zero(&r); r.nr = a->d;     (void)push_raw_ugr(s, c, &r); return;
+            for (int i = 0; i < 3; i++) {
+                tjs_ugr_zero(&r);
+                r.nr = (i == 0) ? a->nr : (i == 1) ? a->ni : a->d;
+                if (!make_desc(s, c, &r, &res[i])) return;
+            }
+            for (int i = 0; i < 3; i++) ds_push(c, res[i]);
+            return;
         case 0x5900u: st = tjs_ugr_round_n(&r, a); break;
         case 0x5901u: st = tjs_ugr_is_int(b) ? tjs_ugr_round_q(&r, a, &b->nr) : TJS_ERR_DOMAIN; break;
         case 0x5902u: {
@@ -680,17 +691,23 @@ static void exec_ugr_op(Tn20kSoc *s, TjsHwCore *c, uint8_t op0, uint8_t op1, int
             break;
         }
     }
-    (void)commit_ugr(s, c, st, &r);
+    if (result_desc(s, c, st, &r, &res[0])) ds_push(c, res[0]);
+}
+
+static void push_frame(TjsHwCore *c) {
+    HwDesc f = { .vptr = c->pc, .blen = c->fp, .sgn = 0u, .flg = DESC_FRAME };
+    c->rstack[bidx(c->bank, c->rsp)] = f;
+    c->rsp = (uint8_t)((c->rsp + 1u) & 31u);
 }
 
 static void core_step(Tn20kSoc *s, TjsHwCore *c) {
     if (!c->run_en || c->halted) return;
     if (c->irq_en && c->trap_vec != 0u && ((soc_raw_irq_vec(s) & s->intc_en) != 0u)) {
-        core_enter_trap(c, 0x80u);
+        core_enter_trap(c, 0x80u, c->pc);
         return;
     }
 
-    uint32_t op_pc = c->pc;
+    c->pc0 = c->pc;
     c->sp0 = c->sp;
     uint8_t op0 = soc_rd8(s, c->pc++), op1 = 0u;
     if ((op0 & 0xC0u) == 0x40u) op1 = soc_rd8(s, c->pc++);
@@ -706,17 +723,19 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
         for (int i = 0; i < nimm; i++) if (!fetch_bct_imm(s, c, &im[i])) { pops = -1; break; }
     }
     if (pops < 0) {
-        fprintf(stderr, "[tn20k_sim] illegal op 0x%02X 0x%02X @ 0x%08X\n", op0, op1, op_pc);
+        fprintf(stderr, "[tn20k_sim] illegal op 0x%02X 0x%02X @ 0x%08X\n", op0, op1, c->pc0);
         core_raise(c, TRAP_ILLEGAL);
         return;
     }
+    int32_t lpos = (int32_t)c->fp + im[0]; /* LOAD.L / STORE.L */
+    if ((op0 == 0x05u || op0 == 0x06u) && (lpos < 0 || lpos >= SIM_STACK_CELLS)) { core_raise(c, TRAP_ILLEGAL); return; }
     if ((int)c->sp < pops || (int)c->sp + op_stack_growth(op0, op1) > SIM_STACK_CELLS) { core_raise(c, TRAP_STACK); return; }
     uint32_t rel_pc = (uint32_t)((int64_t)c->pc + im[0]);
 
     switch (op0) {
         case 0x2Au: c->halted = true; return;
         case 0x28u: return;
-        case 0x29u: if (c->trap_vec != 0u) core_enter_trap(c, (uint8_t)(im[0] & 0x7F)); return;
+        case 0x29u: if (c->trap_vec != 0u) core_enter_trap(c, (uint8_t)(im[0] & 0x7F), c->pc); return;
         case 0x24u: push_i64(s, c, 0); return;
         case 0x25u: push_i64(s, c, 1); return;
         case 0x26u: push_i64(s, c, -1); return;
@@ -725,15 +744,23 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
         case 0x02u: { HwDesc b = ds_pop(c), a = ds_pop(c); ds_push(c, b); ds_push(c, a); return; }
         case 0x09u: ds_push(c, c->dstack[bidx(c->bank, (uint8_t)(c->sp - 2u))]); return;
         case 0x01u: { HwDesc x = ds_pop(c), y = ds_pop(c), z = ds_pop(c); ds_push(c, y); ds_push(c, x); ds_push(c, z); return; }
-        case 0x05u: ds_push(c, c->lmem[bidx(c->bank, (uint8_t)(c->fp + im[0]))]); return;
-        case 0x06u: c->lmem[bidx(c->bank, (uint8_t)(c->fp + im[0]))] = ds_pop(c); return;
+        case 0x05u: ds_push(c, c->lmem[bidx(c->bank, (uint8_t)lpos)]); return;
+        case 0x06u:
+            c->lmem[bidx(c->bank, (uint8_t)lpos)] = ds_pop(c);
+            if (lpos >= c->ltop) c->ltop = (uint8_t)(lpos + 1); /* the cell now belongs to the frame */
+            return;
         case 0x21u:
             if (c->rsp >= SIM_STACK_CELLS) { core_raise(c, TRAP_STACK); return; }
-            c->rstack[bidx(c->bank, c->rsp)] = mk_w32_desc(c->pc);
-            c->rsp = (uint8_t)((c->rsp + 1u) & 31u); c->pc = rel_pc; return;
+            push_frame(c); c->pc = rel_pc; return;
         case 0x22u:
             if (c->rsp == 0u) { c->halted = true; return; }
-            c->rsp--; c->pc = c->rstack[bidx(c->bank, c->rsp)].vptr; return;
+            c->rsp--;
+            {
+                const HwDesc *f = &c->rstack[bidx(c->bank, c->rsp)];
+                c->pc = f->vptr;
+                if (f->flg & DESC_FRAME) c->fp = (uint8_t)f->blen; /* not for an address from R.PUSH */
+            }
+            return;
         case 0x20u: {
             HwDesc d = ds_pop(c);
             if (d.sgn == 3u) { core_raise(c, TRAP_DOMAIN); return; }
@@ -807,8 +834,7 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
             if (op1 == 0x01u) c->pc = d.vptr;
             else if (op1 == 0x06u) {
                 if (c->rsp >= SIM_STACK_CELLS) { core_raise(c, TRAP_STACK); return; }
-                c->rstack[bidx(c->bank, c->rsp)] = mk_w32_desc(c->pc); c->rsp = (uint8_t)((c->rsp + 1u) & 31u);
-                c->pc = d.vptr;
+                push_frame(c); c->pc = d.vptr;
             } else if ((op1 == 0x0Au && !err && d.sgn == 0u) || (op1 == 0x09u && !err && d.sgn != 0u) || (op1 == 0x22u && err))
                 c->pc = rel_pc;
             return;

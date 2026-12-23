@@ -66,6 +66,10 @@ module tjs_ucode_rom_dp (
     localparam [3:0] U_CMP   = 4'd5;
     localparam [3:0] U_LDS   = 4'd6; // imm: 0..2 = trit length of Nr/Ni/D in the last PACK, 3 = SET.LIM, 4 = SET.POL
 
+    // NOP sub-ops: D-Stack pointer moves, so that a trap leaves the operands of a multi-result instruction intact
+    localparam [3:0] N_SP    = 4'd1; // SP = SP at the start of the instruction + imm
+    localparam [3:0] N_MV3   = 4'd2; // Move the top cell to the third one: (a b c -- c b)
+
     // JMP / PACK sub-ops
     localparam [3:0] J_NAN   = 4'd1; // Jump only if an unpacked operand was ERR
     localparam [3:0] P_RAW   = 4'd1; // Push without the SET.LIM check (NUM / DEN / RE / IM / UNPACK)
@@ -364,17 +368,20 @@ module tjs_ucode_rom_dp (
         rom[10'h1AB] = u_ins(UOP_PACK_RES, 4'd0,  4'd0,  4'd0,  4'd0,    12'd0);
         rom[10'h1AC] = u_ins(UOP_DONE,     4'd0,  4'd0,  4'd0,  4'd0,    12'd0);
 
-        // UNPACK @ 0x1C0: (z -- Nr Ni D)
-        rom[10'h1C0] = u_ins(UOP_UNPACK_A, 4'd0, 4'd0, 4'd0, 4'd0,  12'd0);
-        rom[10'h1C1] = u_ins(UOP_UNARY,    4'd6, 4'd0, 4'd0, U_MOV, 12'd0);
-        rom[10'h1C2] = u_ins(UOP_UNARY,    4'd7, 4'd0, 4'd0, U_LDI, 12'd0);
-        rom[10'h1C3] = u_ins(UOP_UNARY,    4'd8, 4'd0, 4'd0, U_LDI, 12'd1);
-        rom[10'h1C4] = u_ins(UOP_PACK_RES, 4'd0, 4'd0, 4'd0, P_RAW, 12'd0);   // Push Nr
-        rom[10'h1C5] = u_ins(UOP_UNARY,    4'd6, 4'd1, 4'd0, U_MOV, 12'd0);
-        rom[10'h1C6] = u_ins(UOP_PACK_RES, 4'd0, 4'd0, 4'd0, P_RAW, 12'd0);   // Push Ni
-        rom[10'h1C7] = u_ins(UOP_UNARY,    4'd6, 4'd2, 4'd0, U_MOV, 12'd0);
-        rom[10'h1C8] = u_ins(UOP_PACK_RES, 4'd0, 4'd0, 4'd0, P_RAW, 12'd0);   // Push D
-        rom[10'h1C9] = u_ins(UOP_DONE,     4'd0, 4'd0, 4'd0, 4'd0,  12'd0);
+        // UNPACK @ 0x1C0: (z -- Nr Ni D). Nr, which overwrites z, is written last: a TRAP_OOM before it keeps z
+        rom[10'h1C0] = u_ins(UOP_UNPACK_A, 4'd0, 4'd0, 4'd0, 4'd0,   12'd0);
+        rom[10'h1C1] = u_ins(UOP_UNARY,    4'd7, 4'd0, 4'd0, U_LDI,  12'd0);
+        rom[10'h1C2] = u_ins(UOP_UNARY,    4'd8, 4'd0, 4'd0, U_LDI,  12'd1);
+        rom[10'h1C3] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_SP,   12'd0); // Results above z
+        rom[10'h1C4] = u_ins(UOP_UNARY,    4'd6, 4'd1, 4'd0, U_MOV,  12'd0);
+        rom[10'h1C5] = u_ins(UOP_PACK_RES, 4'd0, 4'd0, 4'd0, P_RAW,  12'd0); // Push Ni
+        rom[10'h1C6] = u_ins(UOP_UNARY,    4'd6, 4'd2, 4'd0, U_MOV,  12'd0);
+        rom[10'h1C7] = u_ins(UOP_PACK_RES, 4'd0, 4'd0, 4'd0, P_RAW,  12'd0); // Push D
+        rom[10'h1C8] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_SP,   12'hFFF);
+        rom[10'h1C9] = u_ins(UOP_UNARY,    4'd6, 4'd0, 4'd0, U_MOV,  12'd0);
+        rom[10'h1CA] = u_ins(UOP_PACK_RES, 4'd0, 4'd0, 4'd0, P_RAW,  12'd0); // Nr replaces z
+        rom[10'h1CB] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_SP,   12'd2);
+        rom[10'h1CC] = u_ins(UOP_DONE,     4'd0, 4'd0, 4'd0, 4'd0,   12'd0);
 
         // =====================================================================
         // UGR IDIV @ 0x1E0 & IREM @ 0x1F8 (C99 truncating integer only)
@@ -449,12 +456,16 @@ module tjs_ucode_rom_dp (
         rom[10'h240] = u_ins(UOP_UNARY,    4'd6,  4'd9,  4'd0,  U_MOV,   12'd0);
         rom[10'h241] = u_ins(UOP_UNARY,    4'd7,  4'd10, 4'd0,  U_MOV,   12'd0);
         rom[10'h242] = u_ins(UOP_UNARY,    4'd8,  4'd0,  4'd0,  U_LDI,   12'd1);
-        rom[10'h243] = u_ins(UOP_PACK_RES, 4'd0,  4'd0,  4'd0,  4'd0,    12'd0); // push Q
-        rom[10'h244] = u_ins(UOP_UNARY,    4'd6,  4'd0,  4'd0,  U_MOV,   12'd0);
-        rom[10'h245] = u_ins(UOP_UNARY,    4'd7,  4'd1,  4'd0,  U_MOV,   12'd0);
-        rom[10'h246] = u_ins(UOP_UNARY,    4'd8,  4'd2,  4'd0,  U_MOV,   12'd0);
-        rom[10'h247] = u_ins(UOP_PACK_RES, 4'd0,  4'd0,  4'd0,  4'd0,    12'd0); // push R
-        rom[10'h248] = u_ins(UOP_DONE,     4'd0,  4'd0,  4'd0,  4'd0,    12'd0);
+        rom[10'h243] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_SP,   12'd0); // Q goes above the operands: a trap for R still finds a and b
+        rom[10'h244] = u_ins(UOP_PACK_RES, 4'd0, 4'd0, 4'd0, 4'd0,   12'd0); // push Q
+        rom[10'h245] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_SP,   12'hFFF);
+        rom[10'h246] = u_ins(UOP_UNARY,    4'd6, 4'd0, 4'd0, U_MOV,  12'd0);
+        rom[10'h247] = u_ins(UOP_UNARY,    4'd7, 4'd1, 4'd0, U_MOV,  12'd0);
+        rom[10'h248] = u_ins(UOP_UNARY,    4'd8, 4'd2, 4'd0, U_MOV,  12'd0);
+        rom[10'h249] = u_ins(UOP_PACK_RES, 4'd0, 4'd0, 4'd0, 4'd0,   12'd0); // R replaces b
+        rom[10'h24A] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_SP,   12'd1);
+        rom[10'h24B] = u_ins(UOP_NOP,      4'd0, 4'd0, 4'd0, N_MV3,  12'd0); // Q replaces a
+        rom[10'h24C] = u_ins(UOP_DONE,     4'd0, 4'd0, 4'd0, 4'd0,   12'd0);
 
         // =====================================================================
         // UGR MOD @ 0x250: push R only

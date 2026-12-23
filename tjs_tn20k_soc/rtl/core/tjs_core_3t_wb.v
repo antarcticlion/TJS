@@ -6,7 +6,7 @@
 //   - True 64-bit TjsDesc D-Stack & L-Mem ({flags[7:0], sign[7:0], len[15:0], v_ptr[31:0]})
 //   - Inline <=4B stream optimization + Wishbone V-Heap bump allocator (>4B streams)
 //   - 16 x 160-bit SSRAM Work Register File + 160-bit Bignum/DSP Engine (tjs_bignum_160)
-//   - Shared True Dual-Port UGR Microcode ROM (597 uops: ADD/SUB/MUL/DIV/INV/NORM2/
+//   - Shared True Dual-Port UGR Microcode ROM (604 uops: ADD/SUB/MUL/DIV/INV/NORM2/
 //     CMP/CONJ/NEG/ABS/SGN/RE/IM/NUM/DEN/PACK/UNPACK/IDIV/IREM/MOD/DIVMOD/GCD/ROUND.N/T/Q)
 //   - Full self-contained 1D BCT stream OP_LIT_S + bare-metal LIT.W32 (0x66, 0x04)
 //   - Bochvar NaN (THY-001), DETP/DETN mask (THY-002), domain traps (THY-003/004/007),
@@ -17,7 +17,9 @@
 //   - A value may use up to 33 bytes (99 trits) per component; beyond that -> TRAP_DIGIT_LIMIT
 //   - Undefined encodings -> TRAP_ILLEGAL, too few operands -> TRAP_STACK
 //   - Each bank holds 31 D-Stack cells, 31 R-Stack cells and 31 locals; exceeding one -> TRAP_STACK
-//   - A trap restores the D-Stack pointer the instruction started with (as tjs_vm.c does)
+//   - A trap restores the D-Stack the instruction started with, and EPC is the address of that instruction
+//     (as tjs_vm.c does), so a handler can repair the cause and retry. EPC after OP_SYS / IRQ is the next one.
+//   - CALL saves the frame base (FP) next to the return PC and RET restores it
 // =============================================================================
 `timescale 1ns/1ps
 
@@ -70,7 +72,7 @@ module tjs_core_3t_wb #(
 
     // ---- 1. Private Core Memories (64-bit TjsDesc D-Stack, L-Mem & R-Stack) ----
     reg [63:0] dstack [0:255];
-    reg [63:0] rstack [0:255]; // Return PC in [31:0], or a descriptor from R.PUSH
+    reg [63:0] rstack [0:255]; // Call frame {1'b1, 26'd0, FP[4:0], return PC[31:0]}, or a descriptor from R.PUSH
     reg [63:0] lmem   [0:255];
 
     // 16 x 160-bit Work Register File (inferred as Gowin SSRAM: 2.5 Kb)
@@ -79,6 +81,7 @@ module tjs_core_3t_wb #(
     (* syn_ramstyle = "distributed_ram" *) reg [7:0] ugr_buf [0:127];
 
     reg [31:0] pc_r;
+    reg [31:0] pc0_r;      // Address of the current instruction: EPC of a trap
     reg [7:0]  sp_r;
     reg [7:0]  sp0_r;      // sp_r at the start of the instruction, restored by raise_trap
     reg [7:0]  rsp_r;
@@ -102,7 +105,6 @@ module tjs_core_3t_wb #(
     reg [15:0] alu_lim_bytes_r; // Default 16 (48 trits = 1 long snack)
     reg signed [2:0] ovf_pol_r; // Default -1 (POL_TRAP)
 
-    assign dbg_halted_o = halted_r | dbg_halt_req_i | (~run_en_i);
     assign dbg_pc_o     = pc_r;
     assign dbg_sp_fp_o  = {8'd0, fp_r, 8'd0, sp_r};
 
@@ -202,8 +204,12 @@ module tjs_core_3t_wb #(
     wire signed [159:0] bn_res_w, bn_rem_w;
     wire [5:0]         bn_trib_out_w;
 
+    // A software reset waits for the end of a bus cycle: its late answer must not reach the next one
+    reg        rst_pend_r;
+    wire       do_rst_w = (sw_rst_i | rst_pend_r) & (~wb_cyc_o | wb_ack_i | wb_err_i);
+
     tjs_bignum_160 u_bn (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n), .abort_i(do_rst_w),
         .start_i(bn_start_r), .op_i(bn_op_r),
         .a_i(bn_a_r), .b_i(bn_b_r), .tribble_i(bn_trib_r),
         .done_o(bn_done_w), .div_zero_o(bn_div0_w), .nan_o(bn_nan_w), .ovf_o(bn_ovf_w),
@@ -229,7 +235,10 @@ module tjs_core_3t_wb #(
     wire [7:0]  ds_idx_m3   = {bank_r, (sp_r[4:0] - 5'd3)};
     wire [7:0]  rs_idx_rsp  = {bank_r, rsp_r[4:0]};
     wire [7:0]  rs_idx_m1   = {bank_r, (rsp_r[4:0] - 5'd1)};
-    wire [7:0]  lm_idx_imm  = {bank_r, (fp_r[4:0] + imm_r[4:0])};
+    // Local n of the current frame; outside 0..30 -> TRAP_ILLEGAL (immediates are within +/-265720)
+    wire signed [20:0] lm_pos_w = $signed({16'd0, fp_r[4:0]}) + $signed(imm_r[20:0]);
+    wire        lm_ok_w     = (lm_pos_w >= 21'sd0) && (lm_pos_w <= 21'sd30);
+    wire [7:0]  lm_idx_imm  = {bank_r, lm_pos_w[4:0]};
     wire [7:0]  eb_ds_m1    = {ebank_r, (esp_r - 5'd1)};
     wire [31:0] ctx_sp_pack = {9'd0, ebank_r, eltop_r, efp_r, ersp_r, esp_r};
 
@@ -288,8 +297,10 @@ module tjs_core_3t_wb #(
         op_need_w = 2'd0;
         if (!op_is_2b_r) begin
             case (op0_r)
-                OP_HALT, OP_NOP, OP_SYS, OP_RET, OP_CALL, OP_LIT_N1, OP_LIT_0, OP_LIT_P1, OP_LIT_S, OP_LOAD_L: ;
-                OP_BR3, OP_DROP, OP_DUP, OP_STORE_L, OP_NEG: op_need_w = 2'd1;
+                OP_HALT, OP_NOP, OP_SYS, OP_RET, OP_CALL, OP_LIT_N1, OP_LIT_0, OP_LIT_P1, OP_LIT_S: ;
+                OP_LOAD_L:  op_ok_w = lm_ok_w;
+                OP_STORE_L: begin op_ok_w = lm_ok_w; op_need_w = 2'd1; end
+                OP_BR3, OP_DROP, OP_DUP, OP_NEG: op_need_w = 2'd1;
                 OP_OVER, OP_SWAP, OP_CMP, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_TLA_MIN, OP_TLA_MAX, OP_TLA_MUL: op_need_w = 2'd2;
                 OP_ROT:  op_need_w = 2'd3;
                 default: op_ok_w = 1'b0;
@@ -411,6 +422,8 @@ module tjs_core_3t_wb #(
     localparam [3:0] UOP_DONE     = 4'hF;
 
     localparam [3:0] J_NAN = 4'd1; // UOP_JMP sub-op
+    localparam [3:0] N_SP  = 4'd1; // UOP_NOP sub-ops
+    localparam [3:0] N_MV3 = 4'd2;
     localparam [3:0] P_RAW = 4'd1; // UOP_PACK_RES sub-ops (see tjs_ucode_rom_dp.v)
     localparam [3:0] P_TRY = 4'd2;
     localparam [3:0] P_W32 = 4'd3;
@@ -448,6 +461,8 @@ module tjs_core_3t_wb #(
     localparam [4:0] S_ENTER       = 5'd19; // Zero one local per cycle
 
     reg [4:0]  st_r;
+    // Halted only between instructions, never while one is still running
+    assign dbg_halted_o = halted_r | ((st_r == S_IDLE) & (~run_en_i | (dbg_halt_req_i & ~step_arm_r)));
     reg [7:0]  op0_r, op1_r;
     reg        op_is_2b_r;
     reg [31:0] imm_r;
@@ -490,6 +505,9 @@ module tjs_core_3t_wb #(
     wire [7:0] wb_rd_byte_pc  = (pc_r[1:0] == 2'd0) ? wb_dat_i[7:0]   :
                                 (pc_r[1:0] == 2'd1) ? wb_dat_i[15:8]  :
                                 (pc_r[1:0] == 2'd2) ? wb_dat_i[23:16] : wb_dat_i[31:24];
+    // No TAG_END within the descriptor length, or a fourth component
+    wire        unpk_bad_w    = (cur_byte_r[7:6] == 2'b01 || cur_byte_r[7:6] == 2'b10) &&
+                                (({9'd0, strm_idx_r} + 16'd1 >= unpk_desc_r[47:32]) || (cur_byte_r[7] && comp_idx_r == 2'd2));
     wire [31:0] unpk_wb_addr  = unpk_desc_r[31:0] + {25'd0, strm_idx_r};
     wire [31:0] vheap_cur_adr = vheap_dst_r + {25'd0, vheap_widx_r};
     wire [7:0] wb_rd_byte_unp = (unpk_wb_addr[1:0] == 2'd0) ? wb_dat_i[7:0]   :
@@ -633,7 +651,7 @@ module tjs_core_3t_wb #(
         begin
             last_trap_o <= code;
             if (trap_vec_r != 32'd0) begin
-                epc_r    <= pc_r;
+                epc_r    <= pc0_r;      // The instruction itself: RET.TRAP retries it
                 esp_r    <= sp0_r[4:0]; // Operands stay on the D-Stack for the handler
                 ersp_r   <= rsp_r[4:0];
                 efp_r    <= fp_r[4:0];
@@ -720,9 +738,10 @@ module tjs_core_3t_wb #(
         end
     endtask
 
-    integer ui;
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n || sw_rst_i) begin
+    task core_reset;
+        begin
+            rst_pend_r        <= 1'b0;
+            pc0_r             <= 32'd0;
             pc_r              <= (CORE_ID == 0) ? RESET_PC : boot_pc_i;
             sp0_r             <= 8'd0;
             sp_r              <= 8'd0; rsp_r <= 8'd0; fp_r <= 8'd0; ltop_r <= 8'd0;
@@ -766,8 +785,17 @@ module tjs_core_3t_wb #(
             cur_byte_r        <= 8'd0;  lits_comp_r <= 2'd0; lits_sgn_r <= 2'd0; lits_ni_nz_r <= 1'b0;
             vheap_from_lits_r <= 1'b0;  vheap_dst_r <= 32'd0; vheap_widx_r <= 7'd0;
             pack_flags_r      <= 8'd0;  pack_sgn_r <= 8'd0; enc_cur_r <= 160'sd0; enc_end_comp_r <= 2'd0;
+        end
+    endtask
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            core_reset;
+        end else if (do_rst_w) begin
+            core_reset;
         end else begin
             bn_start_r  <= 1'b0;
+            if (sw_rst_i) rst_pend_r <= 1'b1;
 
             if (dbg_step_pulse_i) step_arm_r <= 1'b1;
 
@@ -776,6 +804,7 @@ module tjs_core_3t_wb #(
                     wb_cyc_o <= 1'b0;
                     wb_stb_o <= 1'b0;
                     sp0_r    <= sp_r;
+                    pc0_r    <= pc_r;
                     if (run_en_i && !halted_r && (!dbg_halt_req_i || step_arm_r)) begin
                         step_arm_r <= 1'b0;
                         if (irq_en_r && ext_irq_i && (trap_vec_r != 32'd0)) begin
@@ -979,11 +1008,17 @@ module tjs_core_3t_wb #(
                                 st_r <= S_IDLE;
                             end
                             OP_LOAD_L:  begin dstack[ds_idx_sp] <= lmem[lm_idx_imm]; sp_r <= sp_r + 8'd1; st_r <= S_IDLE; end
-                            OP_STORE_L: begin lmem[lm_idx_imm] <= dstack[ds_idx_m1]; sp_r <= sp_r - 8'd1; st_r <= S_IDLE; end
-                            OP_CALL:    if (rs_full_w) raise_trap(4'd3); else begin rstack[rs_idx_rsp] <= {32'd0, pc_r}; rsp_r <= rsp_r + 8'd1; pc_r <= pc_r + imm_r; st_r <= S_IDLE; end
+                            OP_STORE_L: begin
+                                lmem[lm_idx_imm] <= dstack[ds_idx_m1]; sp_r <= sp_r - 8'd1; st_r <= S_IDLE;
+                                if (lm_pos_w[4:0] >= ltop_r[4:0]) ltop_r <= {3'd0, lm_pos_w[4:0]} + 8'd1; // The cell now belongs to the frame
+                            end
+                            OP_CALL:    if (rs_full_w) raise_trap(4'd3); else begin rstack[rs_idx_rsp] <= {1'b1, 26'd0, fp_r[4:0], pc_r}; rsp_r <= rsp_r + 8'd1; pc_r <= pc_r + imm_r; st_r <= S_IDLE; end
                             OP_RET: begin
                                 if (rsp_r[4:0] == 5'd0) begin halted_r <= 1'b1; st_r <= S_HALT; end
-                                else begin pc_r <= rtos_desc[31:0]; rsp_r <= rsp_r - 8'd1; st_r <= S_IDLE; end
+                                else begin
+                                    pc_r <= rtos_desc[31:0]; rsp_r <= rsp_r - 8'd1; st_r <= S_IDLE;
+                                    if (rtos_desc[63]) fp_r <= {3'd0, rtos_desc[36:32]}; // Not for an address from R.PUSH
+                                end
                             end
                             OP_BR3: begin
                                 sp_r <= sp_r - 8'd1;
@@ -1118,7 +1153,7 @@ module tjs_core_3t_wb #(
                             if (op1_r == 8'h00) pc_r <= pc_r + imm_r;
                             else if (op1_r == 8'h01) begin pc_r <= tos_vptr; sp_r <= sp_r - 8'd1; end // JMP.IND
                             else if (op1_r == 8'h06 && rs_full_w) raise_trap(4'd3);
-                            else if (op1_r == 8'h06) begin rstack[rs_idx_rsp] <= {32'd0, pc_r}; rsp_r <= rsp_r + 8'd1; pc_r <= tos_vptr; sp_r <= sp_r - 8'd1; end // CALL.IND
+                            else if (op1_r == 8'h06) begin rstack[rs_idx_rsp] <= {1'b1, 26'd0, fp_r[4:0], pc_r}; rsp_r <= rsp_r + 8'd1; pc_r <= tos_vptr; sp_r <= sp_r - 8'd1; end // CALL.IND
                             else if (op1_r == 8'h0A) begin sp_r <= sp_r - 8'd1; if (!tos_is_err && tos_sgn8 == 8'd0) pc_r <= pc_r + imm_r; end
                             else if (op1_r == 8'h09) begin sp_r <= sp_r - 8'd1; if (!tos_is_err && tos_sgn8 != 8'd0) pc_r <= pc_r + imm_r; end
                             else if (op1_r == 8'h22) begin sp_r <= sp_r - 8'd1; if (tos_is_err) pc_r <= pc_r + imm_r; end
@@ -1360,7 +1395,12 @@ module tjs_core_3t_wb #(
 
                 S_UCODE_EXEC: begin
                     case (u_op)
-                        UOP_NOP: begin ucode_pc_o <= ucode_pc_o + 10'd1; st_r <= S_UCODE_FTCH; end
+                        UOP_NOP: begin
+                            // N_SP: SP = SP at the start of the instruction + imm; N_MV3: move TOS to the third cell
+                            if (u_sub == N_SP) sp_r <= sp0_r + u_imm12[7:0];
+                            else if (u_sub == N_MV3) begin dstack[ds_idx_m3] <= dstack[ds_idx_m1]; sp_r <= sp_r - 8'd1; end
+                            ucode_pc_o <= ucode_pc_o + 10'd1; st_r <= S_UCODE_FTCH;
+                        end
 
                         UOP_UNPACK_A, UOP_UNPACK_B: begin
                             unpk_to_b_r <= (u_op == UOP_UNPACK_B);
@@ -1530,7 +1570,9 @@ module tjs_core_3t_wb #(
                 S_UNPK_DEC: begin
                     // While bn_start_r is high the done pulse still belongs to BN_DEC_INIT
                     if (bn_done_w && !bn_start_r) begin
-                        if (bn_ovf_w) begin
+                        if (unpk_bad_w) begin
+                            raise_trap(4'd4); // A raw 32-bit word that is no BCT stream
+                        end else if (bn_ovf_w) begin
                             raise_trap(4'd2); // Component longer than 33 bytes
                         end else if (bn_nan_w || cur_byte_r[7:6] == 2'b11) begin
                             u_nan_r    <= 1'b1;

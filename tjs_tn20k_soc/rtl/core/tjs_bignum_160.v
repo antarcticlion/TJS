@@ -25,6 +25,7 @@
 module tjs_bignum_160 (
     input  wire                clk,
     input  wire                rst_n,
+    input  wire                abort_i,    // Drop a running operation (software reset of the core)
     input  wire                start_i,
     input  wire [3:0]          op_i,
     input  wire signed [159:0] a_i,
@@ -177,6 +178,9 @@ module tjs_bignum_160 (
             res_o       <= 160'sd0;
             rem_o       <= 160'sd0;
             tribble_o   <= 6'd0;
+        end else if (abort_i) begin
+            st_r   <= ST_IDLE;
+            done_o <= 1'b0;
         end else begin
             done_o <= 1'b0;
 

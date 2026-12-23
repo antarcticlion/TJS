@@ -62,6 +62,12 @@ module tjs_wb_uart #(
     reg [15:0] rx_clk_cnt;
     reg [7:0]  rx_shift;
 
+    // STATUS shows the counts in 8 bits each, at most 255
+    wire [15:0] tx_cnt16 = tx_cnt;
+    wire [15:0] rx_cnt16 = rx_cnt;
+    wire [7:0]  tx_cnt8  = (tx_cnt16 > 16'd255) ? 8'd255 : tx_cnt16[7:0];
+    wire [7:0]  rx_cnt8  = (rx_cnt16 > 16'd255) ? 8'd255 : rx_cnt16[7:0];
+
     wire wb_req = wb_cyc_i & wb_stb_i & (~wb_ack_o);
     wire [3:0] woff = wb_adr_i[5:2];
 
@@ -163,7 +169,7 @@ module tjs_wb_uart #(
                                 wb_dat_o <= 32'hFFFF_FFFF;
                             end
                         end
-                        4'h1: wb_dat_o <= {8'd0, rx_cnt[7:0], tx_cnt[7:0], 4'd0, rx_full, rx_empty, tx_empty, tx_full};
+                        4'h1: wb_dat_o <= {8'd0, rx_cnt8, tx_cnt8, 4'd0, rx_full, rx_empty, tx_empty, tx_full};
                         4'h2: wb_dat_o <= {28'd0, rx_irq_en_r, tx_irq_en_r, rx_en_r, tx_en_r};
                         4'h3: wb_dat_o <= {16'd0, baud_div_r};
                         default: wb_dat_o <= 32'd0;

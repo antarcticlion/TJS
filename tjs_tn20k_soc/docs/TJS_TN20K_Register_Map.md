@@ -16,7 +16,7 @@
 
 | スレーブ | アドレス範囲 | サイズ | 名称 | 備考 |
 | :---: | :--- | :---: | :--- | :--- |
-| `S0` | `0x0000_0000` – `0x0000_0FFF` | 4 KB | **BootROM** (2 BSRAM) | リセット直後の QSPI / UART0 ローダ（Read-Only） |
+| `S0` | `0x0000_0000` – `0x0000_0FFF` | 4 KB | **BootROM** (2 BSRAM) | リセット直後の QSPI / UART0 ローダ（Read-Only。書き込みは無視する） |
 | `S1` | `0x1000_0000` – `0x1000_6FFF` | 28 KB | **Shared Fast SRAM** (14 BSRAM) | `TJSBEATOS` カーネル・共有 TCB・IPC ワーク（0ウェイト） |
 | `S2` | `0x2000_0000` – `0x207F_FFFF` | 8 MB | **32-bit SDRAM** | タスクコード・V-Heap（Cheney 2-Space）・D/B-Mem |
 | `S3` | `0x3000_0000` – `0x307F_FFFF` | 8 MB | **QSPI NOR Flash (XIP)** | `0x3010_0000`〜 がユーザ領域（~7 MB、MSPI Dual-Purpose） |
@@ -35,7 +35,8 @@
 | `P5` | `0x4000_5000` | `tjs_wb_uart` (1) | UART1（外部 2 ピン、64B+64B SSRAM FIFO、DREQ 対応） |
 | `P6` | `0x4000_6000` | `tjs_wb_gpio` | 16bit GPIO（ヘッダ 8＋LED 6＋Btn 2、原子的 SET/CLR/TGL・エッジ IRQ・3値 Tri-state） |
 | `P7` | `0x4000_7000` | `tjs_wb_qspi` | QSPI NOR Flash コマンド／消去／ページプログラム制御 |
-| `P8` | `0x4000_8000` | `tjs_wb_debug` | デバッグ制御（SWD 経由の Halt/Resume/Step・状態参照） |
+| `P8` | `0x4000_8000` | `tjs_wb_debug` | デバッグ制御（SWD 経由の Halt/Resume/Step・状態参照）。`DBG_STAT[0]` は、実行中の命令が終わってから `1` になる |
+| `P9`〜`PF` | `0x4000_9000`〜 | 割り当てなし | バスエラーを返す（`0x4001_0000` 以降も同じ）。コアはエラーを無視して続け、読んだ値は `0` になる |
 
 ---
 
@@ -107,6 +108,10 @@
 * `0x014 DIR_OE` / `0x018 OE_SET` / `0x01C OE_CLR`
 * `0x020 TRIT_OUT` (W): 外部 8 ピンを 2bit×8 の平衡三進トリットで一括駆動（`2'b01`→High出力, `2'b10`→Low出力, `2'b00`→Hi-Z入力, `2'b11`→変更なし）
 * `0x024 IRQ_RISE_EN` / `0x028 IRQ_FALL_EN` / `0x02C IRQ_STAT` (R/W1C)
+
+### 3.4 UART0 / UART1 (`0x4000_4000` / `0x4000_5000`)
+* `0x000 DATA`（W: 送信 FIFO、R: 受信 FIFO。空のときは `0xFFFF_FFFF`）/ `0x008 CTRL` / `0x00C BAUD_DIV`
+* `0x004 STAT` (R): `[0]` tx_full、`[1]` tx_empty、`[2]` rx_empty、`[3]` rx_full、`[15:8]` tx_cnt、`[23:16]` rx_cnt（件数は 255 で頭打ち）
 
 ---
 

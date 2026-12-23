@@ -159,7 +159,7 @@ typedef struct {
 /* ---- P4/P5: UART0 & UART1 (0x4000_4000 / 0x4000_5000) ---- */
 typedef struct {
     volatile uint32_t DATA;          /* 0x000 (RW) W=TX FIFO, R=RX FIFO */
-    volatile uint32_t STAT;          /* 0x004 (R)  [0]tx_full,[1]tx_empty,[2]rx_empty,[3]rx_full,[15:8]tx_cnt,[23:16]rx_cnt */
+    volatile uint32_t STAT;          /* 0x004 (R)  [0]tx_full,[1]tx_empty,[2]rx_empty,[3]rx_full,[15:8]tx_cnt,[23:16]rx_cnt (counts stop at 255) */
     volatile uint32_t CTRL;          /* 0x008 (RW) [0]tx_en,[1]rx_en,[2]tx_irq_en,[3]rx_irq_en */
     volatile uint32_t BAUD_DIV;      /* 0x00C (RW) clk_hz / baud - 1 */
 } TjsUartRegs;

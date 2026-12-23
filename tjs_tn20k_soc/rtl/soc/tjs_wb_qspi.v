@@ -83,6 +83,7 @@ module tjs_wb_qspi (
                             if (ctl_dat_i[1] && !busy_r) begin
                                 xip_mode_r <= 1'b0;
                                 busy_r     <= 1'b1;
+                                qspi_io_o[0] <= shift_tx_r[31];
                                 bit_rem_r  <= 6'd8;
                                 qspi_sck_o <= 1'b0;
                                 q_st       <= Q_DATA;
@@ -100,6 +101,7 @@ module tjs_wb_qspi (
             end
 
             // XIP Auto-Read FSM (0x03 Read Command + 24-bit Address + 32-bit Word Read)
+            // SPI mode 0: MOSI changes with the falling edge of SCK, one clock before the flash samples it
             case (q_st)
                 Q_IDLE: begin
                     qspi_sck_o <= 1'b0;
@@ -107,6 +109,7 @@ module tjs_wb_qspi (
                         qspi_cs_n_o  <= 1'b0;
                         qspi_io_oe_o <= 4'b0001;
                         shift_tx_r   <= {8'h03, 1'b0, xip_adr_i[22:2], 2'b00};
+                        qspi_io_o[0] <= 1'b0; // MSB of 0x03
                         bit_rem_r    <= 6'd32;
                         xip_mode_r   <= 1'b1;
                         busy_r       <= 1'b1;
@@ -115,11 +118,11 @@ module tjs_wb_qspi (
                 end
                 Q_CMD: begin
                     if (!qspi_sck_o) begin
-                        qspi_io_o[0] <= shift_tx_r[31];
-                        qspi_sck_o   <= 1'b1;
+                        qspi_sck_o <= 1'b1;
                     end else begin
-                        qspi_sck_o <= 1'b0;
-                        shift_tx_r <= {shift_tx_r[30:0], 1'b0};
+                        qspi_sck_o   <= 1'b0;
+                        qspi_io_o[0] <= shift_tx_r[30];
+                        shift_tx_r   <= {shift_tx_r[30:0], 1'b0};
                         if (bit_rem_r == 6'd1) begin
                             bit_rem_r <= 6'd32;
                             q_st      <= Q_DATA;
@@ -130,11 +133,11 @@ module tjs_wb_qspi (
                 end
                 Q_DATA: begin
                     if (!qspi_sck_o) begin
-                        qspi_io_o[0] <= shift_tx_r[31];
-                        qspi_sck_o   <= 1'b1;
+                        qspi_sck_o <= 1'b1;
                     end else begin
-                        qspi_sck_o <= 1'b0;
-                        shift_tx_r <= {shift_tx_r[30:0], 1'b0};
+                        qspi_sck_o   <= 1'b0;
+                        qspi_io_o[0] <= shift_tx_r[30];
+                        shift_tx_r   <= {shift_tx_r[30:0], 1'b0};
                         shift_rx_r <= {shift_rx_r[30:0], qspi_io_i[1]};
                         if (bit_rem_r == 6'd1) begin
                             q_st <= Q_DONE;

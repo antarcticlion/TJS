@@ -25,7 +25,7 @@
 | `trackers/TJS_04_Review_Items.csv` | 2026-12-23 | 仕様・文書への指摘（E・C・D 項目）の対応記録 |
 | `tjs_sgx/` | **v0.9** | **sgnano 向け完全 SW 基盤＋純 BCT ISA v0.6（`TLA.ADD3`、幅つき `TLA.DETP`/`DETN`、版の検査）**（`tjsvm`/`tjsas`/`tjsdis`/`sgtcc`、テスト 289/289、ASM 6本、C99 18本） |
 | `tjs_beatos/` | **v0.2** | **`TJSBEATOS` RTOS カーネル＋MCULINK クライアント**（56/56 PASS＋TN20K HAL 警告ゼロ確認） |
-| `tjs_tn20k_soc/` | **v0.9** | **Tang Nano 20K 3t TJS SoC（1コア）＋高速 C99 実機エミュレータ（`sim/tn20k_sim.c`）＋対話型シェル（`firmware/tjssh_tn20k/`）**（`tjs_core_3t_wb` v0.8、ISA v0.6・`tb_tjs_tn20k_soc` Test 1..12・`tjsbeatos_tn20k.tjs`・`tjs_tn20k_swd.cfg`・`tjs_pack_qspi.py`・Gowin `build_tn20k.tcl`） |
+| `tjs_tn20k_soc/` | **v0.9** | **Tang Nano 20K 3t TJS SoC（1コア）＋高速 C99 実機エミュレータ（`sim/tn20k_sim.c`）＋対話型シェル（`firmware/tjssh_tn20k/`）**（`tjs_core_3t_wb` v0.8、ISA v0.6・`tb_tjs_tn20k_soc` Test 1..18・`tjsbeatos_tn20k.tjs`・`tjs_tn20k_swd.cfg`・`tjs_pack_qspi.py`・Gowin `build_tn20k.tcl`） |
 | `tjs_rp2350_mculink/` | **v0.2** | **RP2350B 22ピン MCULINK PIO ドライバ＆スタンドアロンブリッジファームウェア**（`main_rp2350_bridge.c` UF2 対応：USB-CDC＋64KB RAMDisk `TJSF`＋RTC＋GPIO_EX＋`mculink_8b.pio`） |
 | `tjs_ag32_rtl/` | **v0.1** | **AGM AG32（2,112 LUT4）向け AHB-Lite アクセラレータ RTL**（6モジュール・~467 LUT4・自己検証TB・C99ドライバ） |
 

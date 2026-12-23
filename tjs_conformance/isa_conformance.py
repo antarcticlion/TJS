@@ -316,6 +316,33 @@ def build_cases():
     f_body = S(A) + I("RET")
     add("CALL/RET", I("CALL", len(S(B)) + 1) + S(B) + H + f_body, [A, B], ops=["CALL", "RET"])
     add("RET 最上位は停止", S(A) + I("RET") + S(B), [A], ops=["RET"])
+    # 呼び出し先が ENTER や CALL を使っても、戻った後は元の局所変数が見える
+    def fn(*bodies):                            # 主処理の後に関数を並べる。("c", i) は関数 i の呼び出し
+        size = lambda body: sum(2 if type(x) is tuple else len(x) for x in body)
+        at = [sum(size(b_) for b_ in bodies[:i]) for i in range(len(bodies))]
+        out = b""
+        for b_ in bodies:
+            for x in b_:
+                out += I("CALL", at[x[1]] - (len(out) + 2)) if type(x) is tuple else x
+        assert len(out) == sum(map(size, bodies))
+        return out
+    leaf = [I("ENTER", 2) + S(B) + I("STORE.L", 0) + I("LEAVE") + I("RET")]
+    use = [I("ENTER", 2) + S(A) + I("STORE.L", 0) + S(C) + I("STORE.L", 1), ("c", 1), I("LOAD.L", 0) + I("LOAD.L", 1) + H]
+    add("呼び出しをまたぐ局所変数", fn(use, leaf), [A, C], ops=["CALL", "RET", "ENTER"])
+    add("呼び出しをまたぐ局所変数 (2 段)", fn(use, [I("ENTER", 1) + S(z(7)) + I("STORE.L", 0), ("c", 2), I("LOAD.L", 0) + I("LEAVE") + I("RET")], leaf),
+        [z(7), A, C], ops=["CALL", "RET", "ENTER"])
+    add("呼び出しをまたぐ局所変数 (続けて 2 回)", fn([use[0], ("c", 1), ("c", 1), use[2]], leaf), [A, C], ops=["CALL", "RET", "ENTER"])
+    add("呼び出しをまたぐ局所変数 (呼び出し元に ENTER なし)", fn([S(A) + I("STORE.L", 0), ("c", 1), I("LOAD.L", 0) + H], leaf), [A],
+        ops=["STORE.L", "CALL", "RET"])
+    add("STORE.L は使った範囲を確保する", S(A) + I("STORE.L", 3) + I("ENTER", 1) + S(B) + I("STORE.L", 0) + I("LOAD.L", 0) + I("LOAD.L", -1),
+        [B, A], ops=["STORE.L", "LOAD.L", "ENTER"])
+    for op, pre in (("LOAD.L", b""), ("STORE.L", S(A))):
+        add(f"{op} 範囲外 (-1)", pre + I(op, -1), trap="ILLEGAL", ops=[op])
+        for k in (31, 32, 40, 63, 1000, 265720, -265720):
+            add(f"{op} 範囲外 ({k})", pre + I(op, k), trap="ILLEGAL", targets="RS", ops=[op], group="局所変数の範囲")
+        add(f"{op} 範囲外 (基準 20 + 11)", I("ENTER", 20) + I("ENTER", 1) + pre + I(op, 11), trap="ILLEGAL", targets="RS", ops=[op], group="局所変数の範囲")
+    add("STORE.L/LOAD.L 30 番", S(A) + I("STORE.L", 30) + I("LOAD.L", 30), [A], targets="RS", ops=["STORE.L", "LOAD.L"], group="局所変数の範囲")
+    add("STORE.L 30 番の後の ENTER", S(A) + I("STORE.L", 30) + I("ENTER", 1), trap="STACK", targets="RS", ops=["STORE.L", "ENTER"], group="局所変数の範囲")
     skip = S(B)
     add("JMP", I("JMP", len(skip)) + skip + S(A), [A], ops=["JMP"])
     back = I("LIT.0") + H                        # 後方への分岐
@@ -561,6 +588,57 @@ def build_cases():
         ops=["RET.TRAP", "CTX.SET.EPC", "CTX.SET.SP", "CTX.GET.ARG"])
     add("CTX.SET.RET", bank1(S(B) + I("CTX.SET.RET") + I("RET.TRAP")), [B], targets="RS", ops=["CTX.SET.RET"])
     add("IRQ.EN", I("IRQ.EN") + S(A), [A], targets="RS", ops=["IRQ.EN"])
+    # トラップの EPC は失敗した命令の先頭（VM の RET.TRAP と同じ）。元の値も残るので、直してからやり直せる
+    def trap_case(name, trap, main, fail, handler, want, ops):  # main の後、命令 fail がトラップする。続けて S(B)、HALT
+        mainb = main + fail + S(B) + H
+        head = 6 + 2 + 6 + 2 + 6 + 2 + 2
+        at_main = CODE_BASE + head
+        add(name, L32(at_main + len(mainb)) + I("SET.TH") + L32(at_main) + I("CTX.SET.EPC") + L32(1 << 20) + I("CTX.SET.SP")
+            + I("RET.TRAP") + mainb + handler, want(at_main + len(main)), trap=TRAPS[trap], targets="RS", ops=ops, group="トラップからの復帰")
+    for n, main, fail, code_ in (("DIV", S(A) + S(0), I("DIV"), 1), ("MUL (桁数)", S(3**47) + S(3**47), I("MUL"), 2),
+                                 ("DROP", b"", I("DROP"), 3), ("TLA.NEG", S(F(1, 3)), I("TLA.NEG"), 5), ("TRAP", b"", I("TRAP", 5), 5),
+                                 ("LOAD.L", b"", I("LOAD.L", -1), 4)):
+        trap_case(f"トラップの EPC と原因: {n}", code_, main, fail, I("CTX.GET.EPC") + I("CTX.GET.CAUSE"),
+                  lambda pc, c=code_: [W(pc), W(0xF0 | c)], ["CTX.GET.EPC", "CTX.GET.CAUSE"])
+    fix = S(7) + I("CTX.SET.RET") + I("RET.TRAP")
+    trap_case("トラップの後のやり直し: DIV", 1, S(A) + S(0), I("DIV"), fix, lambda pc: [z(F(100, 7)), B], ["RET.TRAP", "CTX.SET.RET"])
+    trap_case("トラップの後のやり直し: DIVMOD", 1, S(A) + S(0), I("DIVMOD"), fix, lambda pc: [z(14), z(2), B], ["RET.TRAP", "CTX.SET.RET"])
+    # V-Heap（試験では 1 KB）を残り left バイトまで使ってから body を実行する
+    def heap_case(name, left, body, want, op):
+        big = lambda n: S(from_trits([1] * (3 * n)))                # n バイトの整数
+        n, rest = divmod(0x400 - left, 33)
+        if rest < 5:
+            n, rest = n - 1, rest + 33
+        loop = big(33) + I("DROP") + I("LIT.P1") + I("SUB") + I("DUP")
+        back_ = I("BR.NZ", -(len(loop) + 4))
+        assert len(back_) == 4 and rest <= 38
+        parts = [rest] if rest <= 33 else [5, rest - 5]     # 4 バイト以下の値は V-Heap を使わない
+        fill = S(n) + loop + back_ + I("DROP") + b"".join(big(k) + I("DROP") for k in parts)
+        add(name, fill + body, want, trap="NONE" if left >= 100 else "OOM", targets="RS", ops=[op], group="V-Heap の不足")
+    x14, y6 = z(from_trits([1, -1, 0] * 14)), z(from_trits([1, 1, 0, 0, 1, 0] * 3))
+    q_, r_ = ORACLE["DIVMOD"](x14, y6)
+    lx, ly, lq, lr = (len(bct_ugr(v)) for v in (x14, y6, q_, r_))
+    assert min(lq, lr) > 4
+    zc = z(F(3**15, 3**16 + 1), F(3**14 + 1, 3**16 + 1))
+    lz, lc = len(bct_ugr(zc)), [len(bct_int(v)) for v in zc.nid()]
+    assert min(lc) > 4
+    for n, left in (("商で不足", lx + ly + lq - 1), ("余りで不足", lx + ly + lq + lr - 1)):
+        heap_case(f"DIVMOD {n}", left, S(x14) + S(y6) + I("DIVMOD"), [x14, y6], "DIVMOD")
+    for i, n in enumerate(("1 つ目", "2 つ目", "3 つ目")):
+        heap_case(f"UNPACK {n}で不足", lz + sum(sorted(lc)[:i + 1]) - 1, S(zc) + I("UNPACK"), [zc], "UNPACK")
+    heap_case("DIVMOD ちょうど足りる", 100, S(x14) + S(y6) + I("DIVMOD"), [q_, r_], "DIVMOD")
+    heap_case("ADD で不足", lx + ly, S(x14) + S(y6) + I("ADD"), [x14, y6], "ADD")
+    add("DIVMOD 31 段目", I("LIT.P1") * 29 + S(x14) + S(y6) + I("DIVMOD"), [z(1)] * 29 + [q_, r_], targets="RS", ops=["DIVMOD"], group="スタックの上限")
+    # 終わりの印（タグ 00）がない 32bit 値や成分が 4 つ以上の値は BCT ではない
+    for v in (0x40404040, 0x41414141, 0x55555555, 0x80808080, 0x81414141, 0x01808080, 0x41418141):
+        ok = v == 0x01808080
+        for op, n in (("NEG", 1), ("ADD", 2), ("ROUND.N", 1)):
+            for pos in range(n):
+                if not ok:
+                    pre = L32(v) + S(1) if n == 2 and pos == 0 else S(1) + L32(v) if n == 2 else L32(v)
+                    add(f"{op} BCT でない 32bit 値 {v:#x}{' (NOS)' if n == 2 and pos == 0 else ''}", pre + I(op), trap="ILLEGAL", targets="RS",
+                        ops=[op], group="BCT でない 32bit 値")
+    add("NEG 32bit 値の先頭に終わりの印", L32(0x40404001) + I("NEG"), [z(-1)], targets="RS", ops=["NEG"], group="BCT でない 32bit 値")
     for v in (0, 1, 0x12345678, 0xFFFFFFFF):
         add(f"LIT.W32 {v:#x}", L32(v), [W(v)], targets="RS", ops=["LIT.W32"])
     M32 = 0xFFFFFFFF

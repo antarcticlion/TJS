@@ -85,7 +85,7 @@ module tjs_tn20k_soc_top #(
     wire [5:0]  s_stb;
 
     wire [31:0] s0_dat, s1_dat, s2_dat, s3_dat, s4_dat;
-    wire        s0_ack, s1_ack, s2_ack, s3_ack, s4_ack;
+    wire        s0_ack, s1_ack, s2_ack, s3_ack, s4_ack, s4_err;
 
     // ---- Core Control, Debug & Interrupt Wires ----
     wire        c0_run, c0_sw_rst;
@@ -173,12 +173,12 @@ module tjs_tn20k_soc_top #(
         .s1_dat_i(s1_dat), .s1_ack_i(s1_ack), .s1_err_i(1'b0),
         .s2_dat_i(s2_dat), .s2_ack_i(s2_ack), .s2_err_i(1'b0),
         .s3_dat_i(s3_dat), .s3_ack_i(s3_ack), .s3_err_i(1'b0),
-        .s4_dat_i(s4_dat), .s4_ack_i(s4_ack), .s4_err_i(1'b0),
+        .s4_dat_i(s4_dat), .s4_ack_i(s4_ack), .s4_err_i(s4_err),
         .s5_dat_i(32'd0),  .s5_ack_i(s_stb[5]), .s5_err_i(1'b0)
     );
 
     // ---- 3. Memory Slaves (S0=BootROM 4KB, S1=Shared Fast SRAM 28KB, S2=8MB 32-bit SDRAM) ----
-    tjs_wb_sram #(.ADDR_W(10), .READ_ONLY(0), .INIT_HEX(BOOTROM_HEX)) u_bootrom (
+    tjs_wb_sram #(.ADDR_W(10), .READ_ONLY(1), .INIT_HEX(BOOTROM_HEX)) u_bootrom (
         .clk(sys_clk), .rst_n(rst_n),
         .wb_adr_i(s_adr), .wb_dat_i(s_dat), .wb_dat_o(s0_dat),
         .wb_sel_i(s_sel), .wb_we_i(s_we), .wb_stb_i(s_stb[0]), .wb_cyc_i(s_cyc), .wb_ack_o(s0_ack)
@@ -222,15 +222,18 @@ module tjs_tn20k_soc_top #(
 
     // ---- 4. Peripheral Sub-Decoder (S4: 0x4000_0000..0x4000_FFFF, 4KB per slot P0..P8) ----
     wire [3:0] p_slot = s_adr[15:12];
-    wire p_stb_p0 = s_stb[4] && (p_slot == 4'h0);
-    wire p_stb_p1 = s_stb[4] && (p_slot == 4'h1);
-    wire p_stb_p2 = s_stb[4] && (p_slot == 4'h2);
-    wire p_stb_p3 = s_stb[4] && (p_slot == 4'h3);
-    wire p_stb_p4 = s_stb[4] && (p_slot == 4'h4);
-    wire p_stb_p5 = s_stb[4] && (p_slot == 4'h5);
-    wire p_stb_p6 = s_stb[4] && (p_slot == 4'h6);
-    wire p_stb_p7 = s_stb[4] && (p_slot == 4'h7);
-    wire p_stb_p8 = s_stb[4] && (p_slot == 4'h8);
+    // No device behind P9..PF or beyond 64 KB: answer with a bus error, or the master waits forever
+    wire p_ok_w    = s_stb[4] && (p_slot <= 4'h8) && (s_adr[27:16] == 12'd0);
+    assign s4_err  = s_stb[4] && !p_ok_w;
+    wire p_stb_p0 = p_ok_w && (p_slot == 4'h0);
+    wire p_stb_p1 = p_ok_w && (p_slot == 4'h1);
+    wire p_stb_p2 = p_ok_w && (p_slot == 4'h2);
+    wire p_stb_p3 = p_ok_w && (p_slot == 4'h3);
+    wire p_stb_p4 = p_ok_w && (p_slot == 4'h4);
+    wire p_stb_p5 = p_ok_w && (p_slot == 4'h5);
+    wire p_stb_p6 = p_ok_w && (p_slot == 4'h6);
+    wire p_stb_p7 = p_ok_w && (p_slot == 4'h7);
+    wire p_stb_p8 = p_ok_w && (p_slot == 4'h8);
 
     wire [31:0] p0_dat, p1_dat, p2_dat, p3_dat, p4_dat, p5_dat, p6_dat, p7_dat, p8_dat;
     wire        p0_ack, p1_ack, p2_ack, p3_ack, p4_ack, p5_ack, p6_ack, p7_ack, p8_ack;

@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
         TjsHwCore *c = &s.core;
         core_reset_state(c, 0x10000000u, true);
         c->vheap_base = c->vheap_top = 0x20001000u;
-        c->vheap_limit = c->vheap_base + 0x4000u; /* VHEAP_SIZE in tb_core_batch.v */
+        c->vheap_limit = c->vheap_base + 0x400u; /* VHEAP_SIZE in tb_core_batch.v */
         for (int i = 0; i < 20000 && !c->halted; i++) core_step(&s, c);
         printf("C %u %d %u %u\n", idx, c->halted ? 1 : 0, c->last_trap, c->sp & 31u);
         for (uint8_t i = 0; i < (c->sp & 31u); i++) {

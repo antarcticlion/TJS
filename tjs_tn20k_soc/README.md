@@ -38,19 +38,19 @@
   - `build_bootrom.py`：TJS 4 KB BootROM アセンブラ＆両経路自己検証シミュレータ
   - `bootrom.hex` / `bootrom.lst`：**718 バイト BootROM**（QSPI `0x3010_0000` `"TJS0"` 自動検出→ISA v0.6 の版検査（合わなければ `VER?` を表示して UART ローダへ）→DMA-L Ch0→SDRAM ロード、および S2 押下／Flash 空時の UART0 `'TJ'` バイナリローダ）
 - `tools/tjs_uart_boot.py`：ホスト PC から BL616 USB-UART 経由で `.tjs`／生バイナリを転送・実行するアップローダ
-- `rtl/core/`：3t 演算器（5 モジュール。`tjs_trit_shifter.v` は v0.8 からコアでは使わず、シフトはコア内のストリームエンジンが処理）＋ `tjs_bignum_160.v`＋ `tjs_ucode_rom_dp.v`（597 語・共有 True Dual-Port 2 BSRAM）＋ `tjs_core_3t_wb.v`（v0.8：ISA v0.6 の全命令、未定義符号の `TRAP_ILLEGAL`、スタックの不足・超過（1 バンク 31 段）の `TRAP_STACK`、除算の事前約分、自動丸め。回路の増加量は【未測定】＋v0.5：8バンク二重スタックHWコンテキスト切替＋`OP_SYS`＋`CTX.GET/SET`＋`W32.XOR/SHL/SHR`＋v0.4：64bit `TjsDesc`・V-Heap 48t UGR・`JMP.IND`/`CALL.IND`・`LOAD.B`/`STORE.B`・多バイト BCT 分岐・`W32.*`）
+- `rtl/core/`：3t 演算器（5 モジュール。`tjs_trit_shifter.v` は v0.8 からコアでは使わず、シフトはコア内のストリームエンジンが処理）＋ `tjs_bignum_160.v`＋ `tjs_ucode_rom_dp.v`（604 語・共有 True Dual-Port 2 BSRAM）＋ `tjs_core_3t_wb.v`（v0.8：ISA v0.6 の全命令、未定義符号の `TRAP_ILLEGAL`、スタックの不足・超過（1 バンク 31 段）の `TRAP_STACK`、除算の事前約分、自動丸め。回路の増加量は【未測定】＋v0.5：8バンク二重スタックHWコンテキスト切替＋`OP_SYS`＋`CTX.GET/SET`＋`W32.XOR/SHL/SHR`＋v0.4：64bit `TjsDesc`・V-Heap 48t UGR・`JMP.IND`/`CALL.IND`・`LOAD.B`/`STORE.B`・多バイト BCT 分岐・`W32.*`）
 - `rtl/soc/`：
   - `tjs_tn20k_board_top.v`（**Gowin EDA 実機合成トップ**：rPLL・IOBUF・GW2AR-18 内蔵 SDRAM マジックポート接続）
   - `tjs_tn20k_clk_rst.v`（27→54 MHz `rPLL`［VCO=864 MHz］＋180°位相 `O_sdram_clk`＋リセット同期）
   - `tjs_wb_sdram_32b.v`（**オープンソース合成可能 64Mbit 32bit 内蔵 SDRAM Wishbone B4 コントローラ**、CL=2・Auto-Precharge・14.4µs リフレッシュ）
   - `tjs_tn20k_soc_top.v`, `tjs_wb_xbar.v`, `tjs_wb_smp_ipc.v`, `tjs_wb_intc.v`, `tjs_wb_dmal_16ch.v`, `tjs_wb_mculink.v`, `tjs_wb_uart.v`, `tjs_wb_gpio.v`, `tjs_wb_qspi.v`, `tjs_wb_swd_bridge.v`, `tjs_wb_sram.v`
 - `gowin/`：`tang_nano_20k.cst`（51 ピン 1 対 1 検証済）, `tang_nano_20k.sdc`, `build_tn20k.tcl`（`gw_sh` 一発合成スクリプト）
-- `tb/`：`sdram_32b_model.v`（32bit SDRAM チップモデル）, `tb_tjs_tn20k_soc.v`（Test 1〜12、39項目）, `tb_tjs_tn20k_boot.v`（BootROM QSPI→DMA-L→SDRAM→自動起動 End-to-End 検証）
+- `tb/`：`sdram_32b_model.v`（32bit SDRAM チップモデル）, `tb_tjs_tn20k_soc.v`（Test 1〜18、59項目）, `tb_tjs_tn20k_boot.v`（BootROM QSPI→DMA-L→SDRAM→自動起動 End-to-End 検証）
 
 ## シミュレーション＆実機ビルド手順
 
 ```sh
-# 1. SoC 全機能＋実 32bit SDRAM コントローラ＋V-Heap UGR 検証 (Test 1..12)
+# 1. SoC 全機能＋実 32bit SDRAM コントローラ＋V-Heap UGR 検証 (Test 1..18)
 iverilog -g2001 -Wall -o sim_tn20k rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_soc.v
 vvp sim_tn20k
 
