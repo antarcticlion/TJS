@@ -1,10 +1,10 @@
 # 三進と二進の比較実験
 
-同じ TJS の VM（`../tjs_sgx/src/tjs_vm.c`）、同じ有理数の手順（`tjs_ugr.c`）、同じコンパイラと課題プログラムを使い、**数値の格納形式と整数演算だけ**を替えて測る。出荷用のソースは、この実験のためには変更しない。
+同じ TJS の VM（`tjs_vm.c`）、同じ有理数の手順（`tjs_ugr.c`）、同じコンパイラと課題プログラムを使い、**数値の格納形式と整数演算だけ**を替えて測る。VM などのソースは、測定したコミット `5685661` のものを `build.py` が git から取り出して使う。その後の出荷版は T20 を内部に採用したため、作業中のソースは使わない。
 
 | 版 | 格納形式 | 整数演算 | 目的 |
 | :-- | :--- | :--- | :--- |
-| T | 現行 BCT（1B＝2bitタグ＋3トリット） | 出荷版 `tjs_bct.c` | 基準 |
+| T | BCT（1B＝2bitタグ＋3トリット） | 測定時の出荷版 `tjs_bct.c` | 基準 |
 | B1 | 1B＝2bitタグ＋二進6bit（2の補数） | T と同じバイト単位の手順 | 基数だけの差 |
 | T20 | 32bit語＝平衡三進20桁（±(3^20−1)/2） | 32bit語の筆算、除算は Knuth D | 計算単位の差を除いた三進 |
 | B2 | 32bit語の二進（符号＋絶対値） | 除算と GCD は T20 と同じソース | 実用的な二進 |
@@ -45,6 +45,7 @@ python3 measure.py BUILD results profile     # サイズ、ヒープ、GC、時�
 python3 rounding_equal_bytes.py              # 合計バイト数を揃えた丸めの比較（計算）
 python3 synth.py YOSYS_SITE OUT              # rtl/ の合成（yowasp-yosys）
 python3 report_tables.py                     # results/ から報告書用の表を出力
+python3 compare_vms.py 旧tjsvm 新tjsvm 9 *.tjs # 出荷版 VM の新旧の時間。結果は results/shipped_vm_t20.txt
 ```
 
 測定前の予想は `PREDICTIONS.md`、結果は `../docs/TJS_Radix_Comparison_Report.md`。

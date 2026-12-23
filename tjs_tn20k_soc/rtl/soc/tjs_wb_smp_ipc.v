@@ -1,5 +1,7 @@
 // =============================================================================
-// tjs_wb_smp_ipc.v — SMP IPC, Beat Timers, Doorbell, SSRAM Mailbox, HW Spinlock
+// tjs_wb_smp_ipc.v — IPC, Beat Timer, Doorbells, SSRAM Mailboxes, HW Spinlock
+// One core: the registers of a second core (0x00C, 0x020, 0x024 and its bits in 0x008 and 0x028) read 0 and
+// ignore writes. Both doorbells and both mailboxes remain, for tasks and for the SWD host.
 // Base Address: 0x4000_0000 (Peripheral Slot P0)
 // =============================================================================
 `timescale 1ns/1ps
@@ -20,16 +22,11 @@ module tjs_wb_smp_ipc (
 
     // Core Control Outputs
     output reg         core0_run_o,
-    output reg         core1_run_o,
     output reg         core0_sw_rst_o,
-    output reg         core1_sw_rst_o,
-    output reg  [31:0] core1_boot_pc_o,
 
-    // Interrupt Outputs to SMP INTC
+    // Interrupt Outputs to INTC
     output wire        irq_beat0_o,
-    output wire        irq_beat1_o,
     output wire        irq_sw_pend0_o,
-    output wire        irq_sw_pend1_o,
     output wire        irq_dbell0_o,
     output wire        irq_dbell1_o,
     output wire        irq_mbox_1to0_o,
@@ -38,13 +35,10 @@ module tjs_wb_smp_ipc (
     wire wb_req = wb_cyc_i & wb_stb_i & (~wb_ack_o);
     wire [9:0] woff = wb_adr_i[11:2];
 
-    // ---- 64-bit Global Beat Counter & Per-Core Beat Timers ----
+    // ---- 64-bit Global Beat Counter & Beat Timer ----
     reg [63:0] mtime_r;
     reg [31:0] beat_cmp0_r, beat_rel0_r;
-    reg [31:0] beat_cmp1_r, beat_rel1_r;
-    reg        beat_en0_r, beat_en1_r;
-    reg        beat_pend0_r, beat_pend1_r;
-    reg        sw_pend0_r, sw_pend1_r;
+    reg        beat_en0_r, beat_pend0_r, sw_pend0_r;
 
     // ---- Doorbells (8-bit W1S / W1C) ----
     reg [7:0]  dbell0_r, dbell1_r;
@@ -71,9 +65,7 @@ module tjs_wb_smp_ipc (
 
     // IRQ assignments
     assign irq_beat0_o     = beat_pend0_r;
-    assign irq_beat1_o     = beat_pend1_r;
     assign irq_sw_pend0_o  = sw_pend0_r;
-    assign irq_sw_pend1_o  = sw_pend1_r;
     assign irq_dbell0_o    = |dbell0_r;
     assign irq_dbell1_o    = |dbell1_r;
     assign irq_mbox_0to1_o = mb_irq01_en & (~mb01_empty);
@@ -85,16 +77,12 @@ module tjs_wb_smp_ipc (
             wb_ack_o        <= 1'b0;
             wb_dat_o        <= 32'd0;
             core0_run_o     <= 1'b1; // Core 0 boots immediately
-            core1_run_o     <= 1'b0; // Core 1 held until released by Core 0
             core0_sw_rst_o  <= 1'b0;
-            core1_sw_rst_o  <= 1'b0;
-            core1_boot_pc_o <= 32'h1000_0000;
             mtime_r         <= 64'd0;
             beat_cmp0_r     <= 32'hFFFF_FFFF; beat_rel0_r <= 32'd54000; // 1ms @ 54MHz
-            beat_cmp1_r     <= 32'hFFFF_FFFF; beat_rel1_r <= 32'd54000;
-            beat_en0_r      <= 1'b0; beat_en1_r <= 1'b0;
-            beat_pend0_r    <= 1'b0; beat_pend1_r <= 1'b0;
-            sw_pend0_r      <= 1'b0; sw_pend1_r <= 1'b0;
+            beat_en0_r      <= 1'b0;
+            beat_pend0_r    <= 1'b0;
+            sw_pend0_r      <= 1'b0;
             dbell0_r        <= 8'd0; dbell1_r <= 8'd0;
             mb01_wr_ptr     <= 5'd0; mb01_rd_ptr <= 5'd0;
             mb10_wr_ptr     <= 5'd0; mb10_rd_ptr <= 5'd0;
@@ -106,17 +94,12 @@ module tjs_wb_smp_ipc (
         end else begin
             wb_ack_o       <= wb_req;
             core0_sw_rst_o <= 1'b0;
-            core1_sw_rst_o <= 1'b0;
 
             // Global Beat Counter & Auto-Reload Compare
             mtime_r <= mtime_r + 64'd1;
             if (beat_en0_r && (mtime_r[31:0] == beat_cmp0_r)) begin
                 beat_pend0_r <= 1'b1;
                 if (beat_rel0_r != 32'd0) beat_cmp0_r <= mtime_r[31:0] + beat_rel0_r;
-            end
-            if (beat_en1_r && (mtime_r[31:0] == beat_cmp1_r)) begin
-                beat_pend1_r <= 1'b1;
-                if (beat_rel1_r != 32'd0) beat_cmp1_r <= mtime_r[31:0] + beat_rel1_r;
             end
 
             if (wb_req) begin
@@ -133,26 +116,17 @@ module tjs_wb_smp_ipc (
                         case (woff)
                             10'h002: begin
                                 core0_run_o    <= wb_dat_i[0];
-                                core1_run_o    <= wb_dat_i[1];
                                 core0_sw_rst_o <= wb_dat_i[8];
-                                core1_sw_rst_o <= wb_dat_i[9];
                             end
-                            10'h003: core1_boot_pc_o <= wb_dat_i;
                             10'h004: mtime_r[31:0]   <= wb_dat_i;
                             10'h005: mtime_r[63:32]  <= wb_dat_i;
                             10'h006: beat_cmp0_r     <= wb_dat_i;
                             10'h007: beat_rel0_r     <= wb_dat_i;
-                            10'h008: beat_cmp1_r     <= wb_dat_i;
-                            10'h009: beat_rel1_r     <= wb_dat_i;
                             10'h00A: begin
                                 beat_en0_r <= wb_dat_i[0];
-                                beat_en1_r <= wb_dat_i[1];
                                 if (wb_dat_i[8])  beat_pend0_r <= 1'b0;
-                                if (wb_dat_i[9])  beat_pend1_r <= 1'b0;
                                 if (wb_dat_i[16]) sw_pend0_r   <= 1'b1;
-                                if (wb_dat_i[17]) sw_pend1_r   <= 1'b1;
                                 if (wb_dat_i[24]) sw_pend0_r   <= 1'b0;
-                                if (wb_dat_i[25]) sw_pend1_r   <= 1'b0;
                             end
                             10'h00C: dbell0_r <= dbell0_r & ~wb_dat_i[7:0]; // W1C
                             10'h00D: dbell0_r <= dbell0_r |  wb_dat_i[7:0]; // W1S
@@ -194,16 +168,12 @@ module tjs_wb_smp_ipc (
                         case (woff)
                             10'h000: wb_dat_o <= {30'd0, master_id_i};
                             10'h001: wb_dat_o <= 32'h544A_2001;
-                            10'h002: wb_dat_o <= {30'd0, core1_run_o, core0_run_o};
-                            10'h003: wb_dat_o <= core1_boot_pc_o;
+                            10'h002: wb_dat_o <= {31'd0, core0_run_o};
                             10'h004: wb_dat_o <= mtime_r[31:0];
                             10'h005: wb_dat_o <= mtime_r[63:32];
                             10'h006: wb_dat_o <= beat_cmp0_r;
                             10'h007: wb_dat_o <= beat_rel0_r;
-                            10'h008: wb_dat_o <= beat_cmp1_r;
-                            10'h009: wb_dat_o <= beat_rel1_r;
-                            10'h00A: wb_dat_o <= {14'd0, sw_pend1_r, sw_pend0_r, 6'd0,
-                                                  beat_pend1_r, beat_pend0_r, 6'd0, beat_en1_r, beat_en0_r};
+                            10'h00A: wb_dat_o <= {15'd0, sw_pend0_r, 7'd0, beat_pend0_r, 7'd0, beat_en0_r};
                             10'h00C: wb_dat_o <= {24'd0, dbell0_r};
                             10'h00E: wb_dat_o <= {24'd0, dbell1_r};
                             10'h010: begin

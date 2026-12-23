@@ -1,6 +1,6 @@
 # TJS for sgnano v0.9 (VM + tjsas + tjsdis + sgtcc C99 Compiler)
 
-**TJS (Trenary Junction Streamer)** の全ツールチェーン（`tjsvm.sgx` / `tjsas.sgx` / `tjsdis.sgx` / **`sgtcc.sgx`**）統合パッケージです。
+**TJS (Ternary Junction Streamer)** の全ツールチェーン（`tjsvm.sgx` / `tjsas.sgx` / `tjsdis.sgx` / **`sgtcc.sgx`**）統合パッケージです。
 Phase 4 として **C99 トレナリ拡張コンパイラ `sgtcc` v0.1** と、VM 命令 **`IDIV` / `IREM`**（C99 0方向切り捨て整数除算・剰余）を追加しました。
 
 ## 生成される SGX バイナリ（4 本）

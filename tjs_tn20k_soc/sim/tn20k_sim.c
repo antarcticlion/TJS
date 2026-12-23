@@ -1,12 +1,12 @@
 /*
- * tn20k_sim.c — Fast Hardware-Register-Accurate Tang Nano 20K Dual-Core TJS SMP SoC Emulator
+ * tn20k_sim.c — Fast Hardware-Register-Accurate Tang Nano 20K TJS SoC Emulator (one core)
  * Models the exact Wishbone B4 SoC (tjs_tn20k_soc v0.8 / Core v0.8 / Pure-BCT ISA v0.6):
  *   - 0x0000_0000 : 4 KB BootROM (loaded verbatim from bootrom/bootrom.hex)
  *   - 0x1000_0000 : 32 KB Shared Fast SRAM
  *   - 0x2000_0000 : 8 MB SDRAM
  *   - 0x3000_0000 : 8 MB QSPI NOR Flash XIP (User partition @ 0x3010_0000)
- *   - 0x4000_0000 : P0 SMP IPC (MTIME, Beat0/1, Doorbell0/1, 64b Mailbox01/10, 16x Spinlock)
- *   - 0x4000_1000 : P1 SMP INTC (32 IRQs, per-core ENABLE & CLAIM/COMPLETE)
+ *   - 0x4000_0000 : P0 IPC (MTIME, Beat0, Doorbell0/1, 64b Mailbox01/10, 16x Spinlock)
+ *   - 0x4000_1000 : P1 INTC (32 IRQs, ENABLE & CLAIM/COMPLETE)
  *   - 0x4000_2000 : P2 DMA-L 16ch (linear & BCT TAG_END copy)
  *   - 0x4000_3000 : P3 22-Pin MCULINK (wired live to in-process RP2350B Bridge Server!)
  *   - 0x4000_4000 : P4 UART0 (BL616 USB-UART: interactive TTY or scripted --rx / --uart-tjs)
@@ -40,7 +40,6 @@ typedef struct {
 } HwDesc;
 
 typedef struct {
-    int      cid;
     bool     run_en;
     bool     halted;
     uint32_t pc;
@@ -75,15 +74,15 @@ typedef struct {
 
 typedef struct {
     uint8_t   *bootrom, *sram, *sdram, *qspi;
-    TjsHwCore  core[2];
-    uint32_t   core_ctrl, core1_boot_pc;
+    TjsHwCore  core;
+    uint32_t   core_ctrl;
     uint64_t   mtime;
-    uint32_t   beat_cmp[2], beat_rel[2];
-    bool       beat_en[2], beat_pend[2];
+    uint32_t   beat_cmp, beat_rel;
+    bool       beat_en, beat_pend;
     uint8_t    dbell[2];
     Mailbox64  mb01, mb10;
     uint8_t    spinlock[16];
-    uint32_t   intc_en[2], intc_in_svc;
+    uint32_t   intc_en, intc_in_svc;
     DmaCh      dma[16];
     uint32_t   ml_ctrl;
     uint8_t    ml_rx_fifo[2048];
@@ -165,8 +164,7 @@ static inline void wr_le32(uint8_t *p, uint32_t v) {
 
 static uint32_t soc_raw_irq_vec(const Tn20kSoc *s) {
     uint32_t v = 0;
-    if (s->beat_pend[0]) v |= (1u << 0);
-    if (s->beat_pend[1]) v |= (1u << 1);
+    if (s->beat_pend) v |= (1u << 0);
     if (s->dbell[0])     v |= (1u << 4);
     if (s->dbell[1])     v |= (1u << 5);
     return v & ~s->intc_in_svc;
@@ -201,7 +199,7 @@ static void soc_exec_dma(Tn20kSoc *s, int ch) {
     d->src = src; d->dst = dst; d->cnt = 0; d->ctrl &= ~1u;
 }
 
-static uint32_t soc_rd32(Tn20kSoc *s, int cid, uint32_t addr) {
+static uint32_t soc_rd32(Tn20kSoc *s, uint32_t addr) {
     addr &= ~3u;
     if (addr < SIM_BOOTROM_SIZE) return rd_le32(s->bootrom + addr);
     if (addr >= 0x10000000u && addr + 4u <= 0x10000000u + SIM_SRAM_SIZE)  return rd_le32(s->sram + (addr - 0x10000000u));
@@ -217,18 +215,14 @@ static uint32_t soc_rd32(Tn20kSoc *s, int cid, uint32_t addr) {
             return old;
         }
         switch (off) {
-            case 0x00u: return (uint32_t)cid;
+            case 0x00u: return 0u; /* CORE_ID: the core is master 0 */
             case 0x04u: return 0x544A0520u;
             case 0x08u: return s->core_ctrl;
-            case 0x0Cu: return s->core1_boot_pc;
             case 0x10u: return (uint32_t)(s->mtime & 0xFFFFFFFFu);
             case 0x14u: return (uint32_t)(s->mtime >> 32);
-            case 0x18u: return s->beat_cmp[0];
-            case 0x1Cu: return s->beat_rel[0];
-            case 0x20u: return s->beat_cmp[1];
-            case 0x24u: return s->beat_rel[1];
-            case 0x28u: return (s->beat_en[0]?1u:0u) | (s->beat_en[1]?2u:0u) |
-                               (s->beat_pend[0]?(1u<<8):0u) | (s->beat_pend[1]?(1u<<9):0u);
+            case 0x18u: return s->beat_cmp;
+            case 0x1Cu: return s->beat_rel;
+            case 0x28u: return (s->beat_en ? 1u : 0u) | (s->beat_pend ? (1u << 8) : 0u);
             case 0x30u: return s->dbell[0];
             case 0x38u: return s->dbell[1];
             case 0x40u: s->mb01.rd_latch = (s->mb01.cnt > 0) ? s->mb01.buf[s->mb01.rptr] : 0ULL; return (uint32_t)(s->mb01.rd_latch & 0xFFFFFFFFu);
@@ -242,11 +236,9 @@ static uint32_t soc_rd32(Tn20kSoc *s, int cid, uint32_t addr) {
     if ((addr & 0xFFFFF000u) == 0x40001000u) {
         uint32_t off = addr & 0xFFFu;
         if (off == 0x00u) return soc_raw_irq_vec(s);
-        if (off == 0x04u) return s->intc_en[0];
-        if (off == 0x08u) return s->intc_en[1];
-        if (off == 0x14u || off == 0x18u) {
-            int ic = (off == 0x14u) ? 0 : 1;
-            uint32_t cand = soc_raw_irq_vec(s) & s->intc_en[ic];
+        if (off == 0x04u) return s->intc_en;
+        if (off == 0x14u) {
+            uint32_t cand = soc_raw_irq_vec(s) & s->intc_en;
             for (int i = 31; i >= 0; i--) {
                 if (cand & (1u << i)) { s->intc_in_svc |= (1u << i); return (uint32_t)i; }
             }
@@ -304,16 +296,15 @@ static uint32_t soc_rd32(Tn20kSoc *s, int cid, uint32_t addr) {
     return 0u;
 }
 
-static void core_reset_state(TjsHwCore *c, int cid, uint32_t start_pc, bool run_en) {
+static void core_reset_state(TjsHwCore *c, uint32_t start_pc, bool run_en) {
     memset(c, 0, sizeof(*c));
-    c->cid = cid; c->pc = start_pc; c->run_en = run_en;
+    c->pc = start_pc; c->run_en = run_en;
     c->alu_lim = 16u; c->ovf_pol = -1;
-    c->vheap_base = (cid == 0) ? 0x20100000u : 0x20200000u;
+    c->vheap_base = 0x20100000u;
     c->vheap_top = c->vheap_base; c->vheap_limit = c->vheap_base + 0x00080000u;
 }
 
-static void soc_wr32(Tn20kSoc *s, int cid, uint32_t addr, uint32_t val) {
-    (void)cid;
+static void soc_wr32(Tn20kSoc *s, uint32_t addr, uint32_t val) {
     addr &= ~3u;
     if (addr >= 0x10000000u && addr + 4u <= 0x10000000u + SIM_SRAM_SIZE)  { wr_le32(s->sram + (addr - 0x10000000u), val); return; }
     if (addr >= 0x20000000u && addr + 4u <= 0x20000000u + SIM_SDRAM_SIZE) { wr_le32(s->sdram + (addr - 0x20000000u), val); return; }
@@ -326,20 +317,14 @@ static void soc_wr32(Tn20kSoc *s, int cid, uint32_t addr, uint32_t val) {
         }
         switch (off) {
             case 0x08u:
-                s->core_ctrl = val & 3u;
-                s->core[0].run_en = (val & 1u) != 0u;
-                if (val & (1u << 9)) core_reset_state(&s->core[1], 1, s->core1_boot_pc, (val & 2u) != 0u);
-                else                 s->core[1].run_en = (val & 2u) != 0u;
+                s->core_ctrl = val & 1u;
+                s->core.run_en = (val & 1u) != 0u;
                 break;
-            case 0x0Cu: s->core1_boot_pc = val; break;
-            case 0x18u: s->beat_cmp[0] = val; break;
-            case 0x1Cu: s->beat_rel[0] = val; break;
-            case 0x20u: s->beat_cmp[1] = val; break;
-            case 0x24u: s->beat_rel[1] = val; break;
+            case 0x18u: s->beat_cmp = val; break;
+            case 0x1Cu: s->beat_rel = val; break;
             case 0x28u:
-                s->beat_en[0] = (val & 1u) != 0u; s->beat_en[1] = (val & 2u) != 0u;
-                if (val & (1u << 8)) s->beat_pend[0] = false;
-                if (val & (1u << 9)) s->beat_pend[1] = false;
+                s->beat_en = (val & 1u) != 0u;
+                if (val & (1u << 8)) s->beat_pend = false;
                 break;
             case 0x30u: s->dbell[0] &= (uint8_t)(~(val & 0xFFu)); break;
             case 0x34u: s->dbell[0] |= (uint8_t)(val & 0xFFu); break;
@@ -365,9 +350,8 @@ static void soc_wr32(Tn20kSoc *s, int cid, uint32_t addr, uint32_t val) {
     }
     if ((addr & 0xFFFFF000u) == 0x40001000u) {
         uint32_t off = addr & 0xFFFu;
-        if (off == 0x04u) s->intc_en[0] = val;
-        else if (off == 0x08u) s->intc_en[1] = val;
-        else if (off == 0x14u || off == 0x18u) s->intc_in_svc &= ~(1u << (val & 31u));
+        if (off == 0x04u) s->intc_en = val;
+        else if (off == 0x14u) s->intc_in_svc &= ~(1u << (val & 31u));
         return;
     }
     if ((addr & 0xFFFFF000u) == 0x40002000u) {
@@ -701,7 +685,7 @@ static void exec_ugr_op(Tn20kSoc *s, TjsHwCore *c, uint8_t op0, uint8_t op1, int
 
 static void core_step(Tn20kSoc *s, TjsHwCore *c) {
     if (!c->run_en || c->halted) return;
-    if (c->irq_en && c->trap_vec != 0u && ((soc_raw_irq_vec(s) & s->intc_en[c->cid]) != 0u)) {
+    if (c->irq_en && c->trap_vec != 0u && ((soc_raw_irq_vec(s) & s->intc_en) != 0u)) {
         core_enter_trap(c, 0x80u);
         return;
     }
@@ -722,7 +706,7 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
         for (int i = 0; i < nimm; i++) if (!fetch_bct_imm(s, c, &im[i])) { pops = -1; break; }
     }
     if (pops < 0) {
-        fprintf(stderr, "[tn20k_sim] Core %d illegal op 0x%02X 0x%02X @ 0x%08X\n", c->cid, op0, op1, op_pc);
+        fprintf(stderr, "[tn20k_sim] illegal op 0x%02X 0x%02X @ 0x%08X\n", op0, op1, op_pc);
         core_raise(c, TRAP_ILLEGAL);
         return;
     }
@@ -773,11 +757,11 @@ static void core_step(Tn20kSoc *s, TjsHwCore *c) {
         case 0x44u: case 0x45u:
             if (op1 == 0x18u) {
                 HwDesc a = ds_pop(c);
-                ds_push(c, mk_w32_desc((op0 == 0x45u) ? (uint32_t)soc_rd8(s, a.vptr) : soc_rd32(s, c->cid, a.vptr)));
+                ds_push(c, mk_w32_desc((op0 == 0x45u) ? (uint32_t)soc_rd8(s, a.vptr) : soc_rd32(s, a.vptr)));
             } else {
                 HwDesc a = ds_pop(c), v = ds_pop(c);
                 if (op0 == 0x45u) soc_wr8(s, a.vptr, (uint8_t)(v.vptr & 0xFFu));
-                else              soc_wr32(s, c->cid, a.vptr, v.vptr);
+                else              soc_wr32(s, a.vptr, v.vptr);
             }
             return;
         case 0x4Au: {
@@ -957,27 +941,26 @@ int main(int argc, char **argv) {
     }
     rp_init(&s->rp);
     s->core_ctrl = 1u;
-    core_reset_state(&s->core[0], 0, 0x00000000u, true);
-    core_reset_state(&s->core[1], 1, 0x00000000u, false);
+    core_reset_state(&s->core, 0x00000000u, true);
     s->uart0_echo_stdout = !quiet;
     s->uart0_live_stdin  = interactive;
 
     if (qspi_tjs) {
         size_t sz = 0; uint8_t *blob = read_file_all(qspi_tjs, &sz);
-        if (!blob || sz > SIM_QSPI_SIZE - SIM_QSPI_USER) { fprintf(stderr, "tn20k_sim: failed QSPI '%s'\n", qspi_tjs); return 1; }
+        if (!blob || sz < 256u || sz > SIM_QSPI_SIZE - SIM_QSPI_USER) { fprintf(stderr, "tn20k_sim: failed QSPI '%s'\n", qspi_tjs); return 1; }
+        if (rd_le32(blob + 0x70u) != 0u) { fprintf(stderr, "tn20k_sim: '%s' needs a second core, but this SoC has one\n", qspi_tjs); return 1; }
         memcpy(s->qspi + SIM_QSPI_USER, blob, sz); free(blob);
     }
     if (uart_tjs) {
         size_t sz = 0; uint8_t *blob = read_file_all(uart_tjs, &sz);
         if (!blob || sz < 256u || memcmp(blob, "TJS0", 4) != 0) { fprintf(stderr, "tn20k_sim: invalid UART '%s'\n", uart_tjs); return 1; }
         if (blob[6] != 0u || blob[7] != 6u) { fprintf(stderr, "tn20k_sim: '%s' is for ISA v%u.%u, but this SoC runs v0.6\n", uart_tjs, blob[6], blob[7]); return 1; }
+        if (rd_le32(blob + 0x70u) != 0u) { fprintf(stderr, "tn20k_sim: '%s' needs a second core, but this SoC has one\n", uart_tjs); return 1; }
         s->gpio_in |= 0x8000u;
         uint32_t entry_off = rd_le32(blob + 0x0Cu), code_off = rd_le32(blob + 0x10u), code_sz = rd_le32(blob + 0x14u);
-        uint32_t c1_field  = rd_le32(blob + 0x70u);
-        uint32_t c1_pc     = c1_field ? ((c1_field >= 0x10000000u) ? c1_field : (0x20000000u + c1_field)) : 0u;
         uint8_t hdr[18]; hdr[0] = 'T'; hdr[1] = 'J';
         wr_le32(hdr + 2, 0x20000000u); wr_le32(hdr + 6, code_sz);
-        wr_le32(hdr + 10, 0x20000000u + entry_off); wr_le32(hdr + 14, c1_pc);
+        wr_le32(hdr + 10, 0x20000000u + entry_off); wr_le32(hdr + 14, 0u);
         uart0_queue_bytes(s, hdr, sizeof(hdr));
         uart0_queue_bytes(s, blob + code_off, code_sz);
         free(blob);
@@ -993,26 +976,22 @@ int main(int argc, char **argv) {
     for (uint64_t step = 0; step < max_steps; step++) {
         for (int k = 0; k < 16; k++) {
             s->mtime++;
-            for (int t = 0; t < 2; t++) {
-                if (s->beat_en[t] && (uint32_t)(s->mtime & 0xFFFFFFFFu) == s->beat_cmp[t]) {
-                    s->beat_pend[t] = true;
-                    if (s->beat_rel[t] != 0u) s->beat_cmp[t] = (uint32_t)((s->mtime + s->beat_rel[t]) & 0xFFFFFFFFu);
-                }
+            if (s->beat_en && (uint32_t)(s->mtime & 0xFFFFFFFFu) == s->beat_cmp) {
+                s->beat_pend = true;
+                if (s->beat_rel != 0u) s->beat_cmp = (uint32_t)((s->mtime + s->beat_rel) & 0xFFFFFFFFu);
             }
         }
-        core_step(s, &s->core[0]);
-        core_step(s, &s->core[1]);
-        if ((!s->core[0].run_en || s->core[0].halted) && (!s->core[1].run_en || s->core[1].halted)) break;
+        core_step(s, &s->core);
+        if (!s->core.run_en || s->core.halted) break;
     }
 
     if (dump_sram) {
-        fprintf(stderr, "[tn20k_sim] C0_insns=%llu (PC=0x%08X halted=%d) | C1_insns=%llu (PC=0x%08X halted=%d) | LED=0x%04X TRIT=0x%04X | RP2350_CON='%s'\n",
-                (unsigned long long)s->core[0].insn_cnt, s->core[0].pc, s->core[0].halted,
-                (unsigned long long)s->core[1].insn_cnt, s->core[1].pc, s->core[1].halted,
+        fprintf(stderr, "[tn20k_sim] insns=%llu (PC=0x%08X halted=%d) | LED=0x%04X TRIT=0x%04X | RP2350_CON='%s'\n",
+                (unsigned long long)s->core.insn_cnt, s->core.pc, s->core.halted,
                 s->gpio_out, s->gpio_trit_out, s->rp.con_log);
         fprintf(stderr, "[tn20k_sim] SRAM 0x10000300: w0=0x%08X w1=0x%08X w2=0x%08X\n",
                 rd_le32(s->sram + 0x0300), rd_le32(s->sram + 0x0304), rd_le32(s->sram + 0x0308));
-        fprintf(stderr, "[tn20k_sim] SRAM 0x10001000: tick=%u ctx_sw=%u pi=%u done=%u c1_irq=%u\n",
+        fprintf(stderr, "[tn20k_sim] SRAM 0x10001000: tick=%u ctx_sw=%u pi=%u done=%u db1_irq=%u\n",
                 rd_le32(s->sram + 0x1004), rd_le32(s->sram + 0x1008), rd_le32(s->sram + 0x100C),
                 rd_le32(s->sram + 0x1018), rd_le32(s->sram + 0x101C));
         fprintf(stderr, "[tn20k_sim] SRAM 0x10001200: ugr=0x%08X con=0x%02X/%u blk=0x%02X/0x%08X tlen=0x%02X mb=0x%08X_%08X\n",
@@ -1021,7 +1000,7 @@ int main(int argc, char **argv) {
                 rd_le32(s->sram + 0x121C), rd_le32(s->sram + 0x1218));
     }
 
-    int rc = (s->core[0].halted && (!s->core[1].run_en || s->core[1].halted)) ? 0 : 2;
+    int rc = s->core.halted ? 0 : 2;
     free(s->bootrom); free(s->sram); free(s->sdram); free(s->qspi); free(s);
     return rc;
 }

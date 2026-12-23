@@ -7,31 +7,31 @@ boot_entry:  ; 0x0000
   0014:  66 04 0C 40 00 40     LIT.W32 0x4000400C
   001A:  44 28                 STORE.D [TOS]
   001C:  66 04 54 00 00 00     'T'
-  0022:  21 41 48 01           CALL uart0_putc (rel=+649 -> 0x02AF)
+  0022:  21 58 65 01           CALL uart0_putc (rel=+600 -> 0x027E)
   0026:  66 04 4A 00 00 00     'J'
-  002C:  21 60 48 01           CALL uart0_putc (rel=+639 -> 0x02AF)
+  002C:  21 4A 65 01           CALL uart0_putc (rel=+590 -> 0x027E)
   0030:  66 04 53 00 00 00     'S'
-  0036:  21 52 4A 01           CALL uart0_putc (rel=+629 -> 0x02AF)
+  0036:  21 55 64 01           CALL uart0_putc (rel=+580 -> 0x027E)
   003A:  66 04 32 00 00 00     '2'
-  0040:  21 49 4A 01           CALL uart0_putc (rel=+619 -> 0x02AF)
+  0040:  21 44 64 01           CALL uart0_putc (rel=+570 -> 0x027E)
   0044:  66 04 30 00 00 00     '0'
-  004A:  21 68 4A 01           CALL uart0_putc (rel=+609 -> 0x02AF)
+  004A:  21 66 64 01           CALL uart0_putc (rel=+560 -> 0x027E)
   004E:  66 04 4B 00 00 00     'K'
-  0054:  21 5A 65 01           CALL uart0_putc (rel=+599 -> 0x02AF)
+  0054:  21 51 66 01           CALL uart0_putc (rel=+550 -> 0x027E)
   0058:  66 04 0D 00 00 00     '.'
-  005E:  21 65 65 01           CALL uart0_putc (rel=+589 -> 0x02AF)
+  005E:  21 40 66 01           CALL uart0_putc (rel=+540 -> 0x027E)
   0062:  66 04 0A 00 00 00     '.'
-  0068:  21 54 64 01           CALL uart0_putc (rel=+579 -> 0x02AF)
+  0068:  21 62 66 01           CALL uart0_putc (rel=+530 -> 0x027E)
   006C:  66 04 00 60 00 40     LIT.W32 0x40006000
   0072:  44 18                 LOAD.D [TOS]
   0074:  66 04 00 80 00 00     LIT.W32 0x00008000
   007A:  69 04                 W32.AND
-  007C:  62 09 44 16           BR.NZ uart_loader (rel=+300 -> 0x01AC)
+  007C:  62 09 66 16           BR.NZ uart_loader (rel=+290 -> 0x01A2)
   0080:  66 04 00 00 10 30     LIT.W32 0x30100000
   0086:  44 18                 LOAD.D [TOS]
   0088:  66 04 54 4A 53 30     LIT.W32 0x30534A54
   008E:  69 02                 W32.SUB
-  0090:  62 09 51 11           BR.NZ uart_loader (rel=+280 -> 0x01AC)
+  0090:  62 09 40 11           BR.NZ uart_loader (rel=+270 -> 0x01A2)
   0094:  66 04 04 00 10 30     LIT.W32 0x30100004
   009A:  44 18                 LOAD.D [TOS]
   009C:  66 04 00 00 FF FF     LIT.W32 0xFFFF0000
@@ -40,18 +40,18 @@ boot_entry:  ; 0x0000
   00AA:  69 02                 W32.SUB
   00AC:  62 0A 51 06           BR.Z qspi_autoboot (rel=+64 -> 0x00F0)
   00B0:  66 04 56 00 00 00     'V'
-  00B6:  21 68 61 01           CALL uart0_putc (rel=+501 -> 0x02AF)
+  00B6:  21 66 62 01           CALL uart0_putc (rel=+452 -> 0x027E)
   00BA:  66 04 45 00 00 00     'E'
-  00C0:  21 5A 60 01           CALL uart0_putc (rel=+491 -> 0x02AF)
+  00C0:  21 51 69 01           CALL uart0_putc (rel=+442 -> 0x027E)
   00C4:  66 04 52 00 00 00     'R'
-  00CA:  21 65 60 01           CALL uart0_putc (rel=+481 -> 0x02AF)
+  00CA:  21 40 69 01           CALL uart0_putc (rel=+432 -> 0x027E)
   00CE:  66 04 3F 00 00 00     '?'
-  00D4:  21 54 62 01           CALL uart0_putc (rel=+471 -> 0x02AF)
+  00D4:  21 62 69 01           CALL uart0_putc (rel=+422 -> 0x027E)
   00D8:  66 04 0D 00 00 00     '.'
-  00DE:  21 46 62 01           CALL uart0_putc (rel=+461 -> 0x02AF)
+  00DE:  21 59 68 01           CALL uart0_putc (rel=+412 -> 0x027E)
   00E2:  66 04 0A 00 00 00     '.'
-  00E8:  21 61 62 01           CALL uart0_putc (rel=+451 -> 0x02AF)
-  00EC:  62 00 42 19           JMP uart_loader (rel=+188 -> 0x01AC)
+  00E8:  21 48 68 01           CALL uart0_putc (rel=+402 -> 0x027E)
+  00EC:  62 00 69 19           JMP uart_loader (rel=+178 -> 0x01A2)
 
 qspi_autoboot:  ; 0x00F0
   00F0:  66 04 0C 00 10 30     LIT.W32 0x3010000C
@@ -59,160 +59,145 @@ qspi_autoboot:  ; 0x00F0
   00F8:  66 04 00 00 00 20     LIT.W32 0x20000000
   00FE:  69 01                 W32.ADD
   0100:  06 06                 STORE.L 2
-  0102:  66 04 70 00 10 30     LIT.W32 0x30100070
+  0102:  66 04 10 00 10 30     LIT.W32 0x30100010
   0108:  44 18                 LOAD.D [TOS]
-  010A:  06 04                 STORE.L 3
-  010C:  66 04 10 00 10 30     LIT.W32 0x30100010
-  0112:  44 18                 LOAD.D [TOS]
-  0114:  66 04 00 00 10 30     LIT.W32 0x30100000
-  011A:  69 01                 W32.ADD
-  011C:  66 04 00 21 00 40     LIT.W32 0x40002100
-  0122:  44 28                 STORE.D [TOS]
-  0124:  66 04 00 00 00 20     LIT.W32 0x20000000
-  012A:  66 04 04 21 00 40     LIT.W32 0x40002104
-  0130:  44 28                 STORE.D [TOS]
-  0132:  66 04 14 00 10 30     LIT.W32 0x30100014
-  0138:  44 18                 LOAD.D [TOS]
-  013A:  66 04 08 21 00 40     LIT.W32 0x40002108
-  0140:  44 28                 STORE.D [TOS]
-  0142:  66 04 00 00 00 00     LIT.W32 0x00000000
-  0148:  66 04 10 21 00 40     LIT.W32 0x40002110
-  014E:  44 28                 STORE.D [TOS]
-  0150:  66 04 19 00 00 00     LIT.W32 0x00000019
-  0156:  66 04 0C 21 00 40     LIT.W32 0x4000210C
-  015C:  44 28                 STORE.D [TOS]
+  010A:  66 04 00 00 10 30     LIT.W32 0x30100000
+  0110:  69 01                 W32.ADD
+  0112:  66 04 00 21 00 40     LIT.W32 0x40002100
+  0118:  44 28                 STORE.D [TOS]
+  011A:  66 04 00 00 00 20     LIT.W32 0x20000000
+  0120:  66 04 04 21 00 40     LIT.W32 0x40002104
+  0126:  44 28                 STORE.D [TOS]
+  0128:  66 04 14 00 10 30     LIT.W32 0x30100014
+  012E:  44 18                 LOAD.D [TOS]
+  0130:  66 04 08 21 00 40     LIT.W32 0x40002108
+  0136:  44 28                 STORE.D [TOS]
+  0138:  66 04 00 00 00 00     LIT.W32 0x00000000
+  013E:  66 04 10 21 00 40     LIT.W32 0x40002110
+  0144:  44 28                 STORE.D [TOS]
+  0146:  66 04 19 00 00 00     LIT.W32 0x00000019
+  014C:  66 04 0C 21 00 40     LIT.W32 0x4000210C
+  0152:  44 28                 STORE.D [TOS]
 
-dma_wait:  ; 0x015E
-  015E:  66 04 04 20 00 40     LIT.W32 0x40002004
-  0164:  44 18                 LOAD.D [TOS]
-  0166:  66 04 01 00 00 00     LIT.W32 0x00000001
-  016C:  69 04                 W32.AND
-  016E:  62 09 59 02           BR.NZ dma_wait (rel=-20 -> 0x015E)
-  0172:  66 04 42 00 00 00     'B'
-  0178:  21 56 16              CALL uart0_putc (rel=+308 -> 0x02AF)
-  017B:  66 04 4F 00 00 00     'O'
-  0181:  21 46 16              CALL uart0_putc (rel=+299 -> 0x02AF)
-  0184:  66 04 4F 00 00 00     'O'
-  018A:  21 66 16              CALL uart0_putc (rel=+290 -> 0x02AF)
-  018D:  66 04 54 00 00 00     'T'
-  0193:  21 56 11              CALL uart0_putc (rel=+281 -> 0x02AF)
-  0196:  66 04 0D 00 00 00     '.'
-  019C:  21 46 11              CALL uart0_putc (rel=+272 -> 0x02AF)
-  019F:  66 04 0A 00 00 00     '.'
-  01A5:  21 66 11              CALL uart0_putc (rel=+263 -> 0x02AF)
-  01A8:  62 00 6A 12           JMP launch_target (rel=+203 -> 0x0277)
+dma_wait:  ; 0x0154
+  0154:  66 04 04 20 00 40     LIT.W32 0x40002004
+  015A:  44 18                 LOAD.D [TOS]
+  015C:  66 04 01 00 00 00     LIT.W32 0x00000001
+  0162:  69 04                 W32.AND
+  0164:  62 09 59 02           BR.NZ dma_wait (rel=-20 -> 0x0154)
+  0168:  66 04 42 00 00 00     'B'
+  016E:  21 42 11              CALL uart0_putc (rel=+269 -> 0x027E)
+  0171:  66 04 4F 00 00 00     'O'
+  0177:  21 62 11              CALL uart0_putc (rel=+260 -> 0x027E)
+  017A:  66 04 4F 00 00 00     'O'
+  0180:  21 52 10              CALL uart0_putc (rel=+251 -> 0x027E)
+  0183:  66 04 54 00 00 00     'T'
+  0189:  21 42 10              CALL uart0_putc (rel=+242 -> 0x027E)
+  018C:  66 04 0D 00 00 00     '.'
+  0192:  21 62 10              CALL uart0_putc (rel=+233 -> 0x027E)
+  0195:  66 04 0A 00 00 00     '.'
+  019B:  21 52 12              CALL uart0_putc (rel=+224 -> 0x027E)
+  019E:  62 00 55 19           JMP launch_target (rel=+202 -> 0x026C)
 
-uart_loader:  ; 0x01AC
-  01AC:  66 04 00 2A 00 00     LIT.W32 0x00002A00
-  01B2:  66 04 04 60 00 40     LIT.W32 0x40006004
-  01B8:  44 28                 STORE.D [TOS]
-  01BA:  66 04 55 00 00 00     'U'
-  01C0:  21 66 10              CALL uart0_putc (rel=+236 -> 0x02AF)
-  01C3:  66 04 41 00 00 00     'A'
-  01C9:  21 56 12              CALL uart0_putc (rel=+227 -> 0x02AF)
-  01CC:  66 04 52 00 00 00     'R'
-  01D2:  21 46 12              CALL uart0_putc (rel=+218 -> 0x02AF)
-  01D5:  66 04 54 00 00 00     'T'
-  01DB:  21 66 12              CALL uart0_putc (rel=+209 -> 0x02AF)
-  01DE:  66 04 0D 00 00 00     '.'
-  01E4:  21 56 19              CALL uart0_putc (rel=+200 -> 0x02AF)
-  01E7:  66 04 0A 00 00 00     '.'
-  01ED:  21 46 19              CALL uart0_putc (rel=+191 -> 0x02AF)
+uart_loader:  ; 0x01A2
+  01A2:  66 04 00 2A 00 00     LIT.W32 0x00002A00
+  01A8:  66 04 04 60 00 40     LIT.W32 0x40006004
+  01AE:  44 28                 STORE.D [TOS]
+  01B0:  66 04 55 00 00 00     'U'
+  01B6:  21 52 19              CALL uart0_putc (rel=+197 -> 0x027E)
+  01B9:  66 04 41 00 00 00     'A'
+  01BF:  21 42 19              CALL uart0_putc (rel=+188 -> 0x027E)
+  01C2:  66 04 52 00 00 00     'R'
+  01C8:  21 62 19              CALL uart0_putc (rel=+179 -> 0x027E)
+  01CB:  66 04 54 00 00 00     'T'
+  01D1:  21 52 18              CALL uart0_putc (rel=+170 -> 0x027E)
+  01D4:  66 04 0D 00 00 00     '.'
+  01DA:  21 42 18              CALL uart0_putc (rel=+161 -> 0x027E)
+  01DD:  66 04 0A 00 00 00     '.'
+  01E3:  21 62 18              CALL uart0_putc (rel=+152 -> 0x027E)
 
-sync_t:  ; 0x01F0
-  01F0:  21 41 12              CALL uart0_getc (rel=+217 -> 0x02CC)
-  01F3:  66 04 54 00 00 00     LIT.W32 0x00000054
-  01F9:  69 02                 W32.SUB
-  01FB:  62 09 54 02           BR.NZ sync_t (rel=-15 -> 0x01F0)
-  01FF:  21 55 19              CALL uart0_getc (rel=+202 -> 0x02CC)
-  0202:  66 04 4A 00 00 00     LIT.W32 0x0000004A
-  0208:  69 02                 W32.SUB
-  020A:  62 09 48 02           BR.NZ sync_t (rel=-30 -> 0x01F0)
-  020E:  21 40 12              CALL uart0_get_u32 (rel=+216 -> 0x02E9)
-  0211:  06 00                 STORE.L 0
-  0213:  21 65 12              CALL uart0_get_u32 (rel=+211 -> 0x02E9)
-  0216:  06 01                 STORE.L 1
-  0218:  21 62 12              CALL uart0_get_u32 (rel=+206 -> 0x02E9)
-  021B:  06 06                 STORE.L 2
-  021D:  21 54 19              CALL uart0_get_u32 (rel=+201 -> 0x02E9)
-  0220:  06 04                 STORE.L 3
+sync_t:  ; 0x01E6
+  01E6:  21 69 19              CALL uart0_getc (rel=+178 -> 0x029B)
+  01E9:  66 04 54 00 00 00     LIT.W32 0x00000054
+  01EF:  69 02                 W32.SUB
+  01F1:  62 09 54 02           BR.NZ sync_t (rel=-15 -> 0x01E6)
+  01F5:  21 41 18              CALL uart0_getc (rel=+163 -> 0x029B)
+  01F8:  66 04 4A 00 00 00     LIT.W32 0x0000004A
+  01FE:  69 02                 W32.SUB
+  0200:  62 09 48 02           BR.NZ sync_t (rel=-30 -> 0x01E6)
+  0204:  21 68 19              CALL uart0_get_u32 (rel=+177 -> 0x02B8)
+  0207:  06 00                 STORE.L 0
+  0209:  21 51 18              CALL uart0_get_u32 (rel=+172 -> 0x02B8)
+  020C:  06 01                 STORE.L 1
+  020E:  21 5A 18              CALL uart0_get_u32 (rel=+167 -> 0x02B8)
+  0211:  06 06                 STORE.L 2
+  0213:  21 40 18              CALL uart0_get_u32 (rel=+162 -> 0x02B8)
+  0216:  0A                    DROP
 
-rx_loop:  ; 0x0222
-  0222:  05 01                 LOAD.L 1
-  0224:  66 04 00 00 00 00     LIT.W32 0x00000000
-  022A:  69 02                 W32.SUB
-  022C:  62 0A 52 01           BR.Z rx_done (rel=+35 -> 0x0253)
-  0230:  21 60 18              CALL uart0_getc (rel=+153 -> 0x02CC)
-  0233:  05 00                 LOAD.L 0
-  0235:  45 28                 STORE.B [TOS]
-  0237:  05 00                 LOAD.L 0
-  0239:  66 04 01 00 00 00     LIT.W32 0x00000001
-  023F:  69 01                 W32.ADD
-  0241:  06 00                 STORE.L 0
-  0243:  05 01                 LOAD.L 1
-  0245:  66 04 01 00 00 00     LIT.W32 0x00000001
-  024B:  69 02                 W32.SUB
-  024D:  06 01                 STORE.L 1
-  024F:  62 00 5A 09           JMP rx_loop (rel=-49 -> 0x0222)
+rx_loop:  ; 0x0217
+  0217:  05 01                 LOAD.L 1
+  0219:  66 04 00 00 00 00     LIT.W32 0x00000000
+  021F:  69 02                 W32.SUB
+  0221:  62 0A 52 01           BR.Z rx_done (rel=+35 -> 0x0248)
+  0225:  21 59 05              CALL uart0_getc (rel=+115 -> 0x029B)
+  0228:  05 00                 LOAD.L 0
+  022A:  45 28                 STORE.B [TOS]
+  022C:  05 00                 LOAD.L 0
+  022E:  66 04 01 00 00 00     LIT.W32 0x00000001
+  0234:  69 01                 W32.ADD
+  0236:  06 00                 STORE.L 0
+  0238:  05 01                 LOAD.L 1
+  023A:  66 04 01 00 00 00     LIT.W32 0x00000001
+  0240:  69 02                 W32.SUB
+  0242:  06 01                 STORE.L 1
+  0244:  62 00 5A 09           JMP rx_loop (rel=-49 -> 0x0217)
 
-rx_done:  ; 0x0253
-  0253:  66 04 47 00 00 00     'G'
-  0259:  21 46 04              CALL uart0_putc (rel=+83 -> 0x02AF)
-  025C:  66 04 4F 00 00 00     'O'
-  0262:  21 66 04              CALL uart0_putc (rel=+74 -> 0x02AF)
-  0265:  66 04 0D 00 00 00     '.'
-  026B:  21 56 06              CALL uart0_putc (rel=+65 -> 0x02AF)
-  026E:  66 04 0A 00 00 00     '.'
-  0274:  21 46 06              CALL uart0_putc (rel=+56 -> 0x02AF)
+rx_done:  ; 0x0248
+  0248:  66 04 47 00 00 00     'G'
+  024E:  21 60 06              CALL uart0_putc (rel=+45 -> 0x027E)
+  0251:  66 04 4F 00 00 00     'O'
+  0257:  21 50 01              CALL uart0_putc (rel=+36 -> 0x027E)
+  025A:  66 04 0D 00 00 00     '.'
+  0260:  21 40 01              CALL uart0_putc (rel=+27 -> 0x027E)
+  0263:  66 04 0A 00 00 00     '.'
+  0269:  21 60 01              CALL uart0_putc (rel=+18 -> 0x027E)
 
-launch_target:  ; 0x0277
-  0277:  66 04 00 3F 00 00     LIT.W32 0x00003F00
-  027D:  66 04 04 60 00 40     LIT.W32 0x40006004
-  0283:  44 28                 STORE.D [TOS]
-  0285:  05 04                 LOAD.L 3
-  0287:  66 04 00 00 00 00     LIT.W32 0x00000000
-  028D:  69 02                 W32.SUB
-  028F:  62 0A 48 01           BR.Z launch_c0 (rel=+24 -> 0x02AB)
-  0293:  05 04                 LOAD.L 3
-  0295:  66 04 0C 00 00 40     LIT.W32 0x4000000C
-  029B:  44 28                 STORE.D [TOS]
-  029D:  66 04 03 02 00 00     LIT.W32 0x00000203
-  02A3:  66 04 08 00 00 40     LIT.W32 0x40000008
-  02A9:  44 28                 STORE.D [TOS]
+launch_target:  ; 0x026C
+  026C:  66 04 00 3F 00 00     LIT.W32 0x00003F00
+  0272:  66 04 04 60 00 40     LIT.W32 0x40006004
+  0278:  44 28                 STORE.D [TOS]
+  027A:  05 06                 LOAD.L 2
+  027C:  62 01                 JMP.IND
 
-launch_c0:  ; 0x02AB
-  02AB:  05 06                 LOAD.L 2
-  02AD:  62 01                 JMP.IND
+uart0_putc:  ; 0x027E
+  027E:  66 04 04 40 00 40     LIT.W32 0x40004004
+  0284:  44 18                 LOAD.D [TOS]
+  0286:  66 04 01 00 00 00     LIT.W32 0x00000001
+  028C:  69 04                 W32.AND
+  028E:  62 09 59 02           BR.NZ uart0_putc (rel=-20 -> 0x027E)
+  0292:  66 04 00 40 00 40     LIT.W32 0x40004000
+  0298:  44 28                 STORE.D [TOS]
+  029A:  22                    RET
 
-uart0_putc:  ; 0x02AF
-  02AF:  66 04 04 40 00 40     LIT.W32 0x40004004
+uart0_getc:  ; 0x029B
+  029B:  66 04 04 40 00 40     LIT.W32 0x40004004
+  02A1:  44 18                 LOAD.D [TOS]
+  02A3:  66 04 04 00 00 00     LIT.W32 0x00000004
+  02A9:  69 04                 W32.AND
+  02AB:  62 09 59 02           BR.NZ uart0_getc (rel=-20 -> 0x029B)
+  02AF:  66 04 00 40 00 40     LIT.W32 0x40004000
   02B5:  44 18                 LOAD.D [TOS]
-  02B7:  66 04 01 00 00 00     LIT.W32 0x00000001
-  02BD:  69 04                 W32.AND
-  02BF:  62 09 59 02           BR.NZ uart0_putc (rel=-20 -> 0x02AF)
-  02C3:  66 04 00 40 00 40     LIT.W32 0x40004000
-  02C9:  44 28                 STORE.D [TOS]
-  02CB:  22                    RET
+  02B7:  22                    RET
 
-uart0_getc:  ; 0x02CC
-  02CC:  66 04 04 40 00 40     LIT.W32 0x40004004
-  02D2:  44 18                 LOAD.D [TOS]
-  02D4:  66 04 04 00 00 00     LIT.W32 0x00000004
-  02DA:  69 04                 W32.AND
-  02DC:  62 09 59 02           BR.NZ uart0_getc (rel=-20 -> 0x02CC)
-  02E0:  66 04 00 40 00 40     LIT.W32 0x40004000
-  02E6:  44 18                 LOAD.D [TOS]
-  02E8:  22                    RET
-
-uart0_get_u32:  ; 0x02E9
-  02E9:  21 65 02              CALL uart0_getc (rel=-32 -> 0x02CC)
-  02EC:  21 61 02              CALL uart0_getc (rel=-35 -> 0x02CC)
-  02EF:  21 69 02              CALL uart0_getc (rel=-38 -> 0x02CC)
-  02F2:  21 55 09              CALL uart0_getc (rel=-41 -> 0x02CC)
-  02F5:  02                    SWAP
-  02F6:  69 06                 W32.SHL8
-  02F8:  02                    SWAP
-  02F9:  69 06                 W32.SHL8
-  02FB:  02                    SWAP
-  02FC:  69 06                 W32.SHL8
-  02FE:  22                    RET
+uart0_get_u32:  ; 0x02B8
+  02B8:  21 65 02              CALL uart0_getc (rel=-32 -> 0x029B)
+  02BB:  21 61 02              CALL uart0_getc (rel=-35 -> 0x029B)
+  02BE:  21 69 02              CALL uart0_getc (rel=-38 -> 0x029B)
+  02C1:  21 55 09              CALL uart0_getc (rel=-41 -> 0x029B)
+  02C4:  02                    SWAP
+  02C5:  69 06                 W32.SHL8
+  02C7:  02                    SWAP
+  02C8:  69 06                 W32.SHL8
+  02CA:  02                    SWAP
+  02CB:  69 06                 W32.SHL8
+  02CD:  22                    RET

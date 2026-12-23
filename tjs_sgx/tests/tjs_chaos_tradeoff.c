@@ -104,7 +104,7 @@ static void expect_horizon(const char *name, int got, int want) {
 /* Largest encoded size (numerator + denominator) seen in a run; D must stay within the budget. */
 static uint32_t g_max_size;
 static void note_size(const TjsUgr *u, int bytes) {
-    uint32_t d = u->d.len, n = u->nr.len;
+    uint32_t d = tjs_int_byte_len(&u->d), n = tjs_int_byte_len(&u->nr);
     if (d > (uint32_t)bytes) { printf("  [FAIL] denominator takes %uB of a %dB budget\n", d, bytes); g_fail++; }
     if (n + d > g_max_size) g_max_size = n + d;
 }

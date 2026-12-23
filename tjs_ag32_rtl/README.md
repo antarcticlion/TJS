@@ -1,7 +1,7 @@
 # TJS AG32 (AGRV2K) FPGA Accelerator RTL v0.1
 
 AGM **AG32（AG32VF407 / AG32VF303 / AGRV2K：248 MHz RV32IMAFC＋2,112 LUT4 FPGA）** 向けの
-**TJS（Trenary Junction Streamer）Phase 5 ハードウェアアクセラレータ Verilog-2001 実装**です。
+**TJS（Ternary Junction Streamer）Phase 5 ハードウェアアクセラレータ Verilog-2001 実装**です。
 **TJS Theoretical Specification v1.0** に合わせて作った版です。Theory v1.1 の変更（`TLA.ADD3`、幅つきの `TLA.DETP`・`TLA.DETN`）には対応していません。LUT 数と FF 数は手計算の `見積もり` で、実機での動作は【未測定】です。`tjs_trit_fa.v` だけは yosys で LUT4 に割り当てた結果があり、1 個あたり 16 個（`見積もり`）と、手計算の約 10 個より多くなりました。ほかのモジュールは合成していません。
 
 ## ディレクトリ構成

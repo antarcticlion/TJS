@@ -192,7 +192,7 @@ static bool lookup_builtin_const(const char *s, int64_t *out) {
         { "T_FALSE", -1 }, { "T_UNK", 0 }, { "T_TRUE", 1 },
         { "true", 1 }, { "false", 0 }, { "NULL", 0 },
         { "POL_TRAP", -1 }, { "POL_ROUND_FAST", 0 }, { "POL_ROUND_BEST", 1 }, { "POL_BIGNUM", 2 },
-        { "FMT_TRENARY", -1 }, { "FMT_EXACT", 0 }, { "FMT_DEC", 1 },
+        { "FMT_TERNARY", -1 }, { "FMT_EXACT", 0 }, { "FMT_DEC", 1 },
         { "TRAP_DIV_ZERO", 1 }, { "TRAP_DIGIT_LIMIT", 2 }, { "TRAP_STACK", 3 },
         { "TRAP_ILLEGAL", 4 }, { "TRAP_DOMAIN", 5 }, { "TRAP_OOM", 6 }, { "TRAP_USER", 7 },
     };
@@ -564,8 +564,8 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                     i++;
                 }
                 TjsInt ti;
-                if (tjs_int_from_trenary_str(&ti, buf) != TJS_OK) {
-                    tjs_io_eprintf("sgtcc: line %d: invalid trenary literal '%s'\n", line, buf);
+                if (tjs_int_from_ternary_str(&ti, buf) != TJS_OK) {
+                    tjs_io_eprintf("sgtcc: line %d: invalid ternary literal '%s'\n", line, buf);
                     cc->errors++;
                     return false;
                 }

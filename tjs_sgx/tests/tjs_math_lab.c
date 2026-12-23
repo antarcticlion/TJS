@@ -69,7 +69,7 @@ static void lab_factorization(void) {
     tjs_int_to_dec_str(&n, s_n, sizeof(s_n));
     tjs_int_to_dec_str(&d, s_d, sizeof(s_d));
     tjs_int_to_dec_str(&other, s_o, sizeof(s_o));
-    printf("  (1a) Pollard-Rho N = %s (len=%uB=%ut)\n", s_n, n.len, tjs_int_trit_len(&n));
+    printf("  (1a) Pollard-Rho N = %s (len=%uB=%ut)\n", s_n, tjs_int_byte_len(&n), tjs_int_trit_len(&n));
     printf("       Found: %s * %s in %d iters (%.2f ms, neg balanced rems=%d)\n",
            s_d, s_o, steps, t1 - t0, neg_rem_count);
 
@@ -81,7 +81,7 @@ static void lab_factorization(void) {
     char s_big[128];
     tjs_int_to_dec_str(&big_n, s_big, sizeof(s_big));
     printf("  (1b) Beyond-64bit product: %s (len=%uB, %u trits <= 48 trits)\n",
-           s_big, big_n.len, tjs_int_trit_len(&big_n));
+           s_big, tjs_int_byte_len(&big_n), tjs_int_trit_len(&big_n));
     /* Check trial division timing per 1000 divmods at 15 bytes */
     TjsInt divisor, q_tmp, r_tmp;
     tjs_int_from_i64(&divisor, 1000003);

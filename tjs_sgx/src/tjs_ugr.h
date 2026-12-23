@@ -10,6 +10,7 @@
  *     - D > 0
  *     - gcd(|Nr|, |Ni|, D) == 1
  *     - Value 0 is uniquely (0, 0, 1) -> 1 stream byte: 0x00
+ *   As a BCT stream (literals, .DATA):
  *     - Real fraction (Ni == 0, D > 1) encodes as:
  *         [Nr (NEXT)] [0x80 (Ni=0, NEXT)] [D (END)]
  *       preserving 1D self-contained stream unambiguity.
@@ -46,11 +47,21 @@ uint16_t  tjs_ugr_max_comp_bytes(const TjsUgr *z);
 TjsStatus tjs_ugr_enforce_limit(TjsUgr *z, uint16_t limit_bytes, TjsLimitPolicy pol);
 
 /* 1D self-contained BCT stream encode / decode */
+size_t    tjs_ugr_stream_len(const TjsUgr *z); /* Length of the BCT stream below, as BYTE.LEN reports it */
 TjsStatus tjs_ugr_encode_stream(const TjsUgr *z, uint8_t *out, size_t cap, size_t *out_len);
 TjsStatus tjs_ugr_decode_stream(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_bytes);
-/* For values the VM itself stored (always in lowest terms): the same, without reducing again.
- * Literals and .DATA may be unreduced and must go through tjs_ugr_decode_stream. */
-TjsStatus tjs_ugr_decode_stored(TjsStreamReader *sr, TjsUgr *out);
+
+/* Storage format of the VM (descriptors and V-Heap), never written to a file: 32-bit words in host byte order.
+ * Low 2 bits of the first word:
+ *   0  integer, 30 bits, two's complement
+ *   1  real fraction: Nr in 15 bits (two's complement), D in 15 bits
+ *   2  header: word counts of Nr (bits 5-13), Ni (14-22) and D (23-31), then the words of TjsInt;
+ *      a count of 0 means Ni = 0 or D = 1
+ *   3  ERR
+ * Values must be in lowest terms when stored; loading does not reduce them again. */
+#define TJS_UGR_STORE_MAX (4u + 3u * 4u * TJS_INT_WORDS)
+size_t    tjs_ugr_store(const TjsUgr *z, uint8_t *out); /* returns the size, a multiple of 4 */
+TjsStatus tjs_ugr_load(const uint8_t *in, size_t len, TjsUgr *z);
 
 /* Core UGR arithmetic */
 TjsStatus tjs_ugr_add(TjsUgr *out, const TjsUgr *a, const TjsUgr *b);

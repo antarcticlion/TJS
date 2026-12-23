@@ -1,0 +1,48 @@
+##### 11_advanced_math_8domains rc=0
+=== TJS Native 8-Domain Advanced Math Showcase ===
+Native 8-Domain Math Suite: 13 PASSED, 0 FAILED
+
+[TJS stats] insns=28609 | time=22ms | inline=11767 heap=58 | GCs=0 | exit=0
+
+##### 12_deep_math_6domains rc=0
+=== TJS Native Deep Math Showcase (Domains 9..14) ===
+Native Deep Math Suite (Domains 9..14): 8 PASSED, 0 FAILED
+
+[TJS stats] insns=7882 | time=10ms | inline=3276 heap=127 | GCs=0 | exit=0
+
+##### 13_frontier_math_6domains rc=0
+=== TJS Native Frontier Math Showcase (Domains 15..20) ===
+Native Frontier Math Suite (Domains 15..20): 6 PASSED, 0 FAILED
+
+[TJS stats] insns=344954 | time=158ms | inline=98916 heap=6726 | GCs=1 | exit=0
+
+##### 14_synthesis_math_6domains rc=0
+=== TJS Native Synthesis Math Showcase (Domains 21..26) ===
+Native Synthesis Math Suite (Domains 21..26): 6 PASSED, 0 FAILED
+
+[TJS stats] insns=50634 | time=46ms | inline=19584 heap=161 | GCs=0 | exit=0
+
+##### 15_culmination_math_6domains rc=0
+=== TJS Native Culmination Math Showcase (Domains 27..32) ===
+Native Culmination Math Suite (Domains 27..32): 6 PASSED, 0 FAILED
+
+[TJS stats] insns=23866 | time=9ms | inline=8697 heap=225 | GCs=0 | exit=0
+
+##### 16_advanced_frontier_6domains rc=0
+=== TJS Native Advanced Frontier Math (Domains 33..38) ===
+Native Advanced Frontier Suite (Domains 33..38): 6 PASSED, 0 FAILED
+
+[TJS stats] insns=15876 | time=18ms | inline=6585 heap=46 | GCs=0 | exit=0
+
+##### 17_exotic_math_6domains rc=0
+=== TJS Native Exotic Math & Physics Showcase (Domains 39..44) ===
+Native Exotic Math Suite (Domains 39..44): 6 PASSED, 0 FAILED
+
+[TJS stats] insns=12198 | time=5ms | inline=5041 heap=382 | GCs=0 | exit=0
+
+##### 18_grand50_math_6domains rc=0
+=== TJS Native Grand-50 Math & Physics Showcase (Domains 45..50) ===
+Native Grand-50 Math Suite (Domains 45..50): 6 PASSED, 0 FAILED
+
+[TJS stats] insns=32174 | time=18ms | inline=12524 heap=606 | GCs=0 | exit=0
+

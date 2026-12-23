@@ -41,8 +41,8 @@ void tjs_config_default(TjsConfig *cfg) {
 
 static TjsDesc make_zero_desc(void) {
     TjsDesc d;
-    d.v_ptr     = 0x00u; /* inline 1-byte stream: 0x00 */
-    d.byte_len  = 1u;
+    d.v_ptr     = 0u; /* the integer 0, stored inline */
+    d.byte_len  = 4u;
     d.sign_trit = 0;
     d.flags     = (uint8_t)(TJS_DESC_INLINE | TJS_DESC_INT | TJS_DESC_REAL);
     return d;
@@ -292,17 +292,17 @@ TjsStatus tjs_vm_gc(TjsVm *vm) {
 
 /* ---- Descriptor <-> UGR ---- */
 
-static TjsStatus vm_alloc_raw_stream(TjsVm *vm, const uint8_t *stream, size_t len,
-                                     int8_t sign_trit, uint8_t flags, TjsDesc *out_desc) {
+static TjsStatus vm_alloc_value(TjsVm *vm, const uint8_t *data, size_t len,
+                                int8_t sign_trit, uint8_t flags, TjsDesc *out_desc) {
     out_desc->byte_len  = (uint16_t)len;
     out_desc->sign_trit = sign_trit;
     out_desc->flags     = flags;
 
-    /* Small UGRs (<= 4 stream bytes = 1 half snack) stored inline inside v_ptr! */
+    /* Small values take 4 bytes and are stored inline inside v_ptr */
     if (len <= 4u) {
         uint32_t packed = 0;
         for (size_t i = 0; i < len; i++) {
-            packed |= ((uint32_t)stream[i] << (i * 8u));
+            packed |= ((uint32_t)data[i] << (i * 8u));
         }
         out_desc->v_ptr  = packed;
         out_desc->flags |= TJS_DESC_INLINE;
@@ -318,7 +318,7 @@ static TjsStatus vm_alloc_raw_stream(TjsVm *vm, const uint8_t *stream, size_t le
     }
 
     uint32_t off = vm->vheap_top;
-    memcpy(vm->vheap_space[vm->vheap_active] + off, stream, len);
+    memcpy(vm->vheap_space[vm->vheap_active] + off, data, len);
     vm->vheap_top += (uint32_t)len;
     out_desc->v_ptr = off;
     vm->gc_stats.heap_allocs++;
@@ -326,17 +326,15 @@ static TjsStatus vm_alloc_raw_stream(TjsVm *vm, const uint8_t *stream, size_t le
 }
 
 TjsStatus tjs_vm_store_ugr(TjsVm *vm, const TjsUgr *u, TjsDesc *out_desc) {
-    uint8_t buf[TJS_UGR_MAX_STREAM];
-    size_t len = 0;
-    TjsStatus st = tjs_ugr_encode_stream(u, buf, sizeof(buf), &len);
-    if (st != TJS_OK) return st;
+    uint8_t buf[TJS_UGR_STORE_MAX];
+    size_t len = tjs_ugr_store(u, buf);
 
     uint8_t flags = 0;
     if (u->is_err)          flags |= TJS_DESC_ERR;
     if (tjs_ugr_is_int(u))  flags |= TJS_DESC_INT;
     if (tjs_ugr_is_real(u)) flags |= TJS_DESC_REAL;
 
-    return vm_alloc_raw_stream(vm, buf, len, tjs_ugr_sign(u), flags, out_desc);
+    return vm_alloc_value(vm, buf, len, tjs_ugr_sign(u), flags, out_desc);
 }
 
 TjsStatus tjs_vm_load_ugr(const TjsVm *vm, const TjsDesc *desc, TjsUgr *out_u) {
@@ -355,9 +353,7 @@ TjsStatus tjs_vm_load_ugr(const TjsVm *vm, const TjsDesc *desc, TjsUgr *out_u) {
         src = vm->vheap_space[vm->vheap_active] + desc->v_ptr;
     }
 
-    TjsStreamReader sr;
-    tjs_sr_init(&sr, src, desc->byte_len, 0);
-    return tjs_ugr_decode_stored(&sr, out_u);
+    return tjs_ugr_load(src, desc->byte_len, out_u);
 }
 
 static TjsStatus vm_push_desc(TjsVm *vm, TjsDesc d) {
@@ -821,8 +817,11 @@ static TjsStatus vm_exec_1tryte(TjsVm *vm, uint8_t b0, uint8_t b1,
                 tjs_ugr_from_i64(&res, (d.flags & TJS_DESC_REAL) ? 1 : -1, 0, 1);
                 return tjs_vm_push_ugr(vm, &res);
             }
-            if (b1 == 0x05u) { /* BYTE.LEN */
-                tjs_ugr_from_i64(&res, (int64_t)d.byte_len, 0, 1);
+            if (b1 == 0x05u) { /* BYTE.LEN: size as a BCT stream, not the stored size */
+                TjsUgr u;
+                TjsStatus st = tjs_vm_load_ugr(vm, &d, &u);
+                if (st != TJS_OK) return st;
+                tjs_ugr_from_i64(&res, (int64_t)tjs_ugr_stream_len(&u), 0, 1);
                 return tjs_vm_push_ugr(vm, &res);
             }
             if (b1 == 0x04u) { /* TRIT.LEN */

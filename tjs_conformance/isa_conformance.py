@@ -134,11 +134,8 @@ H = CODE["HALT"]
 class Trap(Exception):
     pass
 def nearest(x):
-    """最近接整数。ちょうど中間の値は仕様に向きの定めがないため、試験の作成側で避ける。"""
-    q = (2 * x.numerator + x.denominator) // (2 * x.denominator)
-    if abs(x - q) == F(1, 2):
-        raise ValueError("tie")
-    return q
+    """最近接整数。ちょうど中間の値は小さい側（負の無限大の側）へ丸める（THY-014）。"""
+    return -((x.denominator - 2 * x.numerator) // (2 * x.denominator))
 def need_int(*xs):
     for x in xs:
         if x.im or x.re.denominator != 1:
@@ -181,7 +178,8 @@ def round_t(a, k):
     s = 3**int(k.re)
     return U(F(nearest(a.re * s), s), F(nearest(a.im * s), s))
 def round_q(a, m):
-    f = lambda x: x.limit_denominator(int(m.re))
+    # 同じ近さの候補が2つあるときは、分母の小さいほう（分母も同じなら絶対値の小さいほう）。符号について対称（THY-014）
+    f = lambda x: abs(x).limit_denominator(int(m.re)) * (-1 if x < 0 else 1)
     return U(f(a.re), f(a.im))
 def cmp_(a, b):
     if a.im or b.im:
@@ -204,7 +202,7 @@ ORACLE = {
     "NUM": lambda a: u(a.nid()[0], a.nid()[1]), "DEN": lambda a: u(a.nid()[2]),
     "UNPACK": lambda a: tuple(u(x) for x in a.nid()), "PACK": lambda n, i, d: div(u(n.re, i.re), d),
     "ROUND.N": round_n, "ROUND.T": round_t, "ROUND.Q": round_q,
-    "DIVMOD": lambda a, b: (round_n(div(a, b)), mod(a, b)), "GCD": gcd_, "IDIV": idiv,
+    "DIVMOD": lambda a, b: (div(sub(a, mod(a, b)), b), mod(a, b)), "GCD": gcd_, "IDIV": idiv,
     "IREM": lambda a, b: u(a.re - idiv(a, b).re * b.re),
     "TLA.MIN": lambda a, b: tritwise(min, a, b), "TLA.MAX": lambda a, b: tritwise(max, a, b),
     "TLA.MUL": lambda a, b: tritwise(lambda x, y: -x*y, a, b),
@@ -409,6 +407,21 @@ def build_cases():
             op_case(f"ROUND.T {x},{k}", "ROUND.T", [z(x), z(k)])
         for m in (1, 10, 100, 3**11):
             op_case(f"ROUND.Q {x},{m}", "ROUND.Q", [z(x), z(m)])
+    # --- 端数がちょうど半分（THY-014）
+    for x in (F(1, 2), F(-1, 2), F(3, 2), F(-3, 2), F(5, 2), F(-5, 2), F(2 * 3**20 + 1, 2), F(-2 * 3**20 - 1, 2)):
+        op_case(f"ROUND.N {x} (半分)", "ROUND.N", [z(x)])
+        op_case(f"ROUND.Q {x},1 (半分)", "ROUND.Q", [z(x), z(1)])
+        for k in (0, 1, 2, 5, 20):
+            op_case(f"ROUND.T {x}/3^{k},{k} (半分)", "ROUND.T", [z(x / 3**k), z(k)])
+    op_case("ROUND.N 5/2-7/2i (半分)", "ROUND.N", [z(F(5, 2), F(-7, 2))])
+    op_case("ROUND.T (5/2-7/2i)/9,2 (半分)", "ROUND.T", [z(F(5, 18), F(-7, 18)), z(2)])
+    for x, m in ((F(3, 8), 4), (F(5, 12), 4), (F(7, 12), 4), (F(5, 24), 5), (F(29, 24), 5), (F(1, 4), 2), (F(3, 4), 2)):
+        for s in (1, -1):
+            op_case(f"ROUND.Q {s * x},{m}", "ROUND.Q", [z(s * x), z(m)])
+    for a_, b_ in (((1, 1), (2, 0)), ((-1, -1), (2, 0)), ((3, -5), (2, 0)), ((3, 0), (1, 1)), ((1, 2), (0, 2))):
+        op_case(f"MOD {a_},{b_} (複素、半分)", "MOD", [z(*a_), z(*b_)])
+    for a_, b_ in ((5, 2), (-5, 2), (5, -2), (-5, -2), (1, 2), (-1, -2)):
+        op_case(f"DIVMOD {a_},{b_} (半分)", "DIVMOD", [z(a_), z(b_)])
     op_case("ROUND.T 1/7,48 (桁の上限超過)", "ROUND.T", [z(F(1, 7)), z(48)])
     op_case("ROUND.T 1/3+i/7,4", "ROUND.T", [C, z(4)])
     # --- 桁の上限とトラップ
@@ -525,7 +538,8 @@ def build_cases():
     assert len(S(len(h))) == len(S(9))
     add("SET.TH でトラップ捕捉", S(len(h)) + h[len(S(9)):] + S(A), [z(5), A], trap="DOMAIN", targets="V", ops=["SET.TH"])
     add("GC.RUN", S(3**30) + I("GC.RUN"), [z(3**30)], targets="V", ops=["GC.RUN"])
-    add("GC.STAT", S(3**30) + I("GC.STAT"), [z(3**30), z(len(bct_int(3**30)))], targets="V", ops=["GC.STAT"])
+    # GC.STAT は V-Heap の使用量そのもの。VM の格納形式は見出し4バイト＋20トリットごとに4バイト（tjs_ugr.h）
+    add("GC.STAT", S(3**30) + I("GC.STAT"), [z(3**30), z(4 + 4 * -(-len(trits(3**30)) // 20))], targets="V", ops=["GC.STAT"])
     add("RET.TRAP 復帰先なし", I("RET.TRAP"), trap="STACK", targets="V", ops=["RET.TRAP"])
     add("SYS 未定義番号", I("SYS", 99), trap="ILLEGAL", targets="V", ops=["SYS"])
     # --- TN20K: システムコール・文脈切替（処理部は Bank 0 の空スタックから始まる）

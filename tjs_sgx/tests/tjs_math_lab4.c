@@ -240,12 +240,12 @@ static void test_10_combinatorics_graphs(void) {
      *  t2: (-,-,-) -> -1 (FRUSTRATED: 3 mutual enemies!)
      *  t1: (+,+,-) -> -1 (FRUSTRATED: friend of friend is enemy!)
      *  t0: (+,0,-) ->  0 (INCOMPLETE: missing edge -> unknown!) */
-    tjs_int_from_trenary_str(&e1, "0t++--++");
-    tjs_int_from_trenary_str(&e2, "0t+---+0");
-    tjs_int_from_trenary_str(&e3, "0t+-+---");
+    tjs_int_from_ternary_str(&e1, "0t++--++");
+    tjs_int_from_ternary_str(&e2, "0t+---+0");
+    tjs_int_from_ternary_str(&e3, "0t+-+---");
     tjs_int_tla_binary(&t12, &e1, &e2, TLA_OP_MUL);
     tjs_int_tla_binary(&triad_sign, &t12, &e3, TLA_OP_MUL); /* 2 TLA.MUL ops -> exact e1*e2*e3 in parallel! */
-    char ts[32]; tjs_int_to_trenary_str(&triad_sign, ts, sizeof(ts));
+    char ts[32]; tjs_int_to_ternary_str(&triad_sign, ts, sizeof(ts));
     printf("  Harary Signed Graph 6-Triad Balance via 2x TLA.MUL(e1,e2,e3): %s (+:bal, -:frust, 0:open)\n", ts);
     CHECK(strcmp(ts, "+++--0") == 0, "Harary signed graph balance detected in 2 TLA.MUL ops == +++--0");
 }
@@ -441,7 +441,8 @@ static void test_13_mathematical_logic(void) {
      *   Bochvar: MAX(+1, NaN) == NaN (fatal error strictly propagates!) */
     TjsInt pos1, zero0, nan_v, r_kl, r_bo;
     tjs_int_from_i64(&pos1, 1); tjs_int_zero(&zero0);
-    memset(&nan_v, 0, sizeof(nan_v)); nan_v.len = 1; nan_v.bytes[0] = TJS_TRIT_NAN;
+    const uint8_t nan_trib = TJS_TRIT_NAN;
+    tjs_int_from_tribbles(&nan_v, &nan_trib, 1);
     TjsStatus st_kl = tjs_int_tla_binary(&r_kl, &pos1, &zero0, TLA_OP_MAX);
     TjsStatus st_bo = tjs_int_tla_binary(&r_bo, &pos1, &nan_v, TLA_OP_MAX);
     printf("  4-Valued Distinction: Kleene MAX(+1, 0)=%+d (OK) | Bochvar MAX(+1, NaN)=ERR (st=%d)\n",

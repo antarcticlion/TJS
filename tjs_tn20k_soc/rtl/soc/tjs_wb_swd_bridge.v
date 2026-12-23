@@ -1,8 +1,8 @@
 // =============================================================================
 // tjs_wb_swd_bridge.v — Minimal 2-Wire SWD (ADIv5 DP+MEM-AP) -> Wishbone B4 Master
-// + Dual-Core Debug Control Slave (0x4000_8000, Slot P8)
+// + Core Debug Control Slave (0x4000_8000, Slot P8)
 // Allows OpenOCD / CMSIS-DAP probe to read/write the entire 32-bit Wishbone
-// space (SRAM, SDRAM, QSPI, and P8 Core0/Core1 Halt/Step/Resume registers).
+// space (SRAM, SDRAM, QSPI, and P8 core Halt/Step/Resume registers).
 // =============================================================================
 `timescale 1ns/1ps
 
@@ -27,7 +27,7 @@ module tjs_wb_swd_bridge (
     input  wire        wbm_ack_i,
     input  wire        wbm_err_i,
 
-    // Wishbone Slave (P8: 0x4000_8000 Dual-Core Debug Unit)
+    // Wishbone Slave (P8: 0x4000_8000 Core Debug Unit)
     input  wire [11:0] wbs_adr_i,
     input  wire [31:0] wbs_dat_i,
     output reg  [31:0] wbs_dat_o,
@@ -36,17 +36,12 @@ module tjs_wb_swd_bridge (
     input  wire        wbs_cyc_i,
     output reg         wbs_ack_o,
 
-    // Core 0 & Core 1 Debug Sideband
+    // Core Debug Sideband
     output reg         c0_halt_req_o,
-    output reg         c1_halt_req_o,
     output reg         c0_step_pulse_o,
-    output reg         c1_step_pulse_o,
     input  wire        c0_halted_i,
-    input  wire        c1_halted_i,
     input  wire [31:0] c0_pc_i,
-    input  wire [31:0] c0_sp_fp_i,
-    input  wire [31:0] c1_pc_i,
-    input  wire [31:0] c1_sp_fp_i
+    input  wire [31:0] c0_sp_fp_i
 );
     assign wbm_sel_o = 4'hF;
 
@@ -119,15 +114,12 @@ module tjs_wb_swd_bridge (
             wbs_ack_o       <= 1'b0;
             wbs_dat_o       <= 32'd0;
             c0_halt_req_o   <= 1'b0;
-            c1_halt_req_o   <= 1'b0;
             c0_step_pulse_o <= 1'b0;
-            c1_step_pulse_o <= 1'b0;
         end else begin
             swclk_sync      <= {swclk_sync[1:0], swclk_i};
             swdio_sync      <= {swdio_sync[0],   swdio_i};
             wbs_ack_o       <= wbs_req;
             c0_step_pulse_o <= 1'b0;
-            c1_step_pulse_o <= 1'b0;
 
             // ---- Wishbone Master completion ----
             if (wb_busy_r && (wbm_ack_i || wbm_err_i)) begin
@@ -143,18 +135,14 @@ module tjs_wb_swd_bridge (
                 if (wbs_we_i) begin
                     if (woff == 4'h0) begin
                         c0_halt_req_o   <= wbs_dat_i[0];
-                        c1_halt_req_o   <= wbs_dat_i[1];
                         c0_step_pulse_o <= wbs_dat_i[8];
-                        c1_step_pulse_o <= wbs_dat_i[9];
                     end
                 end else begin
                     case (woff)
-                        4'h0: wbs_dat_o <= {30'd0, c1_halt_req_o, c0_halt_req_o};
-                        4'h1: wbs_dat_o <= {30'd0, c1_halted_i, c0_halted_i};
+                        4'h0: wbs_dat_o <= {31'd0, c0_halt_req_o};
+                        4'h1: wbs_dat_o <= {31'd0, c0_halted_i};
                         4'h2: wbs_dat_o <= c0_pc_i;
                         4'h3: wbs_dat_o <= c0_sp_fp_i;
-                        4'h4: wbs_dat_o <= c1_pc_i;
-                        4'h5: wbs_dat_o <= c1_sp_fp_i;
                         default: wbs_dat_o <= 32'd0;
                     endcase
                 end

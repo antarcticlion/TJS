@@ -445,8 +445,10 @@ static void test_25_orthogonal_polynomials(void) {
 static int sum_trits_6(const TjsInt *v) {
     /* Sum the 6 balanced trits of a 2-byte TJS integer */
     int acc = 0;
+    uint8_t trib[TJS_BIGNUM_MAX_BYTES] = { 0 };
+    tjs_int_to_tribbles(v, trib);
     for (int i = 0; i < 6; i++) {
-        uint8_t b = (i / 3 < v->len) ? v->bytes[i / 3] : 0u;
+        uint8_t b = trib[i / 3];
         uint8_t c = (uint8_t)((b >> ((i % 3) * 2)) & 0x03u);
         if (c == 1u) acc += 1;
         else if (c == 2u) acc -= 1;
@@ -456,14 +458,16 @@ static int sum_trits_6(const TjsInt *v) {
 
 static TjsInt rotl_trits_6(const TjsInt *s) {
     /* Rotate 6-trit ring left by 1 trit: s_{i} -> s_{(i+1) mod 6} */
-    TjsInt out; memset(&out, 0, sizeof(out)); out.len = 2;
+    TjsInt out;
+    uint8_t in[TJS_BIGNUM_MAX_BYTES] = { 0 }, rot[2] = { 0 };
+    tjs_int_to_tribbles(s, in);
     for (int i = 0; i < 6; i++) {
         int src = (i + 5) % 6;
-        uint8_t b = (src / 3 < s->len) ? s->bytes[src / 3] : 0u;
+        uint8_t b = in[src / 3];
         uint8_t c = (uint8_t)((b >> ((src % 3) * 2)) & 0x03u);
-        out.bytes[i / 3] |= (uint8_t)(c << ((i % 3) * 2));
+        rot[i / 3] |= (uint8_t)(c << ((i % 3) * 2));
     }
-    tjs_int_normalize(&out);
+    tjs_int_from_tribbles(&out, rot, 2);
     return out;
 }
 

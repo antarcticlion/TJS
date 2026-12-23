@@ -6,9 +6,9 @@
 
 .bdata
 title:  .ascii "+----------------------------------------------------------------------------+"
-banner: .ascii "|  TJS (Trenary Junction Streamer) v0.3 - sgnano RP2350B Screen Mode Demo   |"
+banner: .ascii "|  TJS (Ternary Junction Streamer) v0.3 - sgnano RP2350B Screen Mode Demo   |"
 lbl1:   .ascii "1) Exact Gaussian Rational : (1/3 + 1/7i) / (2/5 - 3/11i) = "
-lbl2:   .ascii "2) Trenary Format          : "
+lbl2:   .ascii "2) Ternary Format          : "
 lbl3:   .ascii "3) Exact Decimal Expansion : "
 lbl4:   .ascii "4) Elapsed VM Time (ms)    : "
 nl:     .ascii "\n"
@@ -60,7 +60,7 @@ main:
     LIT.S lbl2.len
     SYS SYS_PUTS
     LOAD.L 0
-    LIT.S FMT_TRENARY
+    LIT.S FMT_TERNARY
     SYS SYS_PUT_UGR
 
     LIT.S 4

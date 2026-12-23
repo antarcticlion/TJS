@@ -1,14 +1,13 @@
 // =============================================================================
-// tjs_tn20k_soc_top.v (v0.4) — Tang Nano 20K (GW2AR-18) Dual-Core 3t TJS SMP SoC
-// Baseline Configuration (~15,140 LUT4 [73.0%] / 40 BSRAM / 4 DSP):
-//   - 2x 3-trit TJS SMP Cores (v0.4: 64b TjsDesc, V-Heap 48t UGR, 160b DSP/Bignum,
-//     354-uop Shared Dual-Port uCode ROM, JMP.IND/CALL.IND, LOAD.B/STORE.B, W32.*)
-//   - SMP IPC (Beat Timers, Doorbell, 16x64b SSRAM Mailbox, 16ch Spinlock/TSem)
-//   - SMP Interrupt Controller (32 IRQs, 2-Core priority/threshold, Claim/Complete)
+// tjs_tn20k_soc_top.v (v0.4) — Tang Nano 20K (GW2AR-18) Single-Core 3t TJS SoC
+//   - 1x 3-trit TJS Core (v0.4: 64b TjsDesc, V-Heap 48t UGR, 160b DSP/Bignum,
+//     uCode ROM, JMP.IND/CALL.IND, LOAD.B/STORE.B, W32.*)
+//   - IPC (Beat Timer, Doorbells, 16x64b SSRAM Mailbox, 16ch Spinlock/TSem)
+//   - Interrupt Controller (32 IRQs, priority/threshold, Claim/Complete)
 //   - DMA-L 16ch (SSRAM context, DREQ, CHAIN_TO, Scatter-Gather, BCT TAG_END GC)
 //   - 22-pin MCULINK (8b TX + 8b RX + 6b Flow/Sync -> RP2350B)
 //   - UART0 (BL616 USB-UART) + UART1 (External 2-pin)
-//   - SWD (2-pin ADIv5 DP+MEM-AP -> Wishbone Master + Dual-Core Debug)
+//   - SWD (2-pin ADIv5 DP+MEM-AP -> Wishbone Master + Core Debug)
 //   - 16-bit GPIO (8 Header + 6 Onboard LEDs + 2 Onboard Buttons, Edge IRQ, 3-State)
 //   - 4KB BootROM (QSPI/UART0 Loader) + 28KB Shared Fast SRAM + 8MB 32b SDRAM + 8MB QSPI
 // =============================================================================
@@ -72,9 +71,8 @@ module tjs_tn20k_soc_top #(
     output wire        sdram_dq_oe_o,
     input  wire [31:0] sdram_dq_i
 );
-    // ---- Wishbone Master Wires ----
+    // ---- Wishbone Master Wires (master ID 1 is unused: this SoC has one core) ----
     wire [31:0] m0_adr, m0_wdat, m0_rdat; wire [3:0] m0_sel; wire m0_we, m0_stb, m0_cyc, m0_lock, m0_ack, m0_err;
-    wire [31:0] m1_adr, m1_wdat, m1_rdat; wire [3:0] m1_sel; wire m1_we, m1_stb, m1_cyc, m1_lock, m1_ack, m1_err;
     wire [31:0] m2_adr, m2_wdat, m2_rdat; wire [3:0] m2_sel; wire m2_we, m2_stb, m2_cyc, m2_ack, m2_err;
     wire [31:0] m3_adr, m3_wdat, m3_rdat; wire [3:0] m3_sel; wire m3_we, m3_stb, m3_cyc, m3_ack, m3_err;
 
@@ -90,14 +88,13 @@ module tjs_tn20k_soc_top #(
     wire        s0_ack, s1_ack, s2_ack, s3_ack, s4_ack;
 
     // ---- Core Control, Debug & Interrupt Wires ----
-    wire        c0_run, c1_run, c0_sw_rst, c1_sw_rst;
-    wire [31:0] c1_boot_pc;
-    wire        c0_halt_req, c1_halt_req, c0_step, c1_step, c0_halted, c1_halted;
-    wire [31:0] c0_pc, c0_sp_fp, c1_pc, c1_sp_fp;
-    wire        c0_irq, c1_irq;
+    wire        c0_run, c0_sw_rst;
+    wire        c0_halt_req, c0_step, c0_halted;
+    wire [31:0] c0_pc, c0_sp_fp;
+    wire        c0_irq;
 
     // ---- 32 IRQ Bus ----
-    wire        irq_beat0, irq_beat1, irq_swp0, irq_swp1;
+    wire        irq_beat0, irq_swp0;
     wire        irq_db0, irq_db1, irq_mb10, irq_mb01;
     wire        irq_mcu_rx, irq_mcu_tx, irq_u0, irq_u1, irq_gpio, irq_qspi, irq_dma_err;
     wire [15:0] irq_dma_ch;
@@ -112,14 +109,14 @@ module tjs_tn20k_soc_top #(
         irq_u0,         // [10]    UART0
         irq_mcu_tx,     // [9]     MCULINK TX
         irq_mcu_rx,     // [8]     MCULINK RX
-        irq_mb01,       // [7]     Mailbox 0->1
-        irq_mb10,       // [6]     Mailbox 1->0
-        irq_db1,        // [5]     Doorbell -> Core1
-        irq_db0,        // [4]     Doorbell -> Core0
-        irq_swp1,       // [3]     SW-Pend Core1
-        irq_swp0,       // [2]     SW-Pend Core0
-        irq_beat1,      // [1]     Beat Timer Core1
-        irq_beat0       // [0]     Beat Timer Core0
+        irq_mb01,       // [7]     Mailbox 01
+        irq_mb10,       // [6]     Mailbox 10
+        irq_db1,        // [5]     Doorbell 1
+        irq_db0,        // [4]     Doorbell 0
+        1'b0,           // [3]     Reserved
+        irq_swp0,       // [2]     SW-Pend
+        1'b0,           // [1]     Reserved
+        irq_beat0       // [0]     Beat Timer
     };
 
     // ---- 16 DREQ Lines for DMA-L ----
@@ -133,20 +130,20 @@ module tjs_tn20k_soc_top #(
         1'b1                      // [0]   Always Ready (Mem2Mem)
     };
 
-    // ---- 1. Shared True Dual-Port Microcode ROM (2 BSRAM shared by Core 0 & Core 1!) ----
-    wire [9:0]  c0_upc, c1_upc;
-    wire [31:0] c0_uinsn, c1_uinsn;
-    wire [3:0]  c0_trap, c1_trap;
+    // ---- 1. Microcode ROM (port B is unused) ----
+    wire [9:0]  c0_upc;
+    wire [31:0] c0_uinsn;
+    wire [3:0]  c0_trap;
 
     tjs_ucode_rom_dp u_ucode_rom (
         .clk     (sys_clk),
         .pc_a_i  (c0_upc),
         .insn_a_o(c0_uinsn),
-        .pc_b_i  (c1_upc),
-        .insn_b_o(c1_uinsn)
+        .pc_b_i  (10'd0),
+        .insn_b_o()
     );
 
-    // ---- 1b. Dual-Core 3t TJS SMP Cores (v0.4: V-Heap 48t UGR + BootROM ISA) ----
+    // ---- 1b. 3t TJS Core (v0.4: V-Heap 48t UGR + BootROM ISA) ----
     tjs_core_3t_wb #(.CORE_ID(0), .RESET_PC(32'h0000_0000), .VHEAP_BASE(32'h2000_1000), .VHEAP_SIZE(32'h0000_0F00)) u_core0 (
         .clk(sys_clk), .rst_n(rst_n),
         .run_en_i(c0_run), .sw_rst_i(c0_sw_rst), .boot_pc_i(32'h0000_0000),
@@ -160,26 +157,12 @@ module tjs_tn20k_soc_top #(
         .wb_ack_i(m0_ack), .wb_err_i(m0_err)
     );
 
-    tjs_core_3t_wb #(.CORE_ID(1), .RESET_PC(32'h1000_0000), .VHEAP_BASE(32'h2000_2000), .VHEAP_SIZE(32'h0000_0F00)) u_core1 (
-        .clk(sys_clk), .rst_n(rst_n),
-        .run_en_i(c1_run), .sw_rst_i(c1_sw_rst), .boot_pc_i(c1_boot_pc),
-        .dbg_halt_req_i(c1_halt_req), .dbg_step_pulse_i(c1_step),
-        .dbg_halted_o(c1_halted), .dbg_pc_o(c1_pc), .dbg_sp_fp_o(c1_sp_fp),
-        .last_trap_o(c1_trap),
-        .ucode_pc_o(c1_upc), .ucode_insn_i(c1_uinsn),
-        .ext_irq_i(c1_irq),
-        .wb_adr_o(m1_adr), .wb_dat_o(m1_wdat), .wb_dat_i(m1_rdat), .wb_sel_o(m1_sel),
-        .wb_we_o(m1_we), .wb_stb_o(m1_stb), .wb_cyc_o(m1_cyc), .wb_lock_o(m1_lock),
-        .wb_ack_i(m1_ack), .wb_err_i(m1_err)
-    );
 
-    // ---- 2. Wishbone B4 4-Master x 6-Slave Crossbar ----
+    // ---- 2. Wishbone B4 3-Master x 6-Slave Crossbar ----
     tjs_wb_xbar u_xbar (
         .clk(sys_clk), .rst_n(rst_n),
         .m0_adr_i(m0_adr), .m0_dat_i(m0_wdat), .m0_dat_o(m0_rdat), .m0_sel_i(m0_sel),
         .m0_we_i(m0_we), .m0_stb_i(m0_stb), .m0_cyc_i(m0_cyc), .m0_lock_i(m0_lock), .m0_ack_o(m0_ack), .m0_err_o(m0_err),
-        .m1_adr_i(m1_adr), .m1_dat_i(m1_wdat), .m1_dat_o(m1_rdat), .m1_sel_i(m1_sel),
-        .m1_we_i(m1_we), .m1_stb_i(m1_stb), .m1_cyc_i(m1_cyc), .m1_lock_i(m1_lock), .m1_ack_o(m1_ack), .m1_err_o(m1_err),
         .m2_adr_i(m2_adr), .m2_dat_i(m2_wdat), .m2_dat_o(m2_rdat), .m2_sel_i(m2_sel),
         .m2_we_i(m2_we), .m2_stb_i(m2_stb), .m2_cyc_i(m2_cyc), .m2_lock_i(1'b0),    .m2_ack_o(m2_ack), .m2_err_o(m2_err),
         .m3_adr_i(m3_adr), .m3_dat_i(m3_wdat), .m3_dat_o(m3_rdat), .m3_sel_i(m3_sel),
@@ -257,26 +240,23 @@ module tjs_tn20k_soc_top #(
                     p_stb_p6 ? p6_dat : p_stb_p7 ? p7_dat : p_stb_p8 ? p8_dat : 32'd0;
     assign s4_ack = p0_ack | p1_ack | p2_ack | p3_ack | p4_ack | p5_ack | p6_ack | p7_ack | p8_ack;
 
-    // P0: SMP IPC & Beat Timer
+    // P0: IPC & Beat Timer
     tjs_wb_smp_ipc u_ipc (
         .clk(sys_clk), .rst_n(rst_n), .master_id_i(active_master_id),
         .wb_adr_i(s_adr[11:0]), .wb_dat_i(s_dat), .wb_dat_o(p0_dat),
         .wb_we_i(s_we), .wb_stb_i(p_stb_p0), .wb_cyc_i(s_cyc), .wb_ack_o(p0_ack),
-        .core0_run_o(c0_run), .core1_run_o(c1_run),
-        .core0_sw_rst_o(c0_sw_rst), .core1_sw_rst_o(c1_sw_rst),
-        .core1_boot_pc_o(c1_boot_pc),
-        .irq_beat0_o(irq_beat0), .irq_beat1_o(irq_beat1),
-        .irq_sw_pend0_o(irq_swp0), .irq_sw_pend1_o(irq_swp1),
+        .core0_run_o(c0_run), .core0_sw_rst_o(c0_sw_rst),
+        .irq_beat0_o(irq_beat0), .irq_sw_pend0_o(irq_swp0),
         .irq_dbell0_o(irq_db0), .irq_dbell1_o(irq_db1),
         .irq_mbox_1to0_o(irq_mb10), .irq_mbox_0to1_o(irq_mb01)
     );
 
-    // P1: SMP Interrupt Controller (32 IRQs, 2 Cores)
+    // P1: Interrupt Controller (32 IRQs)
     tjs_wb_intc u_intc (
         .clk(sys_clk), .rst_n(rst_n),
         .wb_adr_i(s_adr[11:0]), .wb_dat_i(s_dat), .wb_dat_o(p1_dat),
         .wb_we_i(s_we), .wb_stb_i(p_stb_p1), .wb_cyc_i(s_cyc), .wb_ack_o(p1_ack),
-        .irq_src_i(irq_vec), .core0_irq_o(c0_irq), .core1_irq_o(c1_irq)
+        .irq_src_i(irq_vec), .core0_irq_o(c0_irq)
     );
 
     // P2: DMA-L 16-Channel Engine (Master M2 + Slave P2)
@@ -340,7 +320,7 @@ module tjs_tn20k_soc_top #(
         .dreq_tx_o(dreq_q_tx), .dreq_rx_o(dreq_q_rx), .irq_done_o(irq_qspi)
     );
 
-    // M3 + P8: SWD-to-Wishbone Debug Bridge & Dual-Core Halt/Step Controller
+    // M3 + P8: SWD-to-Wishbone Debug Bridge & Core Halt/Step Controller
     tjs_wb_swd_bridge u_swd (
         .clk(sys_clk), .rst_n(rst_n),
         .swclk_i(swclk_i), .swdio_i(swdio_i), .swdio_o(swdio_o), .swdio_oe_o(swdio_oe_o),
@@ -348,9 +328,7 @@ module tjs_tn20k_soc_top #(
         .wbm_we_o(m3_we), .wbm_stb_o(m3_stb), .wbm_cyc_o(m3_cyc), .wbm_ack_i(m3_ack), .wbm_err_i(m3_err),
         .wbs_adr_i(s_adr[11:0]), .wbs_dat_i(s_dat), .wbs_dat_o(p8_dat),
         .wbs_we_i(s_we), .wbs_stb_i(p_stb_p8), .wbs_cyc_i(s_cyc), .wbs_ack_o(p8_ack),
-        .c0_halt_req_o(c0_halt_req), .c1_halt_req_o(c1_halt_req),
-        .c0_step_pulse_o(c0_step), .c1_step_pulse_o(c1_step),
-        .c0_halted_i(c0_halted), .c1_halted_i(c1_halted),
-        .c0_pc_i(c0_pc), .c0_sp_fp_i(c0_sp_fp), .c1_pc_i(c1_pc), .c1_sp_fp_i(c1_sp_fp)
+        .c0_halt_req_o(c0_halt_req), .c0_step_pulse_o(c0_step),
+        .c0_halted_i(c0_halted), .c0_pc_i(c0_pc), .c0_sp_fp_i(c0_sp_fp)
     );
 endmodule

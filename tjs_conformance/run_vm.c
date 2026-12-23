@@ -25,12 +25,15 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; i < vm.sp; i++) {
             const TjsDesc *d = &vm.dstack[i];
             unsigned sg = (d->sign_trit == 0) ? 0u : (d->sign_trit == 1) ? 1u : (d->sign_trit == -1) ? 2u : 3u;
-            printf("D %02x %u %u ", d->flags, sg, d->byte_len);
-            for (uint32_t j = 0; j < d->byte_len; j++) {
-                uint8_t b = (d->flags & TJS_DESC_INLINE) ? (uint8_t)(d->v_ptr >> (8u * j))
-                                                         : vm.vheap_space[vm.vheap_active][d->v_ptr + j];
-                printf("%02x", b);
-            }
+            /* the VM keeps values in its own format; compare them as the BCT streams the RTL and SIM hold */
+            TjsUgr u;
+            uint8_t bct[TJS_UGR_MAX_STREAM];
+            size_t len = 0;
+            if (tjs_vm_load_ugr(&vm, d, &u) != TJS_OK ||
+                tjs_ugr_encode_stream(&u, bct, sizeof(bct), &len) != TJS_OK) return 2;
+            unsigned flags = (d->flags & ~(unsigned)TJS_DESC_INLINE) | (len <= 4u ? TJS_DESC_INLINE : 0u);
+            printf("D %02x %u %u ", flags, sg, (unsigned)len);
+            for (size_t j = 0; j < len; j++) printf("%02x", bct[j]);
             printf("\n");
         }
         tjs_vm_free(&vm);

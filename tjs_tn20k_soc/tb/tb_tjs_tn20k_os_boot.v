@@ -1,15 +1,15 @@
 // =============================================================================
-// tb_tjs_tn20k_os_boot.v — Full Cold-Boot End-to-End TJSBEATOS SMP + MCULINK TB
+// tb_tjs_tn20k_os_boot.v — Full Cold-Boot End-to-End TJSBEATOS + MCULINK TB
 //
 // Exercises the ENTIRE Tang Nano 20K hardware & OS stack from power-on reset:
 //   1. BootROM (bootrom/bootrom.hex) detects "TJS0" in SPI Flash @ 0x3010_0000
-//   2. DMA-L Ch0 copies 3,830B tjsbeatos_tn20k.tjs -> 32-bit SDRAM (0x2000_0000)
-//   3. BootROM launches Core 1 (0x2000_0DFE) & jumps Core 0 -> TJSBEATOS
-//   4. Core 0 runs 3 preemptive tasks across Hardware Banks 1..3 (Kernel=Bank 0):
+//   2. DMA-L Ch0 copies the code of tjsbeatos_tn20k.tjs -> 32-bit SDRAM (0x2000_0000)
+//   3. BootROM jumps to TJSBEATOS
+//   4. The core runs 3 preemptive tasks across Hardware Banks 1..3 (Kernel=Bank 0):
 //        - Beat Timer 0 hardware IRQ0 preemption
 //        - Priority Inheritance (T_LOW[4] boosted to 20 -> unlocks -> T_HIGH[20])
 //        - Real 22-pin 4-phase MCULINK L2 CRC-16 CON_WRITE + BLK_READ <-> RP2350B
-//   5. Core 1 services hardware Doorbell 1 IRQ5, runs TRIT.LEN(3^9), replies Mailbox
+//   5. T_HIGH rings Doorbell 1 (IRQ5), runs TRIT.LEN(3^9) and passes the message through both mailboxes
 //
 // Run:
 //   iverilog -g2001 -Wall -o sim_os_boot rtl/core/*.v rtl/soc/tjs_wb_*.v \
@@ -242,13 +242,13 @@ module tb_tjs_tn20k_os_boot;
     wire [31:0] w_ctx_sw   = dut.u_fast_sram.mem[13'h402]; // 0x1000_1008
     wire [31:0] w_pi_boost = dut.u_fast_sram.mem[13'h403]; // 0x1000_100C
     wire [31:0] w_done     = dut.u_fast_sram.mem[13'h406]; // 0x1000_1018
-    wire [31:0] w_c1_irq   = dut.u_fast_sram.mem[13'h407]; // 0x1000_101C
+    wire [31:0] w_db1_irq   = dut.u_fast_sram.mem[13'h407]; // 0x1000_101C
     wire [31:0] w_ugr      = dut.u_fast_sram.mem[13'h480]; // 0x1000_1200
     wire [31:0] w_con_cmd  = dut.u_fast_sram.mem[13'h481]; // 0x1000_1204
     wire [31:0] w_con_len  = dut.u_fast_sram.mem[13'h482]; // 0x1000_1208
     wire [31:0] w_blk_cmd  = dut.u_fast_sram.mem[13'h483]; // 0x1000_120C
     wire [31:0] w_blk_mag  = dut.u_fast_sram.mem[13'h484]; // 0x1000_1210
-    wire [31:0] w_c1_tlen  = dut.u_fast_sram.mem[13'h485]; // 0x1000_1214
+    wire [31:0] w_tlen  = dut.u_fast_sram.mem[13'h485]; // 0x1000_1214
     wire [31:0] w_mb_lo    = dut.u_fast_sram.mem[13'h486]; // 0x1000_1218
     wire [31:0] w_mb_hi    = dut.u_fast_sram.mem[13'h487]; // 0x1000_121C
 
@@ -258,10 +258,10 @@ module tb_tjs_tn20k_os_boot;
         repeat (5) @(posedge clk);
         rst_n = 1'b1;
 
-        // Run up to 1,200,000 cycles (exits early as soon as both cores halt!)
+        // Run up to 1,200,000 cycles (exits early as soon as the core halts)
         for (cyc = 0; cyc < 1200000; cyc = cyc + 1) begin
             @(posedge clk);
-            if (w_done === 32'd7 && gpio_out[13:8] === 6'h3F && dut.c0_halted && dut.c1_halted) begin
+            if (w_done === 32'd7 && gpio_out[13:8] === 6'h3F && dut.c0_halted) begin
                 cyc = 1200000;
             end
         end
@@ -270,24 +270,24 @@ module tb_tjs_tn20k_os_boot;
             w_ticks    >=  32'd1 &&
             w_ctx_sw   >=  32'd4 &&
             w_pi_boost === 32'd1 &&
-            w_c1_irq   === 32'd1 &&
+            w_db1_irq   === 32'd1 &&
             w_ugr      === 32'h0164_8499 &&
             w_con_cmd  === 32'h0000_0090 &&
             w_con_len  === 32'd16 &&
             w_blk_cmd  === 32'h0000_00A1 &&
             w_blk_mag  === 32'h544A_5346 &&
-            w_c1_tlen  === 32'h0000_0011 &&
+            w_tlen  === 32'h0000_0011 &&
             w_mb_lo    === 32'h0164_8499 &&
             w_mb_hi    === 32'h8903_0004 &&
             gpio_out[13:8] === 6'h3F) begin
-            $display("=== tb_tjs_tn20k_os_boot RESULT: PASS (Cold Boot -> TJSBEATOS SMP + Beat IRQ + PI + 4-Phase MCULINK!) ===");
-            $display("    ticks=%0d ctx_sw=%0d pi_boost=%0d c1_irq5=%0d ugr=0x%08X blk=0x%08X",
-                     w_ticks, w_ctx_sw, w_pi_boost, w_c1_irq, w_ugr, w_blk_mag);
+            $display("=== tb_tjs_tn20k_os_boot RESULT: PASS (Cold Boot -> TJSBEATOS + Beat IRQ + PI + 4-Phase MCULINK!) ===");
+            $display("    ticks=%0d ctx_sw=%0d pi_boost=%0d db1_irq5=%0d ugr=0x%08X blk=0x%08X",
+                     w_ticks, w_ctx_sw, w_pi_boost, w_db1_irq, w_ugr, w_blk_mag);
         end else begin
             $display("=== tb_tjs_tn20k_os_boot RESULT: FAIL ===");
-            $display("    done=%0d ticks=%0d ctx=%0d pi=%0d c1irq=%0d ugr=0x%08X con=0x%02X/%0d blk=0x%02X/0x%08X tlen=0x%02X mb=0x%08X_%08X led=0x%02X",
-                     w_done, w_ticks, w_ctx_sw, w_pi_boost, w_c1_irq, w_ugr, w_con_cmd, w_con_len,
-                     w_blk_cmd, w_blk_mag, w_c1_tlen, w_mb_hi, w_mb_lo, gpio_out[13:8]);
+            $display("    done=%0d ticks=%0d ctx=%0d pi=%0d db1irq=%0d ugr=0x%08X con=0x%02X/%0d blk=0x%02X/0x%08X tlen=0x%02X mb=0x%08X_%08X led=0x%02X",
+                     w_done, w_ticks, w_ctx_sw, w_pi_boost, w_db1_irq, w_ugr, w_con_cmd, w_con_len,
+                     w_blk_cmd, w_blk_mag, w_tlen, w_mb_hi, w_mb_lo, gpio_out[13:8]);
         end
         $finish;
     end

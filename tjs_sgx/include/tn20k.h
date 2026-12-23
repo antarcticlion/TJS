@@ -1,4 +1,4 @@
-/* tn20k.h - Tang Nano 20K Dual-Core 3t TJS SMP SoC Bare-Metal C99 Header for sgtcc (ISA v0.6) */
+/* tn20k.h - Tang Nano 20K 3t TJS SoC (one core) Bare-Metal C99 Header for sgtcc (ISA v0.6) */
 #ifndef TJS_TN20K_SGTCC_H
 #define TJS_TN20K_SGTCC_H
 
@@ -10,7 +10,6 @@
 #define TN20K_IPC_CORE_ID      0x40000000
 #define TN20K_IPC_SYS_VER      0x40000004
 #define TN20K_IPC_CORE_CTRL    0x40000008
-#define TN20K_IPC_CORE1_PC     0x4000000C
 #define TN20K_IPC_MTIME_LO     0x40000010
 #define TN20K_IPC_BEAT_CMP0    0x40000018
 #define TN20K_IPC_BEAT_REL0    0x4000001C
@@ -26,7 +25,6 @@
 #define TN20K_IPC_SPINLOCK0    0x40000080
 
 #define TN20K_INTC_ENABLE0     0x40001004
-#define TN20K_INTC_ENABLE1     0x40001008
 #define TN20K_INTC_CLAIM0      0x40001014
 #define TN20K_INTC_CLAIM1      0x40001018
 

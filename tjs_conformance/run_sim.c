@@ -1,4 +1,4 @@
-/* Conformance runner: executes fixed-size program slots on core 0 of tn20k_sim.c.
+/* Conformance runner: executes fixed-size program slots on tn20k_sim.c.
  * Same usage and output as run_vm.c. The program is placed at 0x10000000 (fast SRAM). */
 #define main tn20k_sim_main
 #include "../tjs_tn20k_soc/sim/tn20k_sim.c"
@@ -20,8 +20,8 @@ int main(int argc, char **argv) {
         memset(s.sdram, 0, 0x10000u); /* V-Heap and scratch area; nothing else is written */
         memset(s.sram, 0x2A, SIM_SRAM_SIZE);
         memcpy(s.sram, buf, slot);
-        TjsHwCore *c = &s.core[0];
-        core_reset_state(c, 0, 0x10000000u, true);
+        TjsHwCore *c = &s.core;
+        core_reset_state(c, 0x10000000u, true);
         c->vheap_base = c->vheap_top = 0x20001000u;
         c->vheap_limit = c->vheap_base + 0x4000u; /* VHEAP_SIZE in tb_core_batch.v */
         for (int i = 0; i < 20000 && !c->halted; i++) core_step(&s, c);

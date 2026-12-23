@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Build every variant from the shipped VM sources. Usage: build.py OUTDIR"""
+"""Build every variant from the VM sources of commit BASE. Usage: build.py OUTDIR
+
+BASE is the last commit whose VM works on BCT integers; the shipped VM has used 20-trit words since then,
+so variant T can only be built from the older sources."""
 import re, subprocess, sys, pathlib
 from concurrent.futures import ThreadPoolExecutor
 HERE = pathlib.Path(__file__).resolve().parent
-SRC = HERE.parent / "tjs_sgx" / "src"
+BASE = "5685661"
+SRC = None   # set by main(): OUTDIR/base_src
 RB = HERE / "src"
 VAR = {"T": "-DRB_T", "B1": "-DRB_B1", "T20": "-DRB_T20 -DRB_WORD", "B2": "-DRB_B2 -DRB_WORD", "G": "-DRB_B2 -DRB_G -DRB_WORD",
        "T20p": "-DRB_T20 -DRB_WORD -DRB_OTHERPOW", "B2p": "-DRB_B2 -DRB_WORD -DRB_OTHERPOW"}
@@ -17,8 +21,19 @@ def run(cmd):
     if p.returncode:
         sys.exit(1)
 
+def checkout_base(out):
+    """Copy tjs_sgx/src as of BASE into out/base_src."""
+    d = out / "base_src"; d.mkdir(parents=True, exist_ok=True)
+    git = ["git", "-C", str(HERE.parent)]
+    names = subprocess.run([*git, "ls-tree", "--full-tree", "--name-only", f"{BASE}:./tjs_sgx/src"], capture_output=True, text=True, check=True).stdout.split()
+    for n in names:
+        (d / n).write_bytes(subprocess.run([*git, "show", f"{BASE}:./tjs_sgx/src/{n}"], capture_output=True, check=True).stdout)
+    return d
+
 def main(out):
+    global SRC
     out = pathlib.Path(out).resolve()
+    SRC = checkout_base(out)
     hdr = (SRC / "tjs_bct.h").read_text()
     hdr, n = re.subn(r"(#define TJS_BIGNUM_MAX_BYTES) 128u", rf"\1 {CAP}u", hdr); assert n == 1
     word, n = re.subn(r"typedef struct \{\s*uint16_t len;.*?\} TjsInt;",

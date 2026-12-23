@@ -119,10 +119,9 @@ int8_t tjs_ugr_sign(const TjsUgr *z) {
 
 uint16_t tjs_ugr_max_comp_bytes(const TjsUgr *z) {
     if (z->is_err) return 1;
-    uint16_t m = z->nr.len;
-    if (z->ni.len > m) m = z->ni.len;
-    if (z->d.len  > m) m = z->d.len;
-    return m;
+    uint16_t m = tjs_int_byte_len(&z->nr), i = tjs_int_byte_len(&z->ni), d = tjs_int_byte_len(&z->d);
+    if (i > m) m = i;
+    return d > m ? d : m;
 }
 
 static uint16_t est_int_part_bytes(const TjsInt *num, const TjsInt *den) {
@@ -170,10 +169,7 @@ TjsStatus tjs_ugr_enforce_limit(TjsUgr *z, uint16_t limit_bytes, TjsLimitPolicy 
 
     for (uint16_t den_bytes = start_den_b; den_bytes >= 1u; den_bytes--) {
         TjsInt max_den;
-        memset(&max_den, 0, sizeof(max_den));
-        max_den.len = den_bytes;
-        for (uint16_t i = 0; i < den_bytes; i++) max_den.bytes[i] = 0x15u;
-        tjs_int_normalize(&max_den);
+        tjs_int_max_trits(&max_den, den_bytes * 3u);
         TjsUgr rounded;
         TjsStatus st = tjs_ugr_round_q(&rounded, z, &max_den);
         if (st != TJS_OK) return st;
@@ -183,6 +179,15 @@ TjsStatus tjs_ugr_enforce_limit(TjsUgr *z, uint16_t limit_bytes, TjsLimitPolicy 
         }
     }
     return TJS_ERR_DIGIT_LIMIT;
+}
+
+size_t tjs_ugr_stream_len(const TjsUgr *z) {
+    if (z->is_err) return 1u;
+    bool d_one = tjs_int_is_one(&z->d);
+    size_t n = tjs_int_byte_len(&z->nr);
+    if (!d_one || !tjs_int_is_zero(&z->ni)) n += tjs_int_byte_len(&z->ni);
+    if (!d_one) n += tjs_int_byte_len(&z->d);
+    return n;
 }
 
 TjsStatus tjs_ugr_encode_stream(const TjsUgr *z, uint8_t *out, size_t cap, size_t *out_len) {
@@ -227,7 +232,7 @@ TjsStatus tjs_ugr_encode_stream(const TjsUgr *z, uint8_t *out, size_t cap, size_
 
 static TjsStatus read_component(TjsStreamReader *sr, TjsInt *out_int,
                                 uint16_t max_bytes, uint8_t *out_end_tag) {
-    tjs_int_zero(out_int);
+    uint8_t trib[TJS_BIGNUM_MAX_BYTES];
     uint16_t len = 0;
     if (max_bytes == 0 || max_bytes > TJS_BIGNUM_MAX_BYTES) max_bytes = TJS_BIGNUM_MAX_BYTES;
     for (;;) {
@@ -241,17 +246,15 @@ static TjsStatus read_component(TjsStreamReader *sr, TjsInt *out_int,
             return TJS_OK;
         }
         if (len >= max_bytes) return TJS_ERR_DIGIT_LIMIT;
-        out_int->bytes[len++] = data;
+        trib[len++] = data;
         if (tag == TJS_TAG_END || tag == TJS_TAG_NEXT) {
-            out_int->len = len;
-            tjs_int_normalize(out_int);
             *out_end_tag = tag;
-            return TJS_OK;
+            return tjs_int_from_tribbles(out_int, trib, len);
         }
     }
 }
 
-static TjsStatus read_ugr(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_bytes, bool reduce) {
+TjsStatus tjs_ugr_decode_stream(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_bytes) {
     tjs_ugr_zero(out);
     uint8_t tag = 0;
     TjsStatus st = read_component(sr, &out->nr, max_comp_bytes, &tag);
@@ -268,15 +271,76 @@ static TjsStatus read_ugr(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_by
     if (st != TJS_OK) return st;
     if (tag == TJS_TAG_ERR) { tjs_ugr_err(out); return TJS_OK; }
     if (tag != TJS_TAG_END) return TJS_ERR_ILLEGAL;
-    return reduce ? tjs_ugr_normalize(out) : TJS_OK;
+    return tjs_ugr_normalize(out);
 }
 
-TjsStatus tjs_ugr_decode_stream(TjsStreamReader *sr, TjsUgr *out, uint16_t max_comp_bytes) {
-    return read_ugr(sr, out, max_comp_bytes, true);
+/* ---- Storage format of the VM (see tjs_ugr.h) ---- */
+
+enum { STORED_INT = 0, STORED_FRAC = 1, STORED_WORDS = 2, STORED_ERR = 3 };
+
+size_t tjs_ugr_store(const TjsUgr *z, uint8_t *out) {
+    const TjsInt *c[3] = { &z->nr, &z->ni, &z->d };
+    bool real = tjs_int_is_zero(&z->ni), whole = tjs_int_is_one(&z->d);
+    int32_t n = z->nr.w[0], d = z->d.w[0];
+    uint32_t head;
+    size_t pos = sizeof(head);
+
+    if (z->is_err || z->nr.is_nan || z->ni.is_nan || z->d.is_nan) {
+        head = STORED_ERR;
+    } else if (real && whole && z->nr.nw == 1 && n >= -(1 << 29) && n < (1 << 29)) {
+        head = STORED_INT | ((uint32_t)n << 2);
+    } else if (real && !whole && z->nr.nw == 1 && z->d.nw == 1 &&
+               n >= -(1 << 14) && n < (1 << 14) && d < (1 << 15)) {
+        head = STORED_FRAC | (((uint32_t)n & 0x7FFFu) << 2) | ((uint32_t)d << 17);
+    } else {
+        head = STORED_WORDS;
+        for (uint32_t i = 0; i < 3u; i++) {
+            uint32_t len = ((i == 1u && real) || (i == 2u && whole)) ? 0u : c[i]->nw;
+            head |= len << (5u + 9u * i);
+            memcpy(out + pos, c[i]->w, len * sizeof(c[i]->w[0]));
+            pos += len * sizeof(c[i]->w[0]);
+        }
+    }
+    memcpy(out, &head, sizeof(head));
+    return pos;
 }
 
-TjsStatus tjs_ugr_decode_stored(TjsStreamReader *sr, TjsUgr *out) {
-    return read_ugr(sr, out, 0, false);
+/* Two's complement field of the given width in the low bits of v */
+static int32_t sign_extend(uint32_t v, uint32_t bits) {
+    uint32_t top = 1u << (bits - 1u);
+    return (int32_t)((v ^ top) & (2u * top - 1u)) - (int32_t)top;
+}
+
+TjsStatus tjs_ugr_load(const uint8_t *in, size_t len, TjsUgr *z) {
+    TjsInt *c[3] = { &z->nr, &z->ni, &z->d };
+    uint32_t head;
+    size_t pos = sizeof(head);
+
+    if (len < sizeof(head)) return TJS_ERR_EOF;
+    memcpy(&head, in, sizeof(head));
+    tjs_ugr_zero(z);
+    switch (head & 3u) {
+        case STORED_INT:
+            z->nr.w[0] = sign_extend(head >> 2, 30);
+            return TJS_OK;
+        case STORED_FRAC:
+            z->nr.w[0] = sign_extend((head >> 2) & 0x7FFFu, 15);
+            z->d.w[0]  = (int32_t)(head >> 17);
+            return TJS_OK;
+        case STORED_ERR:
+            z->is_err = 1;
+            return TJS_OK;
+        default:
+            for (uint32_t i = 0; i < 3u; i++) {
+                uint32_t n = (head >> (5u + 9u * i)) & 511u;
+                if (n == 0) continue;
+                if (n > TJS_INT_WORDS || pos + n * sizeof(c[i]->w[0]) > len) return TJS_ERR_ILLEGAL;
+                memcpy(c[i]->w, in + pos, n * sizeof(c[i]->w[0]));
+                c[i]->nw = (uint16_t)n;
+                pos += n * sizeof(c[i]->w[0]);
+            }
+            return TJS_OK;
+    }
 }
 
 static TjsStatus ugr_add_sub(TjsUgr *out, const TjsUgr *a, const TjsUgr *b, bool is_sub) {
@@ -715,9 +779,9 @@ size_t tjs_ugr_format(const TjsUgr *z, int fmt, char *buf, size_t cap) {
     if (z->is_err) return (size_t)snprintf(buf, cap, "ERR(NaN)");
     char s_nr[400], s_ni[400], s_d[400];
     if (fmt < 0) {
-        tjs_int_to_trenary_str(&z->nr, s_nr, sizeof(s_nr));
-        tjs_int_to_trenary_str(&z->ni, s_ni, sizeof(s_ni));
-        tjs_int_to_trenary_str(&z->d,  s_d,  sizeof(s_d));
+        tjs_int_to_ternary_str(&z->nr, s_nr, sizeof(s_nr));
+        tjs_int_to_ternary_str(&z->ni, s_ni, sizeof(s_ni));
+        tjs_int_to_ternary_str(&z->d,  s_d,  sizeof(s_d));
         if (tjs_int_is_zero(&z->ni) && tjs_int_is_one(&z->d)) return (size_t)snprintf(buf, cap, "0t%s", s_nr);
         if (tjs_int_is_one(&z->d)) return (size_t)snprintf(buf, cap, "(0t%s, 0t%si)", s_nr, s_ni);
         if (tjs_int_is_zero(&z->ni)) return (size_t)snprintf(buf, cap, "0t%s/0t%s", s_nr, s_d);
@@ -761,7 +825,7 @@ static TjsStatus parse_atom_int(TjsInt *out, const char *s, size_t len) {
     if (len == 0 || len >= sizeof(tmp)) return TJS_ERR_SYNTAX;
     memcpy(tmp, s, len); tmp[len] = '\0';
     if (len >= 2 && tmp[0] == '0' && (tmp[1] == 't' || tmp[1] == 'T'))
-        return tjs_int_from_trenary_str(out, tmp);
+        return tjs_int_from_ternary_str(out, tmp);
     return tjs_int_from_dec_str(out, tmp);
 }
 
@@ -806,8 +870,8 @@ TjsStatus tjs_ugr_parse(TjsUgr *out, const char *s) {
     size_t split = 0;
     for (size_t i = 1; i < len; i++) {
         if ((s[i] == '+' || s[i] == '-') && s[i - 1] != '/' && s[i - 1] != 't' && s[i - 1] != 'T') {
-            bool in_trenary = (i >= 2 && s[0] == '0' && (s[1] == 't' || s[1] == 'T'));
-            if (!in_trenary) { split = i; break; }
+            bool in_ternary = (i >= 2 && s[0] == '0' && (s[1] == 't' || s[1] == 'T'));
+            if (!in_ternary) { split = i; break; }
         }
     }
     if (split > 0) {

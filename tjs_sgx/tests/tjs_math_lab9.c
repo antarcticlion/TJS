@@ -306,17 +306,11 @@ static void test_41_faddeev_leverrier(void) {
 static void trunc_mod_pow3(TjsInt *out, const TjsInt *a, uint32_t k_trits) {
     /* In balanced ternary, reducing a modulo 3^k is literally keeping the lowest k trits!
      * (Wait: balanced representation of a mod 3^k is EXACTLY the low k trits — ZERO division!!) */
-    memset(out, 0, sizeof(*out));
-    uint16_t nbytes = (uint16_t)((k_trits + 2u) / 3u);
-    if (nbytes > a->len) nbytes = a->len;
-    for (uint16_t i = 0; i < nbytes; i++) out->bytes[i] = a->bytes[i];
+    uint8_t trib[TJS_BIGNUM_MAX_BYTES];
+    uint16_t len = tjs_int_to_tribbles(a, trib), nbytes = (uint16_t)((k_trits + 2u) / 3u);
     uint32_t rem = k_trits % 3u;
-    if (rem != 0 && (uint16_t)((k_trits + 2u) / 3u) <= a->len) {
-        uint8_t mask = (rem == 1u) ? 0x03u : 0x0Fu;
-        out->bytes[nbytes - 1] &= mask;
-    }
-    out->len = (nbytes > 0) ? nbytes : 1u;
-    tjs_int_normalize(out);
+    if (rem != 0 && nbytes <= len) trib[nbytes - 1] &= (rem == 1u) ? 0x03u : 0x0Fu;
+    tjs_int_from_tribbles(out, trib, nbytes < len ? nbytes : len);
 }
 
 static void test_42_3adic_hensel(void) {
@@ -361,12 +355,12 @@ static void test_42_3adic_hensel(void) {
 
     char s_dec[64], s_tr[64];
     tjs_int_to_dec_str(&x, s_dec, sizeof(s_dec));
-    tjs_int_to_trenary_str(&x, s_tr, sizeof(s_tr));
+    tjs_int_to_ternary_str(&x, s_tr, sizeof(s_tr));
     printf("  Native BCT Hensel Lifting of sqrt(7) in Z_3 (ZERO divisions!):\n");
     printf("    x (16B Long Snack) = %s\n", s_dec);
     printf("    48-trit Z_3 stream = 0t%s\n", s_tr);
     printf("    Valuation v_3(x^2 - 7) = %u (>= 48 -> EXACT mod 3^48 = 7.98e22!)\n", v3);
-    CHECK(tjs_int_is_zero(&rem48) && v3 >= 48u && x.len <= 16u,
+    CHECK(tjs_int_is_zero(&rem48) && v3 >= 48u && tjs_int_byte_len(&x) <= 16u,
           "3-adic sqrt(7) lifted to 48 trits (16B Long Snack) with v_3(x^2-7) >= 48");
 }
 

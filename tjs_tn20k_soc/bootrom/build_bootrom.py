@@ -6,24 +6,22 @@ Generates:
   - bootrom/bootrom.hex  (1024 x 32-bit LE words for Verilog $readmemh)
   - bootrom/bootrom.lst  (annotated disassembly & symbol map)
 
-Boot Flow (runs natively on TJS Core 0 from 0x0000_0000):
+Boot Flow (runs natively on the TJS core from 0x0000_0000):
   1. Init LED heartbeat (GPIO.OUT = 0x1500) & print "TJS20K\r\n" on UART0 (BL616)
   2. Check Button S2 (GPIO.DATA_IN & 0x8000): if held -> jump to UART0 Loader
   3. Read QSPI XIP 0x3010_0000: if != "TJS0" (0x3053_4A54) -> jump to UART0 Loader
      If header bytes +6/+7 are not ISA version 0.6 -> print "VER?\r\n", jump to UART0 Loader
   4. QSPI Auto-Boot:
-       - Read entry_off (+0x0C), code_off (+0x10), code_size (+0x14), core1_pc (+0x70)
+       - Read entry_off (+0x0C), code_off (+0x10), code_size (+0x14)
        - Program DMA-L Ch0 (0x4000_2100): SRC=0x30100000+code_off, DST=0x20000000 (SDRAM),
          CNT=code_size, CTRL=8-bit INC/INC EN
        - Poll DMA_CH_EN & 1 until complete
-       - If core1_pc != 0: write IPC.CORE1_BOOT_PC, IPC.CORE_CTRL = 0x0203
        - Print "BOOT\r\n", LED = 0x3F00, JMP.IND -> (0x2000_0000 + entry_off)
   5. UART0 Binary Loader (115200 8N1, matches tools/tjs_uart_boot.py):
        - Print "UART\r\n", LED = 0x2A00
        - Sync on 'T' (0x54), 'J' (0x4A)
-       - Read 4x uint32 LE: load_addr, byte_len, entry_pc, core1_pc
+       - Read 4x uint32 LE: load_addr, byte_len, entry_pc, reserved (0)
        - Loop byte_len times: read byte -> STORE.B [load_addr++]
-       - If core1_pc != 0: write IPC.CORE1_BOOT_PC, IPC.CORE_CTRL = 0x0203
        - Print "GO\r\n", LED = 0x3F00, JMP.IND -> entry_pc
 """
 import os, struct
@@ -176,8 +174,6 @@ def build_bootrom_code():
     a = TjsAsm()
 
     # Memory / MMIO Addresses
-    IPC_CORE_CTRL = 0x4000_0008
-    IPC_C1_PC     = 0x4000_000C
     DMAL_CH_EN    = 0x4000_2004
     DMAL_CH0_SRC  = 0x4000_2100
     DMAL_CH0_DST  = 0x4000_2104
@@ -196,7 +192,6 @@ def build_bootrom_code():
     #   L0 = load_addr / cur_ptr
     #   L1 = byte_len / remaining
     #   L2 = entry_pc
-    #   L3 = core1_pc
 
     # ---- Entry @ 0x0000 ----
     a.label("boot_entry")
@@ -233,10 +228,6 @@ def build_bootrom_code():
     a.lit32(SDRAM_BASE)
     a.w32_add()
     a.store_l(2)
-
-    # L3 = optional Core 1 boot PC (QSPI+0x70)
-    a.mmio_rd(QSPI_USER + 0x70)
-    a.store_l(3)
 
     # Program DMA-L Ch0: SRC = QSPI_USER + code_off (+0x10)
     a.mmio_rd(QSPI_USER + 0x10)
@@ -283,11 +274,11 @@ def build_bootrom_code():
     a.w32_sub()
     a.br_nz("sync_t")
 
-    # Read 4 header words (LE32): L0=load_addr, L1=byte_len, L2=entry_pc, L3=core1_pc
+    # Read 4 header words (LE32): L0=load_addr, L1=byte_len, L2=entry_pc, then a reserved word
     a.call("uart0_get_u32"); a.store_l(0)
     a.call("uart0_get_u32"); a.store_l(1)
     a.call("uart0_get_u32"); a.store_l(2)
-    a.call("uart0_get_u32"); a.store_l(3)
+    a.call("uart0_get_u32"); a.drop()
 
     a.label("rx_loop")
     a.load_l(1)
@@ -307,21 +298,9 @@ def build_bootrom_code():
     a.label("rx_done")
     a.put_str("GO\r\n")
 
-    # ---- Common Target Launch (optional Core 1 release + Core 0 JMP.IND) ----
+    # ---- Common Target Launch ----
     a.label("launch_target")
     a.mmio_wr(GPIO_OUT, 0x3F00)        # All 6 LEDs ON = running!
-    a.load_l(3)
-    a.lit32(0)
-    a.w32_sub()
-    a.br_z("launch_c0")
-
-    # Release Core 1 at L3
-    a.load_l(3)
-    a.lit32(IPC_C1_PC)
-    a.store_d()
-    a.mmio_wr(IPC_CORE_CTRL, 0x0000_0203) # Reset pulse Core 1 + Run Core 0 & Core 1!
-
-    a.label("launch_c0")
     a.load_l(2)
     a.jmp_ind()
 
@@ -376,8 +355,6 @@ def sim_bootrom(code_bytes, btn_s2=False, qspi_mem=None, uart_rx_bytes=b""):
     rx_q  = list(uart_rx_bytes)
     tx_out = bytearray()
     regs = {
-        0x4000_0008: 1, # CORE_CTRL
-        0x4000_000C: 0, # CORE1_BOOT_PC
         0x4000_2004: 0, # DMA_CH_EN
         0x4000_2100: 0, 0x4000_2104: 0, 0x4000_2108: 0, 0x4000_210C: 0, 0x4000_2110: 0,
         0x4000_400C: 468,
@@ -454,28 +431,25 @@ def main():
     write_outputs(code_bytes, lst_text, out_dir)
     print(f"Built BootROM: {len(code_bytes)} / 4096 bytes ({len(code_bytes)/4096*100:.1f}% of 4KB BSRAM)")
 
-    # Verify Path 1: QSPI Auto-Boot + Core 1 Launch
+    # Verify Path 1: QSPI Auto-Boot
     qspi = bytearray(512)
     qspi[0:8] = b"TJS0\0\0\x00\x06"                                    # ISA v0.6
     struct.pack_into("<III", qspi, 0x0C, 0x0000_0004, 0x0000_0100, 12) # entry=+4, code_off=256, len=12
-    struct.pack_into("<I",   qspi, 0x70, 0x2000_0008)                  # core1_pc
     qspi[0x100:0x10C] = b"\x28\x28\x28\x28\xDE\xAD\xBE\xEF\x2A\x2A\x2A\x2A"
     pc1, tx1, r1, sd1 = sim_bootrom(code_bytes, btn_s2=False, qspi_mem=qspi)
     assert pc1 == 0x2000_0004, f"QSPI entry fail: 0x{pc1:08X}"
     assert tx1 == b"TJS20K\r\nBOOT\r\n", f"QSPI UART fail: {tx1}"
-    assert r1[0x4000_000C] == 0x2000_0008 and r1[0x4000_0008] == 0x0203
     assert bytes(sd1[0:12]) == bytes(qspi[0x100:0x10C])
-    print("  [PASS] Path 1 (QSPI 'TJS0' -> DMA-L Ch0 -> SDRAM + Core 1 Launch): 100% EXACT!")
+    print("  [PASS] Path 1 (QSPI 'TJS0' -> DMA-L Ch0 -> SDRAM): 100% EXACT!")
 
     # Verify Path 2: UART0 Binary Loader (Button S2 held)
     payload = bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x2A])
-    pkt = b"TJ" + struct.pack("<IIII", 0x2000_0100, len(payload), 0x2000_0100, 0x2000_0200) + payload
+    pkt = b"TJ" + struct.pack("<IIII", 0x2000_0100, len(payload), 0x2000_0100, 0) + payload
     pc2, tx2, r2, sd2 = sim_bootrom(code_bytes, btn_s2=True, qspi_mem=qspi, uart_rx_bytes=pkt)
     assert pc2 == 0x2000_0100, f"UART entry fail: 0x{pc2:08X}"
     assert tx2 == b"TJS20K\r\nUART\r\nGO\r\n", f"UART log fail: {tx2}"
-    assert r2[0x4000_000C] == 0x2000_0200 and r2[0x4000_0008] == 0x0203
     assert bytes(sd2[0x100:0x100+len(payload)]) == payload
-    print("  [PASS] Path 2 (UART0 'TJ' Loader -> SDRAM + Core 1 Launch): 100% EXACT!")
+    print("  [PASS] Path 2 (UART0 'TJ' Loader -> SDRAM): 100% EXACT!")
 
     # Verify Path 3: an image for another ISA version is not started; the UART0 loader takes over
     for ver in (b"\x00\x05", b"\x01\x06"):

@@ -73,7 +73,7 @@ if(TJS_BUILD_SGX)
             src/tjsdis.c
     )
 
-    # 4. sgtcc.sgx — C99 + Trenary/UGR Compiler (.c -> .tja)
+    # 4. sgtcc.sgx — C99 + Ternary/UGR Compiler (.c -> .tja)
     sgx_add_program(sgtcc
         NAME "TJS C99"
         FLAGS 4

@@ -1,8 +1,8 @@
 // =============================================================================
 // tb_tjs_tn20k_soc.v — Self-Checking Verilog-2001 Testbench for Tang Nano 20K SoC
 // Verifies:
-//   [1] SMP IPC: SYS_VER, Atomic 16ch HW Spinlock, Doorbell IRQ, 64b SSRAM Mailbox
-//   [2] SMP INTC: Priority Arbitration, BASEPRI Threshold, Atomic Claim/Complete
+//   [1] IPC: SYS_VER, Atomic 16ch HW Spinlock, Doorbell IRQ, 64b SSRAM Mailbox
+//   [2] INTC: Priority Arbitration, BASEPRI Threshold, Atomic Claim/Complete
 //   [3] DMA-L 16ch:
 //         3a) Mem-to-Mem 32-bit block copy
 //         3b) CHAIN_TO hardware chaining (Ch0 -> Ch1)
@@ -10,7 +10,7 @@
 //         3d) TJS-native BCT TAG_END auto-termination (Cheney GC evacuation!)
 //   [4] MCULINK 22-pin Loopback + DMA-L DREQ pacing
 //   [5] GPIO 16-bit Atomic SET/CLR/TGL + 3-State Trit Output (+1/0/-1) + Edge IRQ
-//   [6] Dual-Core 3t TJS Execution: Core 0 launches Core 1 via CORE_CTRL, both run!
+//   [6] 3t TJS execution: CORE_CTRL stop / reset + run
 // Run:
 //   iverilog -g2001 -Wall -o sim_tn20k rtl/core/*.v rtl/soc/*.v tb/tb_tjs_tn20k_soc.v
 //   vvp sim_tn20k
@@ -118,6 +118,19 @@ module tb_tjs_tn20k_soc;
         end
     endtask
 
+    // The core starts at 0: put "LIT.W32 pc; JMP.IND" there, restart it and let it run
+    task run_at;
+        input [31:0] pc;
+        input integer cycles;
+        begin
+            wb_wr(32'h4000_0008, 32'h0000_0000);
+            wb_wr(32'h0000_0000, {pc[15:0], 16'h0466});
+            wb_wr(32'h0000_0004, {16'h0162, pc[31:16]});
+            wb_wr(32'h4000_0008, 32'h0000_0101);
+            repeat (cycles) @(posedge clk);
+        end
+    endtask
+
     task check_eq;
         input [31:0] got;
         input [31:0] exp;
@@ -144,9 +157,9 @@ module tb_tjs_tn20k_soc;
         repeat (40) @(posedge clk);
 
         // Halt Core 0 while configuring peripherals via SWD master
-        wb_wr(32'h4000_0008, 32'h0000_0000); // CORE_CTRL: stop Core0 & Core1
+        wb_wr(32'h4000_0008, 32'h0000_0000); // CORE_CTRL: stop the core
 
-        // ---- [Test 1] SMP IPC: SYS_VER, Spinlock, Doorbell, 64b Mailbox ----
+        // ---- [Test 1] IPC: SYS_VER, Spinlock, Doorbell, 64b Mailbox ----
         wb_rd(32'h4000_0004, rdat); check_eq(rdat, 32'h544A_2001, "SYS_VER");
         wb_rd(32'h4000_0080, rdat); check_eq(rdat, 32'd0, "Spinlock0 1st acquire == 0");
         wb_rd(32'h4000_0080, rdat); check_eq(rdat, 32'd1, "Spinlock0 2nd acquire == 1 (busy)");
@@ -161,12 +174,16 @@ module tb_tjs_tn20k_soc;
         wb_rd(32'h4000_0040, rdat); check_eq(rdat, 32'h1234_5678, "Mailbox 0->1 pop LO");
         wb_rd(32'h4000_0044, rdat); check_eq(rdat, 32'hCAFE_BABE, "Mailbox 0->1 pop HI");
 
-        // ---- [Test 2] SMP INTC: Priority + BASEPRI Threshold + Claim ----
-        wb_wr(32'h4000_1008, 32'h0000_0020); // Enable IRQ5 (Doorbell1) on Core 1
-        wb_wr(32'h4000_1010, 32'd3);         // Core1 threshold = 3 (default prio=4 > 3)
-        wb_rd(32'h4000_1018, rdat); check_eq(rdat, 32'd5, "INTC Claim1 == IRQ5");
-        wb_wr(32'h4000_1018, 32'd5);         // Complete IRQ5
+        // ---- [Test 2] INTC: Priority + BASEPRI Threshold + Claim ----
+        wb_wr(32'h4000_1004, 32'h0000_0020); // Enable IRQ5 (Doorbell1)
+        wb_wr(32'h4000_100C, 32'd3);         // threshold = 3 (default prio=4 > 3)
+        wb_rd(32'h4000_1014, rdat); check_eq(rdat, 32'd5, "INTC Claim0 == IRQ5");
+        wb_wr(32'h4000_1014, 32'd5);         // Complete IRQ5
         wb_wr(32'h4000_0038, 32'h0000_00A5); // Clear Doorbell1
+
+        // The registers of a second core read 0 and ignore writes
+        wb_wr(32'h4000_000C, 32'h1000_0800); wb_rd(32'h4000_000C, rdat); check_eq(rdat, 32'd0, "CORE1_BOOT_PC reserved");
+        wb_wr(32'h4000_1008, 32'hFFFF_FFFF); wb_rd(32'h4000_1008, rdat); check_eq(rdat, 32'd0, "INTC ENABLE1 reserved");
 
         // ---- [Test 3] DMA-L 16ch: BCT TAG_END Auto-Termination (Cheney GC Copy!) ----
         // Put 3-byte BCT UGR stream [0x81, 0x80, 0x04] ("1/3") + trailing garbage 0xAA at SRAM 0x1000_0100
@@ -217,7 +234,7 @@ module tb_tjs_tn20k_soc;
         check_eq(gpio_out[2:0] & 3'b011, 3'b001, "GPIO TRIT_OUT data (+1=1, -1=0)");
         check_eq(gpio_oe [2:0],          3'b011, "GPIO TRIT_OUT oe (+1=1, -1=1, 0=Hi-Z)");
 
-        // ---- [Test 7] Dual-Core Bare-Metal Wishbone MMIO via LIT.W32 ----
+        // ---- [Test 7] Bare-Metal Wishbone MMIO via LIT.W32 ----
         wb_wr(32'h00000000, 32'h00000466);
         wb_wr(32'h00000004, 32'h0466CAFE);
         wb_wr(32'h00000008, 32'h20000040);
@@ -226,13 +243,13 @@ module tb_tjs_tn20k_soc;
         wb_wr(32'h10000804, 32'h0466BEEF);
         wb_wr(32'h10000808, 32'h20000044);
         wb_wr(32'h1000080C, 32'h002A2844);
-        wb_wr(32'h4000_000C, 32'h1000_0800);
-        wb_wr(32'h4000_0008, 32'h0000_0303);
+        wb_wr(32'h4000_0008, 32'h0000_0101);
         repeat (220) @(posedge clk);
-        wb_rd(32'h2000_0040, rdat); check_eq(rdat, 32'hCAFE_0000, "Core 0 LIT.W32 wrote SDRAM");
-        wb_rd(32'h2000_0044, rdat); check_eq(rdat, 32'hBEEF_0001, "Core 1 LIT.W32 wrote SDRAM");
+        run_at(32'h1000_0800, 220);
+        wb_rd(32'h2000_0040, rdat); check_eq(rdat, 32'hCAFE_0000, "Program 1 LIT.W32 wrote SDRAM");
+        wb_rd(32'h2000_0044, rdat); check_eq(rdat, 32'hBEEF_0001, "Program 2 LIT.W32 wrote SDRAM");
 
-        // ---- [Test 8] Dual-Core Concurrent Shared uCode ROM (Real 1D BCT Streams) ----
+        // ---- [Test 8] uCode ROM programs, two in turn (Real 1D BCT Streams) ----
         wb_wr(32'h4000_0008, 32'h0000_0000);
         wb_wr(32'h00000000, 32'h001A6800);
         wb_wr(32'h00000004, 32'h11025144);
@@ -258,19 +275,19 @@ module tb_tjs_tn20k_soc;
         wb_wr(32'h10000930, 32'h00640466);
         wb_wr(32'h10000934, 32'h28442000);
         wb_wr(32'h10000938, 32'h0000002A);
-        wb_wr(32'h4000_000C, 32'h1000_0900);
-        wb_wr(32'h4000_0008, 32'h0000_0303);
+        wb_wr(32'h4000_0008, 32'h0000_0101);
         repeat (8000) @(posedge clk);
-        wb_rd(32'h2000_0050, rdat); check_eq(rdat, 32'h08454660, "Core0 160b DSP MUL(123,-456)==-56088");
-        wb_rd(32'h2000_0054, rdat); check_eq(rdat, 32'h00000164, "Core0 uCode GCD(1071,462)==21");
-        wb_rd(32'h2000_0058, rdat); check_eq(rdat, 32'h00000009, "Core1 uCode IDIV(-7,3)==-2");
-        wb_rd(32'h2000_005C, rdat); check_eq(rdat, 32'h00000002, "Core1 uCode IREM(-7,3)==-1");
-        wb_rd(32'h2000_0060, rdat); check_eq(rdat, 32'h00000006, "Core1 uCode THY-006 MOD(-2,4)==+2");
-        wb_rd(32'h2000_0064, rdat); check_eq(rdat, 32'h00000011, "Core1 HW TRIT.LEN(3^9)==10");
+        run_at(32'h1000_0900, 8000);
+        wb_rd(32'h2000_0050, rdat); check_eq(rdat, 32'h08454660, "Program 1 160b DSP MUL(123,-456)==-56088");
+        wb_rd(32'h2000_0054, rdat); check_eq(rdat, 32'h00000164, "Program 1 uCode GCD(1071,462)==21");
+        wb_rd(32'h2000_0058, rdat); check_eq(rdat, 32'h00000009, "Program 2 uCode IDIV(-7,3)==-2");
+        wb_rd(32'h2000_005C, rdat); check_eq(rdat, 32'h00000002, "Program 2 uCode IREM(-7,3)==-1");
+        wb_rd(32'h2000_0060, rdat); check_eq(rdat, 32'h00000006, "Program 2 uCode THY-006 MOD(-2,4)==+2");
+        wb_rd(32'h2000_0064, rdat); check_eq(rdat, 32'h00000011, "Program 2 HW TRIT.LEN(3^9)==10");
 
-        // ---- [Test 9] v0.3: Dual-Core V-Heap Arbitrary Gaussian Rational (UGR) ----
-        // Core 0: ((1/3 + 1/7i) / (2/5 - 3/11i)) -> allocates 9B stream in SDRAM V-Heap! -> * (2/5 - 3/11i) == 1/3+1/7i
-        // Core 1: PACK(1, -2, -3) -> -1/3+2/3i (THY-009 D<0 sign flip)
+        // ---- [Test 9] v0.3: V-Heap Arbitrary Gaussian Rational (UGR) ----
+        // Program 1: ((1/3 + 1/7i) / (2/5 - 3/11i)) -> allocates 9B stream in SDRAM V-Heap! -> * (2/5 - 3/11i) == 1/3+1/7i
+        // Program 2: PACK(1, -2, -3) -> -1/3+2/3i (THY-009 D<0 sign flip)
         wb_wr(32'h4000_0008, 32'h0000_0000);
         wb_wr(32'h00000000, 32'h04808100);
         wb_wr(32'h00000004, 32'h19818000);
@@ -288,12 +305,12 @@ module tb_tjs_tn20k_soc;
         wb_wr(32'h10000A08, 32'h00780466);
         wb_wr(32'h10000A0C, 32'h28442000);
         wb_wr(32'h10000A10, 32'h0000002A);
-        wb_wr(32'h4000_000C, 32'h1000_0A00);
-        wb_wr(32'h4000_0008, 32'h0000_0303);
+        wb_wr(32'h4000_0008, 32'h0000_0101);
         repeat (25000) @(posedge clk);
-        wb_rd(32'h2000_0070, rdat); check_eq(rdat, 32'h2000_1006, "Core0 10B complex quotient allocated in SDRAM V-Heap (+6B after 2/5-3/11i)");
-        wb_rd(32'h2000_0074, rdat); check_eq(rdat, 32'h01648499, "Core0 V-Heap complex div*mul == 1/3+1/7i EXACT");
-        wb_rd(32'h2000_0078, rdat); check_eq(rdat, 32'h00048682, "Core1 THY-009 PACK(1,-2,-3) == -1/3+2/3i");
+        run_at(32'h1000_0A00, 25000);
+        wb_rd(32'h2000_0070, rdat); check_eq(rdat, 32'h2000_1006, "Program 1 10B complex quotient allocated in SDRAM V-Heap (+6B after 2/5-3/11i)");
+        wb_rd(32'h2000_0074, rdat); check_eq(rdat, 32'h01648499, "Program 1 V-Heap complex div*mul == 1/3+1/7i EXACT");
+        wb_rd(32'h2000_0078, rdat); check_eq(rdat, 32'h00048682, "Program 2 THY-009 PACK(1,-2,-3) == -1/3+2/3i");
 
         // ---- [Test 10] v0.4: Real 32-bit SDRAM Controller Init & Periodic Refresh Check ----
         check_eq(u_sdram_chip.initialized_r ? 32'd1 : 32'd0, 32'd1, "Real 32b SDRAM LMR initialized");
@@ -326,8 +343,8 @@ module tb_tjs_tn20k_soc;
         check_eq(rdat, 32'h0000_003C, "MCULINK 4-phase RX latched 0x3C");
 
         // ---- [Test 12] v0.8: ISA v0.5 W32.FROM.BCT (0x69,0x10) & BCT.FROM.W32 (0x69,0x11) ----
-        // Verify 67 ('C' = BCT 0x0655 -> W32 0x43 -> BCT 0x0655) via Core 0 execution in SRAM @ 0x1000_0400
-        wb_wr(32'h4000_0008, 32'h0000_0000); // Stop Core 0/1
+        // Verify 67 ('C' = BCT 0x0655 -> W32 0x43 -> BCT 0x0655) executed in SRAM @ 0x1000_0400
+        wb_wr(32'h4000_0008, 32'h0000_0000); // Stop the core
         // Code @ 0x1000_0400:
         //   00 55 06          : LIT.S 67 ('C', BCT [0x55, 0x06] = 1+3+9+81-27)
         //   69 10             : W32.FROM.BCT -> 0x00000043
@@ -345,9 +362,7 @@ module tb_tjs_tn20k_soc;
         wb_wr(32'h1000_0410, 32'h04_44_04_66);
         wb_wr(32'h1000_0414, 32'h28_44_10_00);
         wb_wr(32'h1000_0418, 32'h28_28_28_2A);
-        wb_wr(32'h4000_000C, 32'h1000_0400); // Launch Core 1 @ 0x1000_0400
-        wb_wr(32'h4000_0008, 32'h0000_0202); // Reset pulse Core 1 + Run Core 1
-        repeat (400) @(posedge clk);
+        run_at(32'h1000_0400, 400);
         wb_rd(32'h1000_0440, rdat);
         check_eq(rdat, 32'h0000_0043, "ISA v0.5 W32.FROM.BCT(67) == 0x43 ('C')");
         wb_rd(32'h1000_0444, rdat);

@@ -7,17 +7,22 @@
 #include "tjs_beatos_hal.h"
 
 /*
- * TJSBEATOS v0.1 — Real-Time SMP Operating System for Dual-Core 3t TJS (Tang Nano 20K)
+ * TJSBEATOS v0.1 — Real-Time Operating System for 3t TJS (Tang Nano 20K)
  * Ported from M33BEATOS architecture onto native TJS hardware:
  *   - O(1) 27-Priority Scheduler (0=Idle .. 26=Highest) via single `TRIT.LEN` on 3^p ReadyMap
  *   - Transitive Priority Inheritance (PI) Mutexes (arbitrary nesting depth)
  *   - Preemption Thresholds (ThreadX / M33BEATOS style, prevents thrashing & stack bloat)
- *   - Dual-Core SMP with Core Affinity, HW Spinlock, Doorbell IPI, and 64-bit UGR Mailbox
+ *   - SMP-capable: Core Affinity, HW Spinlock, Doorbell IPI, and 64-bit UGR Mailbox
  *   - 3-Valued TLA Semaphores (-1: FAULT/ABORT, 0: WAIT/PENDING, +1: SIGNAL/READY)
  *   - Zero-register-save TJS Context Block (11 CSR words) + DMA-L 16ch BCT GC Evacuation
  */
 
+/* The Tang Nano 20K SoC has one core. The host build (TJS_TARGET_SIM) keeps two, to test the SMP paths. */
+#ifdef TJS_TARGET_TN20K
+#define TJS_OS_NUM_CORES       1u
+#else
 #define TJS_OS_NUM_CORES       2u
+#endif
 #define TJS_OS_NUM_PRIOS       27u   /* 0 (Idle) .. 26 (Highest), fits in 9B (27 trits) */
 #define TJS_OS_MAX_TASKS       32u
 #define TJS_OS_MAX_MUTEXES     16u

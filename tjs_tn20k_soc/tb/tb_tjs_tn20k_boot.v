@@ -2,7 +2,7 @@
 // tb_tjs_tn20k_boot.v — End-to-End BootROM Auto-Boot Testbench (QSPI -> DMA-L -> SDRAM)
 // Loads bootrom/bootrom.hex into u_bootrom, attaches a behavioral SPI Flash
 // containing a valid "TJS0" image at 0x100000 (0x3010_0000 XIP) + real 32b SDRAM,
-// releases reset, and verifies Core 0 boots via BootROM + DMA-L and launches Core 1!
+// releases reset, and verifies the core boots via BootROM + DMA-L
 // Run:
 //   iverilog -g2001 -Wall -o sim_boot rtl/core/*.v rtl/soc/tjs_wb_*.v \
 //       rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v
@@ -47,18 +47,18 @@ module tb_tjs_tn20k_boot;
         flash_user[12] = 8'h00; flash_user[13] = 8'h00; flash_user[14] = 8'h00; flash_user[15] = 8'h00;
         flash_user[16] = 8'h00; flash_user[17] = 8'h01; flash_user[18] = 8'h00; flash_user[19] = 8'h00;
         flash_user[20] = 8'h20; flash_user[21] = 8'h00; flash_user[22] = 8'h00; flash_user[23] = 8'h00;
-        // core1_pc (+0x70) = 0x2000_0010 (16 bytes into loaded SDRAM image!)
-        flash_user[112] = 8'h10; flash_user[113] = 8'h00; flash_user[114] = 8'h00; flash_user[115] = 8'h20;
+        // +0x70 = 0: one core
+        flash_user[112] = 8'h00; flash_user[113] = 8'h00; flash_user[114] = 8'h00; flash_user[115] = 8'h00;
 
-        // Core 0 payload @ +0x100 (copied to SDRAM 0x2000_0000):
-        //   LIT.W32 0x1234_C000; LIT.W32 0x1000_0100; STORE.D [TOS]; HALT
+        // Payload @ +0x100 (copied to SDRAM 0x2000_0000), first half:
+        //   LIT.W32 0x1234_C000; LIT.W32 0x1000_0100; STORE.D [TOS]; NOP
         flash_user[256+0]  = 8'h66; flash_user[256+1]  = 8'h04;
         flash_user[256+2]  = 8'h00; flash_user[256+3]  = 8'hC0; flash_user[256+4]  = 8'h34; flash_user[256+5]  = 8'h12;
         flash_user[256+6]  = 8'h66; flash_user[256+7]  = 8'h04;
         flash_user[256+8]  = 8'h00; flash_user[256+9]  = 8'h01; flash_user[256+10] = 8'h00; flash_user[256+11] = 8'h10;
-        flash_user[256+12] = 8'h44; flash_user[256+13] = 8'h28; flash_user[256+14] = 8'h2A; flash_user[256+15] = 8'h28;
+        flash_user[256+12] = 8'h44; flash_user[256+13] = 8'h28; flash_user[256+14] = 8'h28; flash_user[256+15] = 8'h28;
 
-        // Core 1 payload @ +0x110 (copied to SDRAM 0x2000_0010):
+        // Second half @ +0x110 (SDRAM 0x2000_0010):
         //   LIT.W32 0x5678_C111; LIT.W32 0x1000_0104; STORE.D [TOS]; HALT
         flash_user[256+16] = 8'h66; flash_user[256+17] = 8'h04;
         flash_user[256+18] = 8'h11; flash_user[256+19] = 8'hC1; flash_user[256+20] = 8'h78; flash_user[256+21] = 8'h56;
@@ -133,13 +133,13 @@ module tb_tjs_tn20k_boot;
         repeat (5) @(posedge clk);
         rst_n = 1'b1;
 
-        // Wait for BootROM -> QSPI -> DMA-L -> SDRAM -> Dual-Core execution
+        // Wait for BootROM -> QSPI -> DMA-L -> SDRAM -> execution
         repeat (40000) @(posedge clk);
 
         if (dut.u_fast_sram.mem[13'h40] === 32'h1234_C000 &&
             dut.u_fast_sram.mem[13'h41] === 32'h5678_C111 &&
             gpio_out[13:8] === 6'h3F) begin
-            $display("=== tb_tjs_tn20k_boot RESULT: PASS (BootROM QSPI->DMA-L->SDRAM + Dual-Core Launched!) ===");
+            $display("=== tb_tjs_tn20k_boot RESULT: PASS (BootROM QSPI->DMA-L->SDRAM + core launched) ===");
         end else begin
             $display("=== tb_tjs_tn20k_boot RESULT: FAIL (sram[0x100]=0x%08X sram[0x104]=0x%08X led=0x%02X) ===",
                      dut.u_fast_sram.mem[13'h40], dut.u_fast_sram.mem[13'h41], gpio_out[13:8]);

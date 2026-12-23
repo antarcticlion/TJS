@@ -8,7 +8,7 @@
 #include <stdbool.h>
 
 /*
- * sgtcc v0.2 - C99 + Trenary/UGR Extension Compiler targeting TJS (.tja)
+ * sgtcc v0.2 - C99 + Ternary/UGR Extension Compiler targeting TJS (.tja)
  * Features:
  *   - Real #include "file.h" / <file.h> (-I search paths), #ifndef/#ifdef/#else/#endif
  *   - Object-like & function-like #define macros

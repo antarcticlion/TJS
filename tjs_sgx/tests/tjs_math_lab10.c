@@ -235,12 +235,12 @@ static void test_47_social_choice_condorcet(void) {
      *   e2: (-, -, -) -> -1 (CCW Condorcet Cycle C>B>A>C!)
      *   e1: (+, +, -) ->  0 (Transitive: A>B>C, Condorcet Winner A!)
      *   e0: (+, 0, -) ->  0 (Partial Tie: A beats B,C; B ties C) */
-    tjs_int_from_trenary_str(&m_ab, "0t+-++");
-    tjs_int_from_trenary_str(&m_bc, "0t+-+0");
-    tjs_int_from_trenary_str(&m_ca, "0t+---");
+    tjs_int_from_ternary_str(&m_ab, "0t+-++");
+    tjs_int_from_ternary_str(&m_bc, "0t+-+0");
+    tjs_int_from_ternary_str(&m_ca, "0t+---");
     tjs_int_tla_binary(&c12, &m_ab, &m_bc, TLA_OP_CONS);
     tjs_int_tla_binary(&cyc_det, &c12, &m_ca, TLA_OP_CONS);
-    char sc[32]; tjs_int_to_trenary_str(&cyc_det, sc, sizeof(sc));
+    char sc[32]; tjs_int_to_ternary_str(&cyc_det, sc, sizeof(sc));
 
     /* Exact Rational Borda / Markov Rank Centrality on a 3-candidate asymmetric weighted tournament:
      *   P = [ 1/2  1/3  1/6 ] (from pairwise win rates: A beats B 2:1, A beats C 5:1, B beats C 3:2)

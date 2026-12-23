@@ -51,7 +51,7 @@ main:
     LOAD.D [t_a]
     LOAD.D [t_b]
     TLA.MIN
-    LIT.S FMT_TRENARY
+    LIT.S FMT_TERNARY
     SYS SYS_PUT_UGR
 
     ; 4. TLA.CONS (3-value consensus)
@@ -61,7 +61,7 @@ main:
     LOAD.D [t_a]
     LOAD.D [t_b]
     TLA.CONS
-    LIT.S FMT_TRENARY
+    LIT.S FMT_TERNARY
     SYS SYS_PUT_UGR
 
     ; 5. TLA.DETP (optimistic determination over 6 trits)
@@ -71,7 +71,7 @@ main:
     LOAD.D [t_a]
     LIT.S 6
     TLA.DETP
-    LIT.S FMT_TRENARY
+    LIT.S FMT_TERNARY
     SYS SYS_PUT_UGR
 
     LIT.S nl

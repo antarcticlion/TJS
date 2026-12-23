@@ -43,8 +43,8 @@ static void test_1_set_theory(void) {
     printf("\n=== [1] SET THEORY: 3-Valued Rough Sets & Balanced-Ternary Cantor Set ===\n");
     /* Universe of 9 elements: trit = +1 (in), 0 (boundary), -1 (out) */
     TjsInt A, B, inter_ab, union_ab, lower_A, upper_A, bnd_A, cons_ab;
-    tjs_int_from_trenary_str(&A, "0t+++000---"); /* 3 definite in, 3 boundary, 3 definite out */
-    tjs_int_from_trenary_str(&B, "0t+0-+0-+0-");
+    tjs_int_from_ternary_str(&A, "0t+++000---"); /* 3 definite in, 3 boundary, 3 definite out */
+    tjs_int_from_ternary_str(&B, "0t+0-+0-+0-");
 
     tjs_int_tla_binary(&inter_ab, &A, &B, TLA_OP_MIN);
     tjs_int_tla_binary(&union_ab, &A, &B, TLA_OP_MAX);
@@ -58,11 +58,11 @@ static void test_1_set_theory(void) {
     tjs_int_tla_binary(&bnd_A, &upper_A, &neg_lo, TLA_OP_MIN);
 
     char sa[32], slo[32], sup[32], sbnd[32], scons[32];
-    tjs_int_to_trenary_str(&A,       sa,    sizeof(sa));
-    tjs_int_to_trenary_str(&lower_A, slo,   sizeof(slo));
-    tjs_int_to_trenary_str(&upper_A, sup,   sizeof(sup));
-    tjs_int_to_trenary_str(&bnd_A,   sbnd,  sizeof(sbnd));
-    tjs_int_to_trenary_str(&cons_ab, scons, sizeof(scons));
+    tjs_int_to_ternary_str(&A,       sa,    sizeof(sa));
+    tjs_int_to_ternary_str(&lower_A, slo,   sizeof(slo));
+    tjs_int_to_ternary_str(&upper_A, sup,   sizeof(sup));
+    tjs_int_to_ternary_str(&bnd_A,   sbnd,  sizeof(sbnd));
+    tjs_int_to_ternary_str(&cons_ab, scons, sizeof(scons));
 
     printf("  Rough Set A             : %s\n", sa);
     printf("  Lower Approx (TLA.DETN) : %s  (definite members only)\n", slo);
@@ -75,11 +75,11 @@ static void test_1_set_theory(void) {
 
     /* First element on the boundary: its 0 trit is above the leading nonzero trit, so the width (3) is needed */
     TjsInt C, lower_C, upper_C;
-    tjs_int_from_trenary_str(&C, "0t0+-");
+    tjs_int_from_ternary_str(&C, "0t0+-");
     tjs_int_tla_det(&lower_C, &C, 3, TLA_OP_DETN);
     tjs_int_tla_det(&upper_C, &C, 3, TLA_OP_DETP);
-    tjs_int_to_trenary_str(&lower_C, slo, sizeof(slo));
-    tjs_int_to_trenary_str(&upper_C, sup, sizeof(sup));
+    tjs_int_to_ternary_str(&lower_C, slo, sizeof(slo));
+    tjs_int_to_ternary_str(&upper_C, sup, sizeof(sup));
     printf("  Rough Set C=0t0+-       : lower %s, upper %s  (boundary element in the top trit)\n", slo, sup);
     CHECK(strcmp(slo, "-+-") == 0 && strcmp(sup, "++-") == 0, "Rough Set with a boundary element in the top trit");
 

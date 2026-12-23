@@ -216,7 +216,7 @@ bool tjs_isa_lookup_builtin_const(const char *name, int64_t *out_val) {
         { "POL_ROUND_BEST", TJS_POL_ROUND_BEST },
         { "POL_BIGNUM",     TJS_POL_BIGNUM     },
         /* Formats for SYS_PUT_UGR */
-        { "FMT_TRENARY",   -1 },
+        { "FMT_TERNARY",   -1 },
         { "FMT_EXACT",      0 },
         { "FMT_DEC",        1 },
         /* Trap codes */

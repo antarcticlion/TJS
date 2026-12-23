@@ -6,9 +6,10 @@
 #include <stdbool.h>
 
 /*
- * tjs_tn20k_regs.h — Tang Nano 20K Dual-Core 3t TJS SMP Wishbone B4 SoC Header
+ * tjs_tn20k_regs.h — Tang Nano 20K 3t TJS (one core) Wishbone B4 SoC Header
  * Target: GW2AR-LV18QN88C8/I7 (20,736 LUT4 / 46 BSRAM / 48 DSP / 8MB SDRAM / 8MB QSPI)
- * OS    : TJSBEATOS (1-ring, no-MMU, SMP Doorbell/Mailbox/Spinlock, INTC, DMA-L 16ch)
+ * OS    : TJSBEATOS (1-ring, no-MMU, Doorbell/Mailbox/Spinlock, INTC, DMA-L 16ch)
+ * The registers marked "reserved" belonged to a second core: they read 0 and ignore writes.
  */
 
 /* ---- Main Wishbone B4 Address Map ---- */
@@ -32,9 +33,9 @@
 
 /* ---- IRQ Numbers (0..31) ---- */
 #define TJS_IRQ_BEAT0         0u
-#define TJS_IRQ_BEAT1         1u
+#define TJS_IRQ_BEAT1         1u  /* reserved */
 #define TJS_IRQ_SW_PEND0      2u
-#define TJS_IRQ_SW_PEND1      3u
+#define TJS_IRQ_SW_PEND1      3u  /* reserved */
 #define TJS_IRQ_DBELL0        4u
 #define TJS_IRQ_DBELL1        5u
 #define TJS_IRQ_MBOX_1TO0     6u
@@ -59,24 +60,24 @@
 #define TJS_DREQ_QSPI_TX      7u
 #define TJS_DREQ_QSPI_RX      8u
 
-/* ---- P0: SMP IPC & Beat Timer (0x4000_0000) ---- */
+/* ---- P0: IPC & Beat Timer (0x4000_0000) ---- */
 typedef struct {
-    volatile uint32_t CORE_ID;       /* 0x000 (R)  Master ID: 0=C0, 1=C1, 2=DMA, 3=SWD */
+    volatile uint32_t CORE_ID;       /* 0x000 (R)  Master ID: 0=core, 2=DMA, 3=SWD */
     volatile uint32_t SYS_VER;       /* 0x004 (R)  0x544A2001 */
-    volatile uint32_t CORE_CTRL;     /* 0x008 (RW) [0]C0_run,[1]C1_run,[8]C0_rst,[9]C1_rst */
-    volatile uint32_t CORE1_BOOT_PC; /* 0x00C (RW) Core 1 entry PC */
+    volatile uint32_t CORE_CTRL;     /* 0x008 (RW) [0]run,[8]reset */
+    volatile uint32_t CORE1_BOOT_PC; /* 0x00C reserved */
     volatile uint32_t MTIME_LO;      /* 0x010 (RW) Global 64-bit Beat counter low */
     volatile uint32_t MTIME_HI;      /* 0x014 (RW) Global 64-bit Beat counter high */
-    volatile uint32_t BEAT_CMP0;     /* 0x018 (RW) Core 0 compare */
-    volatile uint32_t BEAT_RELOAD0;  /* 0x01C (RW) Core 0 auto-reload delta */
-    volatile uint32_t BEAT_CMP1;     /* 0x020 (RW) Core 1 compare */
-    volatile uint32_t BEAT_RELOAD1;  /* 0x024 (RW) Core 1 auto-reload delta */
+    volatile uint32_t BEAT_CMP0;     /* 0x018 (RW) compare */
+    volatile uint32_t BEAT_RELOAD0;  /* 0x01C (RW) auto-reload delta */
+    volatile uint32_t BEAT_CMP1;     /* 0x020 reserved */
+    volatile uint32_t BEAT_RELOAD1;  /* 0x024 reserved */
     volatile uint32_t BEAT_CTRL;     /* 0x028 (RW) en/pend/sw_pend */
     volatile uint32_t _rsv0;         /* 0x02C */
-    volatile uint32_t DBELL0_STAT;   /* 0x030 (RW1C) 8-bit doorbell vector -> Core 0 */
-    volatile uint32_t DBELL0_SET;    /* 0x034 (W1S)  Ring Core 0 */
-    volatile uint32_t DBELL1_STAT;   /* 0x038 (RW1C) 8-bit doorbell vector -> Core 1 */
-    volatile uint32_t DBELL1_SET;    /* 0x03C (W1S)  Ring Core 1 */
+    volatile uint32_t DBELL0_STAT;   /* 0x030 (RW1C) 8-bit doorbell 0 vector -> IRQ4 */
+    volatile uint32_t DBELL0_SET;    /* 0x034 (W1S)  Ring doorbell 0 */
+    volatile uint32_t DBELL1_STAT;   /* 0x038 (RW1C) 8-bit doorbell 1 vector -> IRQ5 */
+    volatile uint32_t DBELL1_SET;    /* 0x03C (W1S)  Ring doorbell 1 */
     volatile uint32_t MBOX_0TO1_LO;  /* 0x040 (RW) 64-bit descriptor FIFO 0->1 low */
     volatile uint32_t MBOX_0TO1_HI;  /* 0x044 (RW) 64-bit descriptor FIFO 0->1 high */
     volatile uint32_t MBOX_1TO0_LO;  /* 0x048 (RW) 64-bit descriptor FIFO 1->0 low */
@@ -87,15 +88,15 @@ typedef struct {
     volatile uint32_t TSEM[16];      /* 0x0C0..0x0FC 3-valued semaphore (-1/0/+1) */
 } TjsSmpIpcRegs;
 
-/* ---- P1: SMP Interrupt Controller (0x4000_1000) ---- */
+/* ---- P1: Interrupt Controller (0x4000_1000) ---- */
 typedef struct {
     volatile uint32_t PENDING;       /* 0x000 (R)  32-bit raw pending */
-    volatile uint32_t ENABLE0;       /* 0x004 (RW) Core 0 IRQ mask */
-    volatile uint32_t ENABLE1;       /* 0x008 (RW) Core 1 IRQ mask */
-    volatile uint32_t THRESH0;       /* 0x00C (RW) Core 0 priority threshold (0..7) */
-    volatile uint32_t THRESH1;       /* 0x010 (RW) Core 1 priority threshold (0..7) */
+    volatile uint32_t ENABLE0;       /* 0x004 (RW) IRQ mask */
+    volatile uint32_t ENABLE1;       /* 0x008 reserved */
+    volatile uint32_t THRESH0;       /* 0x00C (RW) priority threshold (0..7) */
+    volatile uint32_t THRESH1;       /* 0x010 reserved */
     volatile uint32_t CLAIM0;        /* 0x014 (RW) R=claim highest IRQ, W=complete */
-    volatile uint32_t CLAIM1;        /* 0x018 (RW) R=claim highest IRQ, W=complete */
+    volatile uint32_t CLAIM1;        /* 0x018 reserved */
     volatile uint32_t SOFT_SET;      /* 0x01C (W1S) Software-triggered IRQ */
     volatile uint32_t PRIO[4];       /* 0x020..0x02C 8x3-bit priorities per word (0..31) */
 } TjsIntcRegs;
@@ -179,14 +180,14 @@ typedef struct {
     volatile uint32_t IRQ_STAT;      /* 0x02C (RW1C) */
 } TjsGpioRegs;
 
-/* ---- P8: Dual-Core Debug Unit (0x4000_8000) ---- */
+/* ---- P8: Core Debug Unit (0x4000_8000) ---- */
 typedef struct {
-    volatile uint32_t DBG_CTRL;      /* 0x000 [0]c0_halt,[1]c1_halt,[8]c0_step,[9]c1_step */
-    volatile uint32_t DBG_STAT;      /* 0x004 [0]c0_halted,[1]c1_halted,[2]c0_irq,[3]c1_irq */
+    volatile uint32_t DBG_CTRL;      /* 0x000 [0]halt,[8]step */
+    volatile uint32_t DBG_STAT;      /* 0x004 [0]halted */
     volatile uint32_t C0_PC;         /* 0x008 */
     volatile uint32_t C0_SP_FP;      /* 0x00C [15:0]sp, [31:16]fp */
-    volatile uint32_t C1_PC;         /* 0x010 */
-    volatile uint32_t C1_SP_FP;      /* 0x014 [15:0]sp, [31:16]fp */
+    volatile uint32_t C1_PC;         /* 0x010 reserved */
+    volatile uint32_t C1_SP_FP;      /* 0x014 reserved */
 } TjsDebugRegs;
 
 /* MMIO Pointer Accessors */
@@ -199,7 +200,7 @@ typedef struct {
 #define TJS_GPIO    ((TjsGpioRegs *)TJS_GPIO_BASE)
 #define TJS_DEBUG   ((TjsDebugRegs *)TJS_DEBUG_BASE)
 
-/* ---- Inline SMP Helpers for TJSBEATOS ---- */
+/* ---- Inline IPC Helpers for TJSBEATOS ---- */
 static inline void tjs_spin_lock(uint32_t id) {
     while (TJS_IPC->SPINLOCK[id & 15u] != 0u) {}
 }

@@ -36,7 +36,9 @@ def validate_tjs(blob):
         raise ValueError(f"Header CRC-32 mismatch: got 0x{hdr_crc_got:08X}, exp 0x{hdr_crc_exp:08X}")
     if pay_crc_exp != 0 and pay_crc_got != pay_crc_exp:
         raise ValueError(f"Payload CRC-32 mismatch: got 0x{pay_crc_got:08X}, exp 0x{pay_crc_exp:08X}")
-    return entry_off, code_off, code_size, core1_pc
+    if core1_pc != 0:
+        raise ValueError(f".tjs starts a second core at 0x{core1_pc:08X}, but this SoC has one; rebuild it")
+    return entry_off, code_off, code_size
 
 def main():
     ap = argparse.ArgumentParser(description="Pack Tang Nano 20K QSPI NOR Flash image")
@@ -47,7 +49,7 @@ def main():
     args = ap.parse_args()
 
     tjs_blob = open(args.tjs, "rb").read()
-    entry_off, code_off, code_size, core1_pc = validate_tjs(tjs_blob)
+    entry_off, code_off, code_size = validate_tjs(tjs_blob)
 
     if args.bitstream:
         bit_blob = open(args.bitstream, "rb").read()
@@ -70,7 +72,7 @@ def main():
         validate_tjs(chk[off:])
 
     print(f"Packed {args.out}: {len(img):,} bytes | {base_desc}")
-    print(f"  TJS0 verified: code={code_size}B @ +0x{code_off:X}, entry=0x{0x20000000+entry_off:08X}, core1_pc=0x{core1_pc:08X}")
+    print(f"  TJS0 verified: code={code_size}B @ +0x{code_off:X}, entry=0x{0x20000000+entry_off:08X}")
 
 if __name__ == "__main__":
     main()

@@ -6,7 +6,8 @@
 /*
  * TJS Core Virtual Machine (ISA v0.6)
  * - Single BCT Stream Reader for opcodes, operands, literals, and UGR streams
- * - 64-bit Descriptor (with <=4B inline storage for half-snack / small UGRs)
+ * - 64-bit Descriptor (with 4B inline storage for small integers and fractions)
+ * - Values are kept as 32-bit words of 20 trits (tjs_ugr_store); instructions, literals and .DATA are BCT
  * - 2-space Semi-Space Copying GC (Cheney-style) for immutable V-Heap
  * - Dual working memory: D-Mem (64-bit descriptors) + B-Mem (8-bit bytes) + L-Mem
  * - 256-byte fixed .tjs binary header
@@ -102,14 +103,14 @@ enum {
 };
 
 /* 64-bit Evaluation Descriptor */
-#define TJS_DESC_INLINE  0x01u /* Stream bytes (<=4B) stored directly inside v_ptr */
+#define TJS_DESC_INLINE  0x01u /* The value (<=4B) is stored directly inside v_ptr */
 #define TJS_DESC_ERR     0x02u /* Error / NaN value */
 #define TJS_DESC_INT     0x04u /* Cached: pure integer */
 #define TJS_DESC_REAL    0x08u /* Cached: real (Ni == 0) */
 
 typedef struct {
     uint32_t v_ptr;     /* Offset in V-Heap, or 4 inline bytes when TJS_DESC_INLINE set */
-    uint16_t byte_len;  /* Stream byte length */
+    uint16_t byte_len;  /* Stored length in bytes (tjs_ugr_store) */
     int8_t   sign_trit; /* Cached sign (-1, 0, +1, or 2 for complex/ERR) */
     uint8_t  flags;     /* TJS_DESC_* flags */
 } TjsDesc;

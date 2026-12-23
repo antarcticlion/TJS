@@ -75,18 +75,18 @@ echo "=== [4/8] Tang Nano 20K Firmware Builders (BootROM, Demo, TJSBEATOS, tjssh
   python3 tools/tjs_pack_qspi.py --tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs -o "$TMPB/tjs_qspi_chk.bin" --verify && \
   python3 tools/tjs_pack_qspi.py --tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -o "$TMPB/tjs_qspi_sh.bin" --verify)
 
-echo "=== [5/8] Fast C99 Tang Nano 20K Dual-Core SoC Emulator (tn20k_sim: 5 Cold-Boot Tests) ==="
+echo "=== [5/8] Fast C99 Tang Nano 20K SoC Emulator (tn20k_sim: 5 Cold-Boot Tests) ==="
 (cd "$ROOT/tjs_tn20k_soc" && \
   gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I../tjs_sgx/src -I../tjs_rp2350_mculink/include \
       sim/tn20k_sim.c ../tjs_sgx/src/tjs_bct.c ../tjs_sgx/src/tjs_ugr.c ../tjs_rp2350_mculink/src/tjs_mculink_proto.c -o "$TMPB/tjs_tn20k_sim" && \
-  "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjsbeatos_tn20k_demo/boot_demo_smp.tjs > "$TMPB/s1.txt" && grep -q "SMP OK! C0+C1 PASS" "$TMPB/s1.txt" && \
-  "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs > "$TMPB/s2.txt" && grep -q "TJSBEATOS SMP+MCULINK PASS" "$TMPB/s2.txt" && \
-  "$TMPB/tjs_tn20k_sim" --uart-tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs > "$TMPB/s3.txt" && grep -q "TJSBEATOS SMP+MCULINK PASS" "$TMPB/s3.txt" && \
+  "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjsbeatos_tn20k_demo/boot_demo.tjs > "$TMPB/s1.txt" && grep -q "IPC OK! 1-CORE PASS" "$TMPB/s1.txt" && \
+  "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs > "$TMPB/s2.txt" && grep -q "TJSBEATOS 1-CORE+MCULINK PASS" "$TMPB/s2.txt" && \
+  "$TMPB/tjs_tn20k_sim" --uart-tjs firmware/tjsbeatos_tn20k_kernel/tjsbeatos_tn20k.tjs > "$TMPB/s3.txt" && grep -q "TJSBEATOS 1-CORE+MCULINK PASS" "$TMPB/s3.txt" && \
   "$TMPB/tjs_tn20k_sim" --qspi-tjs "$BM_TJS" > "$TMPB/s4.txt" && grep -q "C99!" "$TMPB/s4.txt" && \
   "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs --rx "h\ni\np\nb\nu\nl\ni\nq\n" > "$TMPB/s5.txt" && \
   grep -q "RP2350 PONG VER=0x52500235" "$TMPB/s5.txt" && \
   grep -q "RP2350 BLK0 MAGIC=0x544A5346" "$TMPB/s5.txt" && \
-  grep -q "SMP UGR=0x01648499 TLEN=0x0000000A" "$TMPB/s5.txt" && \
+  grep -q "IPC UGR=0x01648499 TLEN=0x0000000A" "$TMPB/s5.txt" && \
   grep -q "LED=0x00003F00 TRIT=0x0000FF09" "$TMPB/s5.txt" && \
   grep -q "BYE" "$TMPB/s5.txt" && \
   echo "  [PASS] All 5 cold-boot tests (Demo, TJSBEATOS QSPI/UART, Pure C99, tjssh interactive) PASSED!")

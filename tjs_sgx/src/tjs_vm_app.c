@@ -53,10 +53,11 @@ static int run_tests(void) {
         tjs_int_sub(&c, &a, &b);
         int64_t iv = 0;
         CHECK(tjs_int_to_i64(&c, &iv) && iv == 1, "10000 - 9999 == 1");
-        CHECK(c.len == 1 && c.bytes[0] == TJS_TRIT_POS, "trimmed to 1 byte");
+        uint8_t trib[4];
+        CHECK(tjs_int_to_tribbles(&c, trib) == 1 && trib[0] == TJS_TRIT_POS, "trimmed to 1 byte");
 
         tjs_int_sub(&c, &a, &a);
-        CHECK(c.len == 1 && c.bytes[0] == 0x00, "zero trimmed to 1 byte 0x00");
+        CHECK(tjs_int_to_tribbles(&c, trib) == 1 && trib[0] == 0x00, "zero trimmed to 1 byte 0x00");
 
         TjsInt x, m, q, r;
         int64_t qv = 0, rv = 0;
@@ -100,9 +101,7 @@ static int run_tests(void) {
         CHECK(strcmp(f_frac, "1/3+1/7i") == 0, "round-trip exact");
 
         TjsInt ls_max;
-        memset(&ls_max, 0, sizeof(ls_max));
-        ls_max.len = 16;
-        for (int i = 0; i < 16; i++) ls_max.bytes[i] = 0x15u;
+        tjs_int_max_trits(&ls_max, 48);
         char dec_ls[64];
         tjs_int_to_dec_str(&ls_max, dec_ls, sizeof(dec_ls));
         CHECK(strcmp(dec_ls, "39883221538436254931680") == 0, "exact 48-trit max value");
@@ -124,19 +123,19 @@ static int run_tests(void) {
     {
         TjsInt a, b, r;
         char buf[64];
-        tjs_int_from_trenary_str(&a, "0t+0-+0-");
-        tjs_int_from_trenary_str(&b, "0t+++000");
+        tjs_int_from_ternary_str(&a, "0t+0-+0-");
+        tjs_int_from_ternary_str(&b, "0t+++000");
 
         tjs_int_tla_binary(&r, &a, &b, TLA_OP_MIN);
-        tjs_int_to_trenary_str(&r, buf, sizeof(buf));
+        tjs_int_to_ternary_str(&r, buf, sizeof(buf));
         CHECK(strcmp(buf, "+0-00-") == 0, "TLA.MIN");
 
         tjs_int_tla_binary(&r, &a, &b, TLA_OP_CONS);
-        tjs_int_to_trenary_str(&r, buf, sizeof(buf));
+        tjs_int_to_ternary_str(&r, buf, sizeof(buf));
         CHECK(strcmp(buf, "+00000") == 0, "TLA.CONS");
 
         tjs_int_tla_det(&r, &a, 6, TLA_OP_DETP);
-        tjs_int_to_trenary_str(&r, buf, sizeof(buf));
+        tjs_int_to_ternary_str(&r, buf, sizeof(buf));
         CHECK(strcmp(buf, "++-++-") == 0, "TLA.DETP");
     }
 
@@ -351,9 +350,10 @@ static int run_tests(void) {
 
             size_t hpc = cb->len;
             TjsInt hp; tjs_int_from_i64(&hp, (int64_t)hpc);
-            CHECK(hp.len == 2, "handler_pc 2B");
-            cb->buf[th_patch]     = (uint8_t)(TJS_TAG_CONT | hp.bytes[0]);
-            cb->buf[th_patch + 1] = (uint8_t)(TJS_TAG_END  | hp.bytes[1]);
+            uint8_t trib[4] = { 0 };
+            CHECK(tjs_int_to_tribbles(&hp, trib) == 2, "handler_pc 2B");
+            cb->buf[th_patch]     = (uint8_t)(TJS_TAG_CONT | trib[0]);
+            cb->buf[th_patch + 1] = (uint8_t)(TJS_TAG_END  | trib[1]);
 
             cb_u8(cb, OP_DROP);
             cb_lit_ugr(cb, &two);
@@ -420,9 +420,8 @@ static int run_tests(void) {
     {
         /* THY-001: Bochvar strict NaN trit (2'b11) propagation across ALL TLA ops */
         TjsInt raw_nan, v_neg, v_zero, v_pos, t_out;
-        memset(&raw_nan, 0, sizeof(raw_nan));
-        raw_nan.len = 1;
-        raw_nan.bytes[0] = (uint8_t)((TJS_TRIT_NAN << 2) | TJS_TRIT_POS); /* trit1=NaN, trit0=+1 */
+        const uint8_t nan_trib = (uint8_t)((TJS_TRIT_NAN << 2) | TJS_TRIT_POS); /* trit1=NaN, trit0=+1 */
+        tjs_int_from_tribbles(&raw_nan, &nan_trib, 1);
         tjs_int_from_i64(&v_neg,  -1);
         tjs_int_from_i64(&v_zero,  0);
         tjs_int_from_i64(&v_pos,   1);
@@ -462,14 +461,14 @@ static int run_tests(void) {
             tjs_int_zero(&z0);
             CHECK(tjs_int_tla_det(&dp, &z0, 1, TLA_OP_DETP) == TJS_OK && tjs_int_to_i64(&dp, &iv) && iv == 1, "THY-002 DETP(0,1)=+1");
             CHECK(tjs_int_tla_det(&dn, &z0, 1, TLA_OP_DETN) == TJS_OK && tjs_int_to_i64(&dn, &iv) && iv == -1, "THY-002 DETN(0,1)=-1");
-            tjs_int_from_trenary_str(&w, "0t+0-0");
+            tjs_int_from_ternary_str(&w, "0t+0-0");
             CHECK(tjs_int_tla_det(&wdp, &w, 4, TLA_OP_DETP) == TJS_OK, "THY-002 DETP(0t+0-0,4)");
-            char tb[32]; tjs_int_to_trenary_str(&wdp, tb, sizeof(tb));
+            char tb[32]; tjs_int_to_ternary_str(&wdp, tb, sizeof(tb));
             CHECK(strcmp(tb, "++-+") == 0, "THY-002 DETP(0t+0-0,4)==0t++-+");
-            tjs_int_from_trenary_str(&w, "0t0+-"); /* leading 0 (unknown) is dropped by normalization */
-            tjs_int_tla_det(&wdp, &w, 3, TLA_OP_DETP); tjs_int_to_trenary_str(&wdp, tb, sizeof(tb));
+            tjs_int_from_ternary_str(&w, "0t0+-"); /* leading 0 (unknown) is dropped by normalization */
+            tjs_int_tla_det(&wdp, &w, 3, TLA_OP_DETP); tjs_int_to_ternary_str(&wdp, tb, sizeof(tb));
             CHECK(strcmp(tb, "++-") == 0, "THY-002 DETP(0t0+-,3)==0t++-");
-            tjs_int_tla_det(&wdp, &w, 3, TLA_OP_DETN); tjs_int_to_trenary_str(&wdp, tb, sizeof(tb));
+            tjs_int_tla_det(&wdp, &w, 3, TLA_OP_DETN); tjs_int_to_ternary_str(&wdp, tb, sizeof(tb));
             CHECK(strcmp(tb, "-+-") == 0, "THY-002 DETN(0t0+-,3)==0t-+-");
             CHECK(tjs_int_tla_det(&wdp, &w, 1, TLA_OP_DETP) == TJS_ERR_DOMAIN, "THY-002 DETP rejects w < TRIT.LEN");
             CHECK(tjs_int_tla_det(&wdp, &z0, 0, TLA_OP_DETP) == TJS_OK && tjs_int_is_zero(&wdp), "THY-002 DETP(0,0)==0");
@@ -537,7 +536,8 @@ static int run_tests(void) {
     {
         TjsInt t[3], r, s, nan1;
         for (int i = 0; i < 3; i++) tjs_int_from_i64(&t[i], i - 1);
-        memset(&nan1, 0, sizeof(nan1)); nan1.len = 1; nan1.bytes[0] = TJS_TRIT_NAN;
+        const uint8_t nan_trib = TJS_TRIT_NAN;
+        tjs_int_from_tribbles(&nan1, &nan_trib, 1);
         int64_t rv = 0;
         int add_ok = 1, inv_ok = 1, assoc_ok = 1, absorb_ok = 1, absorb_nan = 0;
         for (int i = 0; i < 3; i++) {
@@ -574,12 +574,12 @@ static int run_tests(void) {
          * and (3^(3B)-1)/2 is the largest ROUND.Q bound that fits. */
         for (uint32_t B = 1; B <= 16; B += 5) {
             TjsInt one, d; tjs_int_from_i64(&one, 1);
-            tjs_int_shl_trits(&d, &one, 3u * B - 1u); CHECK(d.len == B,      "THY-008 3^(3B-1) fits B bytes");
-            tjs_int_shl_trits(&d, &one, 3u * B);      CHECK(d.len == B + 1u, "THY-008 3^(3B) needs B+1 bytes");
+            tjs_int_shl_trits(&d, &one, 3u * B - 1u); CHECK(tjs_int_byte_len(&d) == B,      "THY-008 3^(3B-1) fits B bytes");
+            tjs_int_shl_trits(&d, &one, 3u * B);      CHECK(tjs_int_byte_len(&d) == B + 1u, "THY-008 3^(3B) needs B+1 bytes");
             TjsInt q; tjs_int_sub(&d, &d, &one); tjs_int_from_i64(&r, 2);
             tjs_int_divmod_trunc(&d, &r, &q, NULL);
-            CHECK(q.len == B, "THY-008 (3^(3B)-1)/2 fits B bytes");
-            tjs_int_add(&q, &q, &one); CHECK(q.len == B + 1u, "THY-008 (3^(3B)-1)/2 + 1 needs B+1 bytes");
+            CHECK(tjs_int_byte_len(&q) == B, "THY-008 (3^(3B)-1)/2 fits B bytes");
+            tjs_int_add(&q, &q, &one); CHECK(tjs_int_byte_len(&q) == B + 1u, "THY-008 (3^(3B)-1)/2 + 1 needs B+1 bytes");
         }
 
         TjsHeader h, h2; uint8_t raw[TJS_HEADER_SIZE];
@@ -614,7 +614,7 @@ static void print_tos_inspect(const TjsVm *vm) {
     tjs_io_printf("  TOS [depth=%u, %uB %s]:\n", vm->sp, d->byte_len,
                   (d->flags & TJS_DESC_INLINE) ? "INLINE" : "V-HEAP");
     tjs_io_printf("    Exact  : %s\n", f_frac);
-    tjs_io_printf("    Trenary: %s\n", f_tr);
+    tjs_io_printf("    Ternary: %s\n", f_tr);
     tjs_io_printf("    Decimal: %s\n", f_dec);
     tjs_io_printf("    Stream : "); print_hex(sbuf, slen); tjs_io_printf("\n");
 }
@@ -886,7 +886,7 @@ static int run_file(const char *path, TjsIoMode req_mode, bool show_panel, bool 
 }
 
 static void print_usage(const char *prog) {
-    tjs_io_printf("TJS (Trenary Junction Streamer) VM v0.6\n");
+    tjs_io_printf("TJS (Ternary Junction Streamer) VM v0.6\n");
     tjs_io_printf("Usage:\n");
     tjs_io_printf("  %s [options] <prog.tjs>   Execute a .tjs binary (256-byte header)\n", prog);
     tjs_io_printf("  %s --repl                 Interactive UGR/TLA RPN playground\n", prog);

@@ -1,6 +1,6 @@
 // =============================================================================
 // tjs_core_3t_wb.v (v0.8 — Pure-BCT ISA v0.6 + W32<->BCT Bridge) — 3-Trit TJS Native SMP CPU Core (Full V-Heap 48t UGR)
-// Target: Tang Nano 20K (GW2AR-18) — Dual-Core SMP, Wishbone B4
+// Target: Tang Nano 20K (GW2AR-18), Wishbone B4
 //
 // Upgrades in v0.3 (Option A: Full Arbitrary-Length UGR & V-Heap Hardware):
 //   - True 64-bit TjsDesc D-Stack & L-Mem ({flags[7:0], sign[7:0], len[15:0], v_ptr[31:0]})
@@ -41,11 +41,11 @@ module tjs_core_3t_wb #(
     output wire [31:0] dbg_sp_fp_o,
     output reg  [3:0]  last_trap_o,
 
-    // Shared Dual-Port Microcode ROM Port (Core0 -> Port A, Core1 -> Port B)
+    // Microcode ROM Port
     output reg  [9:0]  ucode_pc_o,
     input  wire [31:0] ucode_insn_i,
 
-    // SMP INTC Interrupt Request
+    // INTC Interrupt Request
     input  wire        ext_irq_i,
 
     // Wishbone B4 Master Interface

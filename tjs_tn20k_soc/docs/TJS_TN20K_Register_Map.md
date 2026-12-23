@@ -1,22 +1,24 @@
-# Tang Nano 20K Dual-Core TJS SMP SoC — Wishbone B4 レジスタマップ仕様書 (v0.1)
+# Tang Nano 20K TJS SoC（1コア）— Wishbone B4 レジスタマップ仕様書 (v0.2)
 
 **著者・署名**: 南極 獅子 / Gemini neon / TJS project  
-**日付**: 2026年12月22日
+**日付**: 2026年12月23日（v0.2：2コアから1コアへ変更）
 
 **ターゲット**: Sipeed Tang Nano 20K (`GW2AR-LV18QN88C8/I7`: 20,736 LUT4 / 15,552 FF / 46 BSRAM / 41.5Kb SSRAM / 48 DSP / 8MB 32-bit SDRAM / 8MB QSPI NOR Flash)
-**アーキテクチャ**: 3t デュアルコア TJS SMP（1リング・MMUなし・コプロなし）＋ `TJSBEATOS` ハードウェア支援 ＋ **DMA-L 16ch（SSRAM コンテキスト・Scatter-Gather・BCT `TAG_END` 終端）** ＋ 22ピン MCULINK ＋ UART0/1 ＋ SWD ＋ 16bit GPIO
+**アーキテクチャ**: 3t TJS 1コア（1リング・MMUなし・コプロなし）＋ `TJSBEATOS` ハードウェア支援 ＋ **DMA-L 16ch（SSRAM コンテキスト・Scatter-Gather・BCT `TAG_END` 終端）** ＋ 22ピン MCULINK ＋ UART0/1 ＋ SWD ＋ 16bit GPIO
 
 ---
 
 ## 1. Wishbone B4 メインアドレスマップ（32bit 空間）
 
-マスタ 4 本（`M0`: TJS Core 0 / `M1`: TJS Core 1 / `M2`: DMA-L 16ch / `M3`: SWD-to-Wishbone）× スレーブ 6 窓。
+マスタ 3 本（`M0`: TJS コア / `M2`: DMA-L 16ch / `M3`: SWD-to-Wishbone。`M1` は欠番）× スレーブ 6 窓。
+
+**予約レジスタ**：以前の版で2つ目のコアに使っていたレジスタとビットは、アドレスを変えずに予約とした。読むと `0` を返し、書き込みは無視される。
 
 | スレーブ | アドレス範囲 | サイズ | 名称 | 備考 |
 | :---: | :--- | :---: | :--- | :--- |
 | `S0` | `0x0000_0000` – `0x0000_0FFF` | 4 KB | **BootROM** (2 BSRAM) | リセット直後の QSPI / UART0 ローダ（Read-Only） |
 | `S1` | `0x1000_0000` – `0x1000_6FFF` | 28 KB | **Shared Fast SRAM** (14 BSRAM) | `TJSBEATOS` カーネル・共有 TCB・IPC ワーク（0ウェイト） |
-| `S2` | `0x2000_0000` – `0x207F_FFFF` | 8 MB | **32-bit SDRAM** | タスクコード・コア別 V-Heap（Cheney 2-Space）・D/B-Mem |
+| `S2` | `0x2000_0000` – `0x207F_FFFF` | 8 MB | **32-bit SDRAM** | タスクコード・V-Heap（Cheney 2-Space）・D/B-Mem |
 | `S3` | `0x3000_0000` – `0x307F_FFFF` | 8 MB | **QSPI NOR Flash (XIP)** | `0x3010_0000`〜 がユーザ領域（~7 MB、MSPI Dual-Purpose） |
 | `S4` | `0x4000_0000` – `0x4000_FFFF` | 64 KB | **Peripheral Sub-Decoder** | 低速ペリフェラル群（下記 4 KB スロット割当） |
 | `S5` | `0x5000_0000` – `0x5000_FFFF` | 64 KB | **Expansion Aperture** | 将来アクセラレータ予約（GCD/NTT 等を後から挿入可能） |
@@ -25,15 +27,15 @@
 
 | スロット | ベースアドレス | モジュール | 概要 |
 | :---: | :--- | :--- | :--- |
-| `P0` | `0x4000_0000` | `tjs_wb_smp_ipc` | Beat タイマ・Doorbell・Mailbox(SSRAM)・16ch HW スピンロック＆3値セマフォ・Core1 起動制御 |
-| `P1` | `0x4000_1000` | `tjs_wb_intc` | SMP 割り込みコントローラ（32 IRQ・2 コア独立マスク・優先度・`BASEPRI` 閾値・Claim/Complete） |
+| `P0` | `0x4000_0000` | `tjs_wb_smp_ipc` | Beat タイマ・Doorbell・Mailbox(SSRAM)・16ch HW スピンロック＆3値セマフォ |
+| `P1` | `0x4000_1000` | `tjs_wb_intc` | 割り込みコントローラ（32 IRQ・マスク・優先度・`BASEPRI` 閾値・Claim/Complete） |
 | `P2` | `0x4000_2000` | `tjs_wb_dmal_16ch` | **DMA-L 16ch**（SSRAM コンテキスト・DREQ・`CHAIN_TO`・Scatter-Gather・BCT `TAG_END` 終端） |
 | `P3` | `0x4000_3000` | `tjs_wb_mculink` | 22 ピン全二重 MCULINK（8b TX＋8b RX＋6b フロー制御・2KB+2KB FIFO） |
 | `P4` | `0x4000_4000` | `tjs_wb_uart` (0) | UART0（オンボード BL616 USB-UART、1KB TX/RX FIFO） |
 | `P5` | `0x4000_5000` | `tjs_wb_uart` (1) | UART1（外部 2 ピン、64B+64B SSRAM FIFO、DREQ 対応） |
 | `P6` | `0x4000_6000` | `tjs_wb_gpio` | 16bit GPIO（ヘッダ 8＋LED 6＋Btn 2、原子的 SET/CLR/TGL・エッジ IRQ・3値 Tri-state） |
 | `P7` | `0x4000_7000` | `tjs_wb_qspi` | QSPI NOR Flash コマンド／消去／ページプログラム制御 |
-| `P8` | `0x4000_8000` | `tjs_wb_debug` | デュアルコア・デバッグ制御（SWD 経由の Core0/1 個別 Halt/Resume/Step・状態参照） |
+| `P8` | `0x4000_8000` | `tjs_wb_debug` | デバッグ制御（SWD 経由の Halt/Resume/Step・状態参照） |
 
 ---
 
@@ -43,9 +45,9 @@
 
 | IRQ | ソース | 用途 |
 | :---: | :--- | :--- |
-| `0` / `1` | `BEAT_TIMER0` / `BEAT_TIMER1` | Core 0 / Core 1 プリエンプション用 Beat ティック割り込み |
-| `2` / `3` | `SW_PEND0` / `SW_PEND1` | Core 0 / Core 1 遅延ディスパッチ（`M33BEATOS` の PendSV 相当） |
-| `4` / `5` | `DOORBELL0` / `DOORBELL1` | コア間ドアベル（IPI 再スケジュール・通知） |
+| `0` | `BEAT_TIMER0` | プリエンプション用 Beat ティック割り込み（`1` は予約） |
+| `2` | `SW_PEND0` | 遅延ディスパッチ（`3` は予約。`M33BEATOS` の PendSV 相当） |
+| `4` / `5` | `DOORBELL0` / `DOORBELL1` | ドアベル 0 / 1（タスク間・SWD ホストからの通知） |
 | `6` / `7` | `MBOX_1TO0` / `MBOX_0TO1` | メールボックス受信（空→非空）割り込み |
 | `8` / `9` | `MCULINK_RX` / `MCULINK_TX` | MCULINK 受信／フレーム到着・送信空き通知 |
 | `10` / `11` | `UART0` / `UART1` | UART0 / UART1 送受信割り込み |
@@ -69,14 +71,14 @@
 
 ## 3. 主要ペリフェラル・レジスタ詳細
 
-### 3.1 SMP IPC (`0x4000_0000`)
-* `0x000 CORE_ID` (R): アクセス元バスマスタ ID（Core0=`0`, Core1=`1`, DMA=`2`, SWD=`3`）
+### 3.1 IPC (`0x4000_0000`)
+* `0x000 CORE_ID` (R): アクセス元バスマスタ ID（コア=`0`, DMA=`2`, SWD=`3`）
 * `0x004 SYS_VER` (R): `0x544A_2001`（`"TJ"` 20K v0.1）
-* `0x008 CORE_CTRL` (R/W): `[0]` Core0 Run, `[1]` Core1 Run, `[8]` Core0 Reset, `[9]` Core1 Reset
-* `0x00C CORE1_BOOT_PC` (R/W): Core 1 起動開始 PC
+* `0x008 CORE_CTRL` (R/W): `[0]` Run, `[8]` Reset（`[1]`・`[9]` は予約）
+* `0x00C`: 予約
 * `0x010 MTIME_LO` / `0x014 MTIME_HI` (R/W): 64bit グローバル Beat カウンタ
-* `0x018 BEAT_CMP0` / `0x01C BEAT_RELOAD0` / `0x020 BEAT_CMP1` / `0x024 BEAT_RELOAD1`
-* `0x028 BEAT_CTRL` (R/W): `[0]` en0, `[1]` en1, `[8]` pend0(W1C), `[9]` pend1(W1C), `[16]` sw_pend0_set(W1S), `[17]` sw_pend1_set(W1S), `[24]` sw_pend0_clr(W1C), `[25]` sw_pend1_clr(W1C)
+* `0x018 BEAT_CMP0` / `0x01C BEAT_RELOAD0`（`0x020`・`0x024` は予約）
+* `0x028 BEAT_CTRL` (R/W): `[0]` en0, `[8]` pend0(W1C), `[16]` sw_pend0_set(W1S), `[24]` sw_pend0_clr(W1C)
 * `0x030 DBELL0_STAT` (R/W1C) / `0x034 DBELL0_SET` (W1S) / `0x038 DBELL1_STAT` / `0x03C DBELL1_SET`
 * `0x040 MBOX_0TO1_LO` / `0x044 MBOX_0TO1_HI`: 書込で 64bit 記述子を 0→1 FIFO へ Push（`HI` 書込で確定）、読出で Pop（`LO` 読出でラッチ、`HI` 読出で消費）
 * `0x048 MBOX_1TO0_LO` / `0x04C MBOX_1TO0_HI`: 同上（1→0 方向）

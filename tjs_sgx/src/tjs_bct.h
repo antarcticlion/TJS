@@ -6,8 +6,8 @@
 #include <stdbool.h>
 
 /*
- * TJS (Trenary Junction Streamer) - BCT & Single Stream Reader Core
- * ISA v0.1 / C99 Portable Implementation
+ * TJS (Ternary Junction Streamer) - BCT & Single Stream Reader Core
+ * ISA v0.6 / C99 Portable Implementation
  *
  * Units:
  *   crumb      = 1 trit  (2 bits BCT)
@@ -56,16 +56,22 @@ typedef enum {
 } TjsStatus;
 
 /*
- * Normalized balanced-ternary integer stored as raw little-endian tribbles
- * (Tag bits are always 0 in TjsInt.bytes; stream serializer attaches tags).
+ * Normalized balanced-ternary integer in 32-bit words of 20 trits each, least significant first:
+ *   value = sum w[i] * 3^(20 i),  |w[i]| <= (3^20 - 1) / 2
+ * The digits are balanced, so there is no sign field: the top word carries the sign.
+ * This is only the working format. Instructions, literals, .DATA and every other stream stay BCT
+ * (3 trits per byte), and sizes and limits are counted in BCT bytes (tjs_int_byte_len).
  * Invariant:
- *   len >= 1 (zero is represented as len = 1, bytes[0] = 0x00)
- *   if len > 1, bytes[len - 1] != 0x00 (trailing zero bytes always trimmed)
+ *   nw >= 1 (zero is nw = 1, w[0] = 0); if nw > 1, w[nw - 1] != 0
+ *   at most TJS_BIGNUM_MAX_BYTES * 3 trits
  */
+#define TJS_INT_WORD_TRITS 20u
+#define TJS_INT_WORDS      20u /* 400 trits: the 384-trit limit rounded up to whole words */
+
 typedef struct {
-    uint16_t len;
-    uint8_t  bytes[TJS_BIGNUM_MAX_BYTES];
+    uint16_t nw;     /* words in use */
     uint8_t  is_nan;
+    int32_t  w[TJS_INT_WORDS];
 } TjsInt;
 
 /*
@@ -106,14 +112,22 @@ int8_t    tjs_int_sign(const TjsInt *a); /* -1, 0, +1 (or 2 if NaN) */
 bool      tjs_int_is_zero(const TjsInt *a);
 bool      tjs_int_is_one(const TjsInt *a);
 uint16_t  tjs_int_trit_len(const TjsInt *a);
+uint16_t  tjs_int_byte_len(const TjsInt *a); /* Size as a BCT stream component: 3 trits per byte, at least 1 */
+void      tjs_int_max_trits(TjsInt *out, uint32_t n); /* Largest value of n trits: (3^n - 1) / 2 */
 uint16_t  tjs_int_ctz_trits(const TjsInt *a); /* Trailing zero trits (0 if zero/NaN) */
 int32_t   tjs_int_pow3_exp(const TjsInt *a);  /* Returns k >= 0 if a == 3^k, else -1 */
 int       tjs_int_cmp(const TjsInt *a, const TjsInt *b);
 
+/* TjsInt <-> BCT tribbles without tags, least significant first. to_tribbles writes tjs_int_byte_len(a) bytes and
+ * returns that count (a NaN integer gives one 0 byte). from_tribbles returns TJS_ERR_NAN, and sets is_nan, if any
+ * trit is NaN. */
+uint16_t  tjs_int_to_tribbles(const TjsInt *a, uint8_t *out);
+TjsStatus tjs_int_from_tribbles(TjsInt *out, const uint8_t *trib, uint16_t n);
+
 /* TjsInt stream serialization */
 size_t    tjs_int_encode_stream(const TjsInt *a, uint8_t *out, size_t cap, uint8_t end_tag);
 
-/* TjsInt arithmetic */
+/* TjsInt arithmetic. out may be one of the operands; after an error its value is unspecified. */
 void      tjs_int_neg(TjsInt *out, const TjsInt *a);
 void      tjs_int_abs(TjsInt *out, const TjsInt *a);
 TjsStatus tjs_int_add(TjsInt *out, const TjsInt *a, const TjsInt *b);
@@ -148,9 +162,9 @@ TjsStatus tjs_int_tla_det(TjsInt *out, const TjsInt *a, uint32_t w, TlaOp op);
 TjsStatus tjs_int_tla_binary(TjsInt *out, const TjsInt *a, const TjsInt *b, TlaOp op);
 
 /* Formatting & parsing (no 64-bit truncation; full 48+ trit precision) */
-size_t    tjs_int_to_trenary_str(const TjsInt *a, char *buf, size_t cap);
+size_t    tjs_int_to_ternary_str(const TjsInt *a, char *buf, size_t cap);
 size_t    tjs_int_to_dec_str(const TjsInt *a, char *buf, size_t cap);
-TjsStatus tjs_int_from_trenary_str(TjsInt *out, const char *s);
+TjsStatus tjs_int_from_ternary_str(TjsInt *out, const char *s);
 TjsStatus tjs_int_from_dec_str(TjsInt *out, const char *s);
 
 #endif /* TJS_BCT_H */

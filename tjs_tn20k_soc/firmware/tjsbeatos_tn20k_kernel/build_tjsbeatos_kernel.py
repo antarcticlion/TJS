@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-build_tjsbeatos_kernel.py — Real-Hardware Bootable TJSBEATOS Preemptive SMP Kernel
-Target: Tang Nano 20K Dual-Core 3t TJS SMP Wishbone B4 SoC (v0.6 / Core v0.5)
+build_tjsbeatos_kernel.py — Real-Hardware Bootable TJSBEATOS Preemptive Kernel
+Target: Tang Nano 20K 3t TJS (one core) Wishbone B4 SoC (v0.6 / Core v0.5)
 
 Generates:
   - tjsbeatos_tn20k.tjs : Bootable 256B-header .tjs image (QSPI 0x3010_0000 or UART0)
-  - tjsbeatos_tn20k.bin : Raw SDRAM binary (Core 0 @ 0x2000_0000, Core 1 @ 0x2000_0000+c1_off)
+  - tjsbeatos_tn20k.bin : Raw SDRAM binary (@ 0x2000_0000)
   - tjsbeatos_tn20k.hex : 32-bit LE hex for direct Verilog SPI Flash preloading in tb_tjs_tn20k_os_boot.v
-  - tjsbeatos_tn20k.lst : Annotated dual-core disassembly listing
+  - tjsbeatos_tn20k.lst : Annotated disassembly listing
 
 Exercises Full Real Hardware Stack:
   1. 8-Bank Dual-Stack Hardware Context Switching (Bank 0=Kernel/ISR, Banks 1..3=Tasks)
@@ -17,8 +17,8 @@ Exercises Full Real Hardware Stack:
   4. Real 22-Pin 4-Phase MCULINK L2 Frames with Hardware CRC-16/CCITT-FALSE:
        - CMD 0x10 CON_WRITE ("TJSBEATOS->RP2350") -> RP2350B
        - CMD 0x21 BLK_READ  (LBA=0, verifies "TJSF" sector magic) <- RP2350B
-  5. Real Dual-Core SMP: Core 1 hardware Doorbell 1 IRQ (INTC IRQ5) + HW Spinlock 0 +
-     64-bit SSRAM Mailbox 0->1 / 1->0 + Hardware UGR (1/3+1/7i) & TRIT.LEN(3^9)=10!
+  5. Doorbell 1 hardware IRQ (INTC IRQ5) + HW Spinlock 0 + 64-bit SSRAM Mailbox 01 / 10 +
+     Hardware UGR (1/3+1/7i) & TRIT.LEN(3^9)=10!
 """
 import os, sys, struct, zlib
 
@@ -113,7 +113,7 @@ class TjsOsAsm(TjsAsm):
 # ---- MMIO & Shared Fast SRAM Memory Map ----
 SDRAM_BASE      = 0x2000_0000
 
-# P0: SMP IPC (0x4000_0000)
+# P0: IPC (0x4000_0000)
 IPC_MTIME_LO    = 0x4000_0010
 IPC_BEAT_CMP0   = 0x4000_0018
 IPC_BEAT_REL0   = 0x4000_001C
@@ -128,11 +128,9 @@ IPC_MB10_LO     = 0x4000_0048
 IPC_MB10_HI     = 0x4000_004C
 IPC_SPINLOCK0   = 0x4000_0080
 
-# P1: SMP INTC (0x4000_1000)
+# P1: INTC (0x4000_1000)
 INTC_EN0        = 0x4000_1004
-INTC_EN1        = 0x4000_1008
 INTC_CLAIM0     = 0x4000_1014
-INTC_CLAIM1     = 0x4000_1018
 
 # P3: MCULINK (0x4000_3000)
 ML_TX_DATA      = 0x4000_3000
@@ -153,8 +151,8 @@ OS_PI_BOOST_CNT = 0x1000_100C
 OS_MTX0_OWNER   = 0x1000_1010
 OS_MTX0_WAITER  = 0x1000_1014
 OS_DONE_MASK    = 0x1000_1018
-OS_C1_IRQ_CNT   = 0x1000_101C
-OS_C1_WAKE      = 0x1000_1020
+OS_DB1_IRQ_CNT   = 0x1000_101C
+OS_DB1_WAKE      = 0x1000_1020
 
 # TCB Array (0x1000_1100 + tid*0x20, tid=1,2,3)
 TCB_BASE        = 0x1000_1100
@@ -170,7 +168,7 @@ RES_CON_CMD     = 0x1000_1204 # 0x90 (CON_WRITE | 0x80)
 RES_CON_LEN     = 0x1000_1208 # 16 bytes written
 RES_BLK_CMD     = 0x1000_120C # 0xA1 (BLK_READ  | 0x80)
 RES_BLK_MAGIC   = 0x1000_1210 # 0x544A_5346 ("TJSF" from RP2350B storage sector 0!)
-RES_C1_TLEN     = 0x1000_1214 # 0x11 (TRIT.LEN(3^9)=10)
+RES_TLEN     = 0x1000_1214 # 0x11 (TRIT.LEN(3^9)=10)
 RES_MB_LO       = 0x1000_1218 # 0x0164_8499
 RES_MB_HI       = 0x1000_121C # 0x8903_0004
 RES_CRC_CON     = 0x1000_1220 # CRC-16 of CON_WRITE frame
@@ -205,7 +203,7 @@ def build_tjsbeatos_image():
 
     # Initialize Global OS State in Shared Fast SRAM
     for addr in [OS_CUR_TID0, OS_TICK_CNT, OS_CTX_SW_CNT, OS_PI_BOOST_CNT,
-                 OS_MTX0_OWNER, OS_MTX0_WAITER, OS_DONE_MASK, OS_C1_IRQ_CNT, OS_C1_WAKE]:
+                 OS_MTX0_OWNER, OS_MTX0_WAITER, OS_DONE_MASK, OS_DB1_IRQ_CNT, OS_DB1_WAKE]:
         a.mmio_wr(addr, 0)
 
     # Initialize TCB 1: T_LOW (Bank 1 -> SP_PACK = 1<<20 = 0x0010_0000, prio=4, READY)
@@ -241,8 +239,8 @@ def build_tjsbeatos_image():
     a.set_th()
     a.irq_dis()
 
-    # Enable SMP INTC IRQ0 (Beat0), IRQ2 (SW-Pend0), IRQ4 (Doorbell0) on Core 0
-    a.mmio_wr(INTC_EN0, 0x0000_0015)
+    # Enable INTC IRQ0 (Beat0), IRQ2 (SW-Pend0), IRQ4 (Doorbell 0), IRQ5 (Doorbell 1)
+    a.mmio_wr(INTC_EN0, 0x0000_0035)
 
     # Arm Beat Timer 0. The period must exceed the tick handler, or tasks never run.
     a.mmio_wr(IPC_BEAT_REL0, BEAT_PERIOD)
@@ -280,7 +278,7 @@ def build_tjsbeatos_image():
     a.load_l(0); a.lit32(SYS_TASK_EXIT);  a.w32_sub(); a.br_z("sys_task_exit")
     a.jmp("c0_dispatch_and_ret")
 
-    # ---- Hardware IRQ Handler (Beat Timer 0 & Doorbell 0) ----
+    # ---- Hardware IRQ Handler (Beat Timer 0, Doorbell 0 & Doorbell 1) ----
     a.label("trap_irq")
     a.mmio_rd(INTC_CLAIM0)
     a.store_l(1)                        # Kernel L1 = irq_id
@@ -301,8 +299,15 @@ def build_tjsbeatos_image():
     a.jmp("irq_done")
 
     a.label("irq_check_db0")
-    a.load_l(1); a.lit32(4); a.w32_sub(); a.br_nz("irq_done")
+    a.load_l(1); a.lit32(4); a.w32_sub(); a.br_nz("irq_check_db1")
     a.mmio_wr(IPC_DBELL0_STAT, 0xFF)    # Clear Doorbell 0
+    a.jmp("irq_done")
+
+    a.label("irq_check_db1")
+    a.load_l(1); a.lit32(5); a.w32_sub(); a.br_nz("irq_done")
+    a.mmio_wr(IPC_DBELL1_STAT, 0xFF)    # Clear Doorbell 1
+    a.mmio_rd(OS_DB1_IRQ_CNT); a.lit32(1); a.w32_add(); a.lit32(OS_DB1_IRQ_CNT); a.store_d()
+    a.mmio_wr(OS_DB1_WAKE, 1)
 
     a.label("irq_done")
     a.load_l(1); a.lit32(INTC_CLAIM0); a.store_d() # Complete IRQ in INTC
@@ -618,14 +623,30 @@ def build_tjsbeatos_image():
     a.lit32(0); a.sys(SYS_MTX_UNLOCK)
     a.drop()
 
-    # Send 64-bit UGR descriptor to Core 1 via SSRAM Mailbox 0->1 + Ring Doorbell 1 (IRQ5)!
+    # Send 64-bit UGR descriptor through SSRAM Mailbox 01 + Ring Doorbell 1 (IRQ5)!
     a.mmio_rd(RES_UGR); a.lit32(IPC_MB01_LO); a.store_d()
     a.mmio_wr(IPC_MB01_HI, 0x0903_0004)
     a.mmio_wr(IPC_DBELL1_SET, 0x01)
 
-    # Wait for Core 1 to complete & reply via Mailbox 1->0
-    a.label("thigh_wait_c1")
-    a.mmio_rd(OS_DONE_MASK); a.lit32(4); a.w32_and(); a.br_z("thigh_wait_c1")
+    # Wait for the IRQ5 handler, then serve the message in this task: with one core, no lower task
+    # could run while this one waits.
+    a.label("thigh_wait_db1")
+    a.mmio_rd(OS_DB1_WAKE); a.br_z("thigh_wait_db1")
+
+    # Hardware O(1) TRIT.LEN(3^9 = 19683) -> 10 (0x11)
+    a.raw([0x00, 0x40, 0x40, 0x40, 0x01], "LIT.S 19683 (3^9)")
+    a.raw([0x61, 0x04],                   "TRIT.LEN -> 10 (0x11)")
+    a.lit32(RES_TLEN); a.store_d()
+
+    # Pop Mailbox 01, reply through Mailbox 10 with bit 31 ACK, set bit 2 done (under HW Spinlock 0)
+    a.label("thigh_lock_mb")
+    a.mmio_rd(IPC_SPINLOCK0); a.br_nz("thigh_lock_mb")
+    a.mmio_rd(IPC_MB01_LO); a.lit32(IPC_MB10_LO); a.store_d()
+    a.mmio_rd(IPC_MB01_HI); a.lit32(0x8000_0000); a.w32_or(); a.lit32(IPC_MB10_HI); a.store_d()
+    a.mmio_wr(IPC_DBELL0_SET, 0x02)
+    a.mmio_rd(OS_DONE_MASK); a.lit32(4); a.w32_or(); a.lit32(OS_DONE_MASK); a.store_d()
+    a.mmio_wr(IPC_SPINLOCK0, 0)
+
     a.mmio_rd(IPC_MB10_LO); a.lit32(RES_MB_LO); a.store_d()
     a.mmio_rd(IPC_MB10_HI); a.lit32(RES_MB_HI); a.store_d()
 
@@ -642,66 +663,21 @@ def build_tjsbeatos_image():
     a.irq_dis()
     a.mmio_wr(IPC_BEAT_CTRL, 0x0000_0100) # Stop Beat Timer 0
     a.mmio_wr(GPIO_OUT, 0x3F00)           # All 6 LEDs ON = PASS!
-    a.put_str("TJSBEATOS SMP+MCULINK PASS\r\n")
-    a.halt()
-
-    # =========================================================================
-    # 6. CORE 1 SMP KERNEL ENTRY & DOORBELL 1 IRQ HANDLER (Auto-launched by BootROM!)
-    # =========================================================================
-    a.label("core1_boot")
-    a.irq_dis()
-    a.lit_label_abs("c1_trap_handler")
-    a.set_th()
-    a.irq_dis()
-    a.mmio_wr(INTC_EN1, 0x0000_0020)    # Enable IRQ5 (Doorbell 1) on Core 1!
-
-    # Launch Core 1 Worker in Bank 1 via hardware RET.TRAP!
-    a.lit_label_abs("task_c1_worker"); a.ctx_set_epc()
-    a.lit32(0x0010_0000);              a.ctx_set_sp() # Bank 1
-    a.ret_trap()
-
-    # Core 1 Hardware IRQ Handler (Bank 0)
-    a.label("c1_trap_handler")
-    a.mmio_rd(INTC_CLAIM1); a.store_l(0)
-    a.mmio_wr(IPC_DBELL1_STAT, 0xFF)    # Clear Doorbell 1
-    a.mmio_rd(OS_C1_IRQ_CNT); a.lit32(1); a.w32_add(); a.lit32(OS_C1_IRQ_CNT); a.store_d()
-    a.mmio_wr(OS_C1_WAKE, 1)
-    a.load_l(0); a.lit32(INTC_CLAIM1); a.store_d() # Complete IRQ5
-    a.ret_trap()
-
-    # Core 1 Worker Task (Bank 1)
-    a.label("task_c1_worker")
-    a.label("c1_wait_irq")
-    a.mmio_rd(OS_C1_WAKE); a.br_z("c1_wait_irq")
-
-    # Hardware O(1) TRIT.LEN(3^9 = 19683) -> 10 (0x11)
-    a.raw([0x00, 0x40, 0x40, 0x40, 0x01], "LIT.S 19683 (3^9)")
-    a.raw([0x61, 0x04],                   "TRIT.LEN -> 10 (0x11)")
-    a.lit32(RES_C1_TLEN); a.store_d()
-
-    # Acquire HW Spinlock 0, pop Mailbox 0->1, reply Mailbox 1->0 with bit 31 ACK, set bit 2 done
-    a.label("c1_lock0")
-    a.mmio_rd(IPC_SPINLOCK0); a.br_nz("c1_lock0")
-    a.mmio_rd(IPC_MB01_LO); a.lit32(IPC_MB10_LO); a.store_d()
-    a.mmio_rd(IPC_MB01_HI); a.lit32(0x8000_0000); a.w32_or(); a.lit32(IPC_MB10_HI); a.store_d()
-    a.mmio_wr(IPC_DBELL0_SET, 0x02)
-    a.mmio_rd(OS_DONE_MASK); a.lit32(4); a.w32_or(); a.lit32(OS_DONE_MASK); a.store_d()
-    a.mmio_wr(IPC_SPINLOCK0, 0)
+    a.put_str("TJSBEATOS 1-CORE+MCULINK PASS\r\n")
     a.halt()
 
     return a.assemble()
 
-def build_tjs_image(code_bytes, core1_off):
+def build_tjs_image(code_bytes):
     hdr = bytearray(256)
     hdr[0:4] = b"TJS0"
     struct.pack_into("<HBB", hdr, 0x04, 256, 0, 6)
     struct.pack_into("<IIII", hdr, 0x08, 0, 0, 256, len(code_bytes))
     struct.pack_into("<H h", hdr, 0x3C, 16, -1)
-    name = b"tjsbeatos_tn20k_smp_os"
+    name = b"tjsbeatos_tn20k_os"
     tool = b"build_tjsbeatos_kernel v0.6"
     hdr[0x58:0x58+len(name)] = name
     hdr[0x78:0x78+len(tool)] = tool
-    struct.pack_into("<I", hdr, 0x70, SDRAM_BASE + core1_off)
 
     pay_crc = zlib.crc32(code_bytes) & 0xFFFFFFFF
     struct.pack_into("<I", hdr, 0x54, pay_crc)
@@ -717,8 +693,8 @@ def crc16_ccitt_py(data):
             crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else ((crc << 1) & 0xFFFF)
     return crc
 
-# ---- Bit-Exact Dual-Core Hardware Simulator (8-Bank CSRs + Beat IRQ + INTC + 4-Phase MCULINK + RP2350B!) ----
-def verify_full_os_hardware(code_bytes, core1_off):
+# ---- Hardware Simulator (8-Bank CSRs + Beat IRQ + INTC + 4-Phase MCULINK + RP2350B!) ----
+def verify_full_os_hardware(code_bytes):
     sdram = bytearray(code_bytes) + bytearray(65536 - len(code_bytes))
     sram  = bytearray(16384)
     uart_tx = bytearray()
@@ -730,7 +706,7 @@ def verify_full_os_hardware(code_bytes, core1_off):
     gpio_out = 0
     mtime = 0
     beat_cmp0 = 0xFFFFFFFF; beat_rel0 = 0; beat_en0 = False; beat_pend0 = False
-    intc_en = [0, 0]; intc_in_svc = 0
+    intc_en = 0; intc_in_svc = 0
 
     # Behavioral RP2350B MCULINK Bridge attached directly to ML_TX_DATA / ML_RX_DATA!
     ml_tx_buf = bytearray()
@@ -763,8 +739,8 @@ def verify_full_os_hardware(code_bytes, core1_off):
         if dbell[1]:   v |= (1 << 5)
         return v & ~intc_in_svc
 
-    def core_has_irq(cid):
-        return (raw_irq_vec() & intc_en[cid]) != 0
+    def core_has_irq():
+        return (raw_irq_vec() & intc_en) != 0
 
     def rd32(adr):
         nonlocal mb01_rd_lat, mb10_rd_lat, intc_in_svc
@@ -781,9 +757,8 @@ def verify_full_os_hardware(code_bytes, core1_off):
         if adr == IPC_MB10_HI:
             if mb10: mb10.pop(0)
             return mb10_rd_lat[1]
-        if adr in (INTC_CLAIM0, INTC_CLAIM1):
-            cid = 0 if adr == INTC_CLAIM0 else 1
-            cand = raw_irq_vec() & intc_en[cid]
+        if adr == INTC_CLAIM0:
+            cand = raw_irq_vec() & intc_en
             for i in range(31, -1, -1):
                 if cand & (1 << i):
                     intc_in_svc |= (1 << i)
@@ -801,7 +776,7 @@ def verify_full_os_hardware(code_bytes, core1_off):
         return 0
 
     def wr32(adr, val):
-        nonlocal mb01_lo_w, mb10_lo_w, gpio_out, beat_cmp0, beat_rel0, beat_en0, beat_pend0, intc_in_svc, ml_ctrl
+        nonlocal mb01_lo_w, mb10_lo_w, gpio_out, beat_cmp0, beat_rel0, beat_en0, beat_pend0, intc_en, intc_in_svc, ml_ctrl
         val &= 0xFFFFFFFF
         if 0x1000_0000 <= adr < 0x1000_4000:
             struct.pack_into("<I", sram, adr - 0x1000_0000, val); return
@@ -820,9 +795,8 @@ def verify_full_os_hardware(code_bytes, core1_off):
         elif adr == IPC_MB01_HI: mb01.append((mb01_lo_w, val))
         elif adr == IPC_MB10_LO: mb10_lo_w = val
         elif adr == IPC_MB10_HI: mb10.append((mb10_lo_w, val))
-        elif adr == INTC_EN0: intc_en[0] = val
-        elif adr == INTC_EN1: intc_en[1] = val
-        elif adr in (INTC_CLAIM0, INTC_CLAIM1): intc_in_svc &= ~(1 << (val & 31))
+        elif adr == INTC_EN0: intc_en = val
+        elif adr == INTC_CLAIM0: intc_in_svc &= ~(1 << (val & 31))
         elif adr == ML_CTRL:
             old_f = (ml_ctrl >> 1) & 1
             new_f = (val >> 1) & 1
@@ -845,7 +819,7 @@ def verify_full_os_hardware(code_bytes, core1_off):
             "epc": 0, "esp": 0, "ersp": 0, "efp": 0, "eltop": 0, "ebank": 0, "ecause": 0,
         }
 
-    cores = [make_core(SDRAM_BASE), make_core(SDRAM_BASE + core1_off)]
+    cores = [make_core(SDRAM_BASE)]
 
     def push_ds(c, v):
         c["ds"][(c["bank"] << 5) | (c["sp"] & 31)] = v & 0xFFFFFFFF
@@ -864,13 +838,13 @@ def verify_full_os_hardware(code_bytes, core1_off):
                 beat_pend0 = True
                 if beat_rel0: beat_cmp0 = (mtime + beat_rel0) & 0xFFFFFFFF
 
-        if cores[0]["halted"] and cores[1]["halted"]:
+        if cores[0]["halted"]:
             break
 
-        for cid, c in enumerate(cores):
+        for c in cores:
             if c["halted"]: continue
             # Check Hardware IRQ entry (switches cleanly to Kernel Bank 0!)
-            if c["irq_en"] and core_has_irq(cid) and c["th"] != 0:
+            if c["irq_en"] and core_has_irq() and c["th"] != 0:
                 c["epc"] = c["pc"]; c["esp"] = c["sp"]; c["ersp"] = c["rsp"]
                 c["efp"] = c["fp"]; c["eltop"] = c["ltop"]; c["ebank"] = c["bank"]
                 c["ecause"] = 0x80
@@ -961,34 +935,33 @@ def verify_full_os_hardware(code_bytes, core1_off):
                 else:
                     raise RuntimeError(f"Unhandled 2B op 0x{op0:02X} 0x{op1:02X}")
 
-    assert cores[0]["halted"] and cores[1]["halted"], f"OS did not finish! c0_pc=0x{cores[0]['pc']:08X} c1_pc=0x{cores[1]['pc']:08X}"
+    assert cores[0]["halted"], f"OS did not finish! pc=0x{cores[0]['pc']:08X}"
 
     def sram32(adr): return struct.unpack_from("<I", sram, adr - 0x1000_0000)[0]
 
-    assert bytes(uart_tx) == b"TJSBEATOS v0.2 BOOT\r\nTJSBEATOS SMP+MCULINK PASS\r\n", f"UART0={uart_tx}"
+    assert bytes(uart_tx) == b"TJSBEATOS v0.2 BOOT\r\nTJSBEATOS 1-CORE+MCULINK PASS\r\n", f"UART0={uart_tx}"
     assert sram32(OS_TICK_CNT) >= 1,       f"Beat Timer IRQ never fired: {sram32(OS_TICK_CNT)}"
     assert sram32(OS_CTX_SW_CNT) >= 4,     f"Expected >=4 HW ctx switches: {sram32(OS_CTX_SW_CNT)}"
     assert sram32(OS_PI_BOOST_CNT) == 1,   f"Expected PI boost == 1: {sram32(OS_PI_BOOST_CNT)}"
     assert sram32(TCB1 + 0x10) == 4,       f"T_LOW prio not restored to 4: {sram32(TCB1+0x10)}"
-    assert sram32(OS_C1_IRQ_CNT) == 1,     f"Core 1 Doorbell IRQ5 count != 1: {sram32(OS_C1_IRQ_CNT)}"
+    assert sram32(OS_DB1_IRQ_CNT) == 1,     f"Doorbell 1 IRQ5 count != 1: {sram32(OS_DB1_IRQ_CNT)}"
     assert sram32(OS_DONE_MASK) == 7,      f"Done mask != 7: {sram32(OS_DONE_MASK)}"
     assert sram32(RES_UGR) == 0x0164_8499, f"UGR mismatch: 0x{sram32(RES_UGR):08X}"
     assert sram32(RES_CON_CMD) == 0x90 and sram32(RES_CON_LEN) == 16
     assert sram32(RES_BLK_CMD) == 0xA1 and sram32(RES_BLK_MAGIC) == 0x544A_5346
-    assert sram32(RES_C1_TLEN) == 0x11
+    assert sram32(RES_TLEN) == 0x11
     assert sram32(RES_MB_LO) == 0x0164_8499 and sram32(RES_MB_HI) == 0x8903_0004
     assert gpio_out == 0x3F00
 
-    print(f"  [PASS] Full Preemptive TJSBEATOS SMP + MCULINK Hardware Verification:")
+    print(f"  [PASS] Full Preemptive TJSBEATOS + MCULINK Hardware Verification:")
     print(f"         UART0        : {uart_tx.decode().strip()!r}")
     print(f"         Beat Ticks   : {sram32(OS_TICK_CNT)} | HW Ctx Switches: {sram32(OS_CTX_SW_CNT)} | PI Boosts: {sram32(OS_PI_BOOST_CNT)}")
-    print(f"         Core 1 IRQ5  : {sram32(OS_C1_IRQ_CNT)} | TRIT.LEN(3^9)=0x{sram32(RES_C1_TLEN):02X} | MBOX=0x{sram32(RES_MB_HI):08X}_{sram32(RES_MB_LO):08X}")
+    print(f"         Doorbell IRQ5: {sram32(OS_DB1_IRQ_CNT)} | TRIT.LEN(3^9)=0x{sram32(RES_TLEN):02X} | MBOX=0x{sram32(RES_MB_HI):08X}_{sram32(RES_MB_LO):08X}")
     print(f"         MCULINK CRC16: CON=0x{sram32(RES_CRC_CON):04X} (rsp=0x{sram32(RES_CON_CMD):02X}, {sram32(RES_CON_LEN)}B) | BLK=0x{sram32(RES_CRC_BLK):04X} (rsp=0x{sram32(RES_BLK_CMD):02X}, magic=0x{sram32(RES_BLK_MAGIC):08X})")
 
 def main():
     code, labels, lst = build_tjsbeatos_image()
-    c1_off = labels["core1_boot"]
-    tjs_blob = build_tjs_image(code, c1_off)
+    tjs_blob = build_tjs_image(code)
 
     with open(os.path.join(HERE, "tjsbeatos_tn20k.bin"), "wb") as f: f.write(code)
     with open(os.path.join(HERE, "tjsbeatos_tn20k.tjs"), "wb") as f: f.write(tjs_blob)
@@ -999,10 +972,10 @@ def main():
         for b in tjs_blob:
             f.write(f"{b:02X}\n")
 
-    print(f"Built Tang Nano 20K Full Preemptive TJSBEATOS SMP Kernel Image:")
-    print(f"  - tjsbeatos_tn20k.bin : {len(code)} bytes (Core0=0x0000, Core1=0x{c1_off:04X})")
-    print(f"  - tjsbeatos_tn20k.tjs : {len(tjs_blob)} bytes (256B TJS0 hdr + CRC-32 + Core1 PC=0x{SDRAM_BASE+c1_off:08X})")
-    verify_full_os_hardware(code, c1_off)
+    print(f"Built Tang Nano 20K Full Preemptive TJSBEATOS Kernel Image:")
+    print(f"  - tjsbeatos_tn20k.bin : {len(code)} bytes")
+    print(f"  - tjsbeatos_tn20k.tjs : {len(tjs_blob)} bytes (256B TJS0 hdr + CRC-32)")
+    verify_full_os_hardware(code)
 
 if __name__ == "__main__":
     main()

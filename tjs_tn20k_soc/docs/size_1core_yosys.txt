@@ -1,0 +1,15 @@
+# yosys 0.72 (yowasp) synth_gowin -noiopads, one block at a time, 2026-12-23. Estimate, not a Gowin EDA result.
+# tjs_wb_uart and tjs_wb_mculink: read_verilog -nomem2reg. In the other blocks yosys expands arrays written in
+# an async-reset block to registers (tjs_wb_smp_ipc: 2048 DFFE = the two mailboxes).
+# tjs_wb_uart is the 64-byte version (UART1); UART0 has 1024-byte FIFOs. Not finished: tjs_wb_dmal_16ch, tjs_core_3t_wb.
+block                 LUT1-4   ALU  LUT+ALU    FF  RAM16SDP4
+tjs_wb_xbar              444     0      444     3          0
+tjs_wb_smp_ipc          3831   142     3973  2428          0
+tjs_wb_intc             1211   108     1319   228          0
+tjs_wb_swd_bridge        590    57      647   298          0
+tjs_wb_uart              352    82      434   134         16
+tjs_wb_gpio              304     0      304   145          0
+tjs_wb_qspi              394     6      400   146          0
+tjs_wb_sdram_32b         124    24      148   168          0
+tjs_wb_mculink          4667    84     4751   119        512
+tjs_bignum_160          7428  3095    10523  1492          0   (../tjs_radix_bench/results/synth_bignum160.txt)

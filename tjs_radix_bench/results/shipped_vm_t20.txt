@@ -1,0 +1,39 @@
+# compare_vms.py: 旧 = コミット 5685661 の VM（BCT）、新 = 20トリット語の VM。9 巡、gcc 11.4.0 -O2、x86_64 WSL2、2026-12-23
+program                          reps   old ms   new ms  old/new            IQR
+d1_bisect                           3    40.00     6.67     6.00    5.50- 6.25
+d2_crc32                            1   120.00    80.00     1.62    1.35- 1.71
+d3_address                          1    60.00    40.00     1.50    1.25- 1.50
+d4_fixed32                          4    25.00    12.50     1.71    1.60- 2.03
+n1_hilbert                         10    13.00     8.00     1.50    1.44- 1.73
+n2_bernoulli                        5    14.00     6.00     2.33    1.55- 2.50
+n3_elliptic                        40     4.75     2.50     1.80    1.73- 2.06
+n4_wilkinson                        1    80.00    10.00     7.50    4.75- 8.75
+t1_cantor                           3    26.67    13.33     2.00    1.50- 2.00
+t2_trinomial                        3    20.00    10.00     1.75    1.58- 2.00
+t3_padic                           40     6.00     4.25     1.60    1.33- 1.67
+t4_tla                             10     8.00     5.00     1.75    1.42- 2.00
+05_mandelbrot80                     1   300.00   130.00     2.31    2.04- 2.59
+13_frontier_math_6domains           1    90.00    70.00     1.29    1.06- 2.20
+
+# ヒープに書いた累計バイト数とヒープ割当の回数（新旧の VM に計数を加えて実行。旧 = コミット 5685661）
+program                      old_bytes new_bytes  new/old  old_allocs  new_allocs
+11_advanced_math_8domains         1137      1036     0.91         108          58
+12_deep_math_6domains             3395      3024     0.89         154         127
+13_frontier_math_6domains        95686    108160     1.13        6791        6726
+14_synthesis_math_6domains        3806      2668     0.70         356         161
+15_culmination_math_6domains      3722      2908     0.78         513         225
+16_advanced_frontier_6domains       767       736     0.96          81          46
+17_exotic_math_6domains           3411      6428     1.88         310         382
+18_grand50_math_6domains          6068      9736     1.60         457         606
+d1_bisect                        27188     21408     0.79         867         798
+d2_crc32                         93606     52508     0.56       14465        4704
+d3_address                      118414    173096     1.46       17198       15876
+d4_fixed32                       83788    109780     1.31       11404        9720
+n1_hilbert                        1164       408     0.35         209          34
+n2_bernoulli                      6728      6200     0.92         741         495
+n3_elliptic                       1279      1040     0.81          64          49
+n4_wilkinson                     48732     36152     0.74        1258        1130
+t1_cantor                        42621     45320     1.06        3040        2685
+t2_trinomial                     43685     37984     0.87        2185        1925
+t3_padic                         18395     13452     0.73         585         491
+t4_tla                           35585     26640     0.75         970         970

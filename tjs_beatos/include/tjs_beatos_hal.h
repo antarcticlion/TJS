@@ -8,7 +8,7 @@
 /*
  * tjs_beatos_hal.h — Hardware Abstraction Layer for TJSBEATOS
  * Backends:
- *   - TJS_TARGET_TN20K : Tang Nano 20K Dual-Core 3t TJS SMP Wishbone B4 SoC
+ *   - TJS_TARGET_TN20K : Tang Nano 20K 3t TJS Wishbone B4 SoC (one core)
  *   - TJS_TARGET_SIM   : Host C99 Behavioral Dual-Core SMP Hardware Mock
  */
 

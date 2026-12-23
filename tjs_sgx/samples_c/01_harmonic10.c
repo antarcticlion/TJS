@@ -12,7 +12,7 @@ int main(void) {
         sum += 1q / i;
     }
     tjs_puts("H_10 exact   = "); tjs_put_ugr(sum, FMT_EXACT);   tjs_puts("\n");
-    tjs_puts("H_10 trenary = "); tjs_put_ugr(sum, FMT_TRENARY); tjs_puts("\n");
+    tjs_puts("H_10 ternary = "); tjs_put_ugr(sum, FMT_TERNARY); tjs_puts("\n");
     tjs_puts("H_10 decimal = "); tjs_put_ugr(sum, FMT_DEC);     tjs_puts("\n");
     return 0;
 }

@@ -6,10 +6,10 @@
 #include <ctype.h>
 
 /*
- * tjsdis - TJS (Trenary Junction Streamer) Disassembler
+ * tjsdis - TJS (Ternary Junction Streamer) Disassembler
  * - Parses 256-byte fixed .tjs header + CRC-32 verification + symbol table
  * - Walks bytecode using the exact same Single BCT Stream Reader (TjsStreamReader)
- * - Default mode: annotated listing with hex bytes, symbols, and UGR/trenary comments
+ * - Default mode: annotated listing with hex bytes, symbols, and UGR/ternary comments
  * - --emit-tja mode: emits clean re-assemblable .tja source for round-trip verification
  */
 
@@ -327,7 +327,7 @@ static void disassemble_code(const uint8_t *code, size_t code_size, const SymMap
                 tjs_ugr_format(&u,  0, f_ex, sizeof(f_ex));
                 tjs_ugr_format(&u, -1, f_tr, sizeof(f_tr));
                 snprintf(asm_text, sizeof(asm_text), "%-10s %s", ent->mnemonic, f_ex);
-                snprintf(comment, sizeof(comment), "trenary=%s", f_tr);
+                snprintf(comment, sizeof(comment), "ternary=%s", f_tr);
             } else if (ent->opd == TJS_OPD_REL1) {
                 int64_t rel = 0;
                 tjs_sr_read_int64(&sr, &rel);

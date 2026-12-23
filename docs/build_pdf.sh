@@ -128,7 +128,8 @@ def make_ref_docx(out_path, title_half_points):
                 data = x.encode("utf-8")
             zout.writestr(item, data)
 
-def postprocess_tables(docx_path, width_weights, table_sizes):
+def postprocess_tables(docx_path, width_weights, table_sizes, keep_together=()):
+    """Set widths and font sizes. Tables in keep_together stay on one page."""
     tmp_path = docx_path.with_suffix(".docx.tmp")
     with zipfile.ZipFile(docx_path) as zin:
         items = [(item, zin.read(item.filename)) for item in zin.infolist()]
@@ -175,7 +176,8 @@ def postprocess_tables(docx_path, width_weights, table_sizes):
                 for col, width in zip(cols, widths):
                     col.set(q("w"), str(width))
                 cell_sz = table_sizes.get(table_idx, 17)
-                for tr in tbl.findall("w:tr", NS):
+                rows = tbl.findall("w:tr", NS)
+                for row_idx, tr in enumerate(rows):
                     trPr = tr.find("w:trPr", NS)
                     if trPr is None:
                         trPr = etree.Element(q("trPr"))
@@ -202,6 +204,8 @@ def postprocess_tables(docx_path, width_weights, table_sizes):
                                 pStyle = etree.Element(q("pStyle"))
                                 pPr.insert(0, pStyle)
                             pStyle.set(q("val"), f"TableText{cell_sz}")
+                            if table_idx in keep_together and row_idx < len(rows) - 1:
+                                pStyle.addnext(etree.Element(q("keepNext")))
                         for r in tc.iter(q("r")):
                             rPr = r.find("w:rPr", NS)
                             if rPr is None:
@@ -323,7 +327,7 @@ def build_design_pdf():
         12: [24, 20, 14, 14, 14, 14],
     }
     sizes = {2: 16, 12: 16}
-    postprocess_tables(docx, widths, sizes)
+    postprocess_tables(docx, widths, sizes, keep_together={4})
     return docx, HERE / "TLA-VM_Setun-Stream_Architecture_Design.pdf"
 
 def build_test_report_pdf():

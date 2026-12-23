@@ -237,7 +237,9 @@ void tjs_os_init(void) {
 
     /* Create per-core Idle tasks at Priority 0 */
     g_tjs_os.idle_tid[0] = (int16_t)tjs_task_create("idle0", idle_entry, NULL, 0, 0, TJS_AFF_CORE0);
+#if TJS_OS_NUM_CORES > 1
     g_tjs_os.idle_tid[1] = (int16_t)tjs_task_create("idle1", idle_entry, NULL, 0, 0, TJS_AFF_CORE1);
+#endif
 }
 
 int tjs_task_create(const char *name, TjsTaskEntry entry, void *arg,

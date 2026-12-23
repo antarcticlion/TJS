@@ -61,7 +61,7 @@ static TjsStatus rb_gcd_other(TjsInt *g, const TjsInt *a, const TjsInt *b) {
 #ifdef RB_B1
 #define tjs_tribble_has_nan(x) ((void)(x), false)   /* all 64 digit patterns are values; ERR lives in the tag */
 #endif
-#include "../../tjs_sgx/src/tjs_ugr.c"
+#include "tjs_ugr.c"
 #undef tjs_int_gcd
 #undef tjs_int_pow3_exp
 #undef tjs_int_ctz_trits

@@ -231,7 +231,9 @@ static void test_34_su2_so3_rotations(void) {
 typedef struct { int v[3]; int pol[3]; } Clause3; /* pol[k] in {+1, -1} */
 
 static int8_t eval_lit(const TjsInt *assign, int var, int pol) {
-    uint8_t b = (var / 3 < assign->len) ? assign->bytes[var / 3] : 0u;
+    uint8_t trib[TJS_BIGNUM_MAX_BYTES] = { 0 };
+    tjs_int_to_tribbles(assign, trib);
+    uint8_t b = trib[var / 3];
     uint8_t c = (uint8_t)((b >> ((var % 3) * 2)) & 0x03u);
     int8_t v = (c == 1u) ? 1 : (c == 2u ? -1 : 0);
     return (int8_t)(v * pol);
@@ -239,9 +241,12 @@ static int8_t eval_lit(const TjsInt *assign, int var, int pol) {
 
 static void set_var_trit(TjsInt *assign, int var, int8_t val) {
     int bi = var / 3, sh = (var % 3) * 2;
-    if (bi >= assign->len) assign->len = (uint16_t)(bi + 1);
+    uint8_t trib[TJS_BIGNUM_MAX_BYTES] = { 0 };
+    uint16_t n = tjs_int_to_tribbles(assign, trib);
+    if (bi >= n) n = (uint16_t)(bi + 1);
     uint8_t c = (val > 0) ? 1u : (val < 0 ? 2u : 0u);
-    assign->bytes[bi] = (uint8_t)((assign->bytes[bi] & ~(0x03u << sh)) | (c << sh));
+    trib[bi] = (uint8_t)((trib[bi] & ~(0x03u << sh)) | (c << sh));
+    tjs_int_from_tribbles(assign, trib, n);
 }
 
 /* Returns +1 if SAT, -1 if UNSAT conflict, 0 if undetermined; propagates all unit clauses in-place! */
@@ -300,9 +305,9 @@ static void test_35_3sat_tla_solver(void) {
         {{3,4,5}, {-1,-1, 1}}, {{5,0,3}, {-1, 1,-1}}, {{2,4,5}, { 1,-1, 1}},
         {{0,1,3}, {-1,-1, 1}}
     };
-    TjsInt sol; tjs_int_zero(&sol); sol.len = 2;
+    TjsInt sol; tjs_int_zero(&sol);
     int r_sat = tla_dpll_solve(6, 7, sat_f, &sol);
-    char ssol[32]; tjs_int_normalize(&sol); tjs_int_to_trenary_str(&sol, ssol, sizeof(ssol));
+    char ssol[32]; tjs_int_normalize(&sol); tjs_int_to_ternary_str(&sol, ssol, sizeof(ssol));
 
     /* 35b. Classic 3-variable UNSAT instance (all 8 clauses of 3-CNF -> UNSAT!) */
     Clause3 unsat_f[8];

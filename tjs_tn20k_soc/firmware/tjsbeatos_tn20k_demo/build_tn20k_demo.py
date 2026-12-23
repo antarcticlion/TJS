@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """
-build_tn20k_demo.py — Builds & Verifies Bootable Dual-Core TJSBEATOS SMP Image for Tang Nano 20K
+build_tn20k_demo.py — Builds & Verifies the Bootable TJSBEATOS Demo Image for Tang Nano 20K
 
 Outputs:
-  - boot_demo_smp.tjs : Standard 256B-header .tjs binary (with CRC-32 + ext_reserved[0..3]=core1_off)
-                        Ready for `tools/tjs_uart_boot.py --file boot_demo_smp.tjs` OR QSPI 0x3010_0000!
-  - boot_demo_smp.bin : Raw SDRAM code payload (Core 0 @ +0x0000, Core 1 @ +core1_off)
-  - boot_demo_smp.lst : Annotated dual-core disassembly listing
+  - boot_demo.tjs : Standard 256B-header .tjs binary (with CRC-32)
+                    Ready for `tools/tjs_uart_boot.py --file boot_demo.tjs` OR QSPI 0x3010_0000!
+  - boot_demo.bin : Raw SDRAM code payload
+  - boot_demo.lst : Annotated disassembly listing
 
-Exercises Real Tang Nano 20K Hardware:
-  - Core 0: UART0 banner, HW TRIT.LEN(3^9)=10, HW UGR (1/3 + 1/7i), HW Spinlock 0,
-            64-bit SSRAM Mailbox 0->1, Doorbell 1 IPI -> waits Doorbell 0 & Mailbox 1->0 -> LED 0x3F00
-  - Core 1: Auto-launched by BootROM! Waits Doorbell 1, pops Mailbox 0->1, acquires HW Spinlock 0,
-            writes Shared Fast SRAM marker, replies via Mailbox 1->0 & rings Doorbell 0!
+Exercises Real Tang Nano 20K Hardware on its one core:
+  UART0 banner, HW TRIT.LEN(3^9)=10, HW UGR (1/3 + 1/7i), HW Spinlock 0, and a round trip of a 64-bit
+  descriptor: Mailbox 01 + Doorbell 1, then back through Mailbox 10 + Doorbell 0 -> LED 0x3F00
 """
 import os, sys, struct, zlib
 
@@ -39,15 +37,15 @@ GPIO_OUT        = 0x4000_6004
 SRAM_SHARED     = 0x1000_0200
 SDRAM_BASE      = 0x2000_0000
 
-def build_dual_core_demo():
+def build_demo():
     a = TjsAsm()
 
     # =========================================================================
-    # CORE 0 ENTRY (@ +0x0000 -> SDRAM 0x2000_0000)
+    # ENTRY (@ +0x0000 -> SDRAM 0x2000_0000)
     # =========================================================================
-    a.label("core0_main")
+    a.label("main")
     a.mmio_wr(GPIO_OUT, 0x0500)
-    a.put_str("TJSBEATOS SMP ON TN20K\r\n")
+    a.put_str("TJSBEATOS ON TN20K\r\n")
 
     # 1. Hardware O(1) TRIT.LEN(3^9 = 19683 = [0x40,0x40,0x40,0x01]) -> 10 (0x11)
     a.raw([0x00, 0x40, 0x40, 0x40, 0x01], "LIT.S 19683 (3^9)")
@@ -62,36 +60,54 @@ def build_dual_core_demo():
     a.dup()
     a.lit32(SRAM_SHARED + 0x0C)
     a.store_d()
-    a.store_l(0)                          # Save UGR inline word in Core 0 L0
+    a.store_l(0)                          # Save UGR inline word in L0
 
     # 3. Acquire HW Spinlock 0 (atomic Read == 0 -> acquired!)
-    a.label("c0_lock0")
+    a.label("lock0")
     a.mmio_rd(IPC_SPINLOCK0)
-    a.br_nz("c0_lock0")
+    a.br_nz("lock0")
 
-    a.mmio_wr(SRAM_SHARED + 0x00, 0xC000_0001) # Core 0 critical-section stamp
+    a.mmio_wr(SRAM_SHARED + 0x00, 0xC000_0001) # critical-section stamp
     a.mmio_wr(IPC_SPINLOCK0, 0)                # Release HW Spinlock 0
 
-    # 4. Send 64-bit UGR descriptor to Core 1 via SSRAM Mailbox 0->1 + Ring Doorbell 1
+    # 4. Send a 64-bit UGR descriptor through SSRAM Mailbox 01 + ring Doorbell 1
     a.load_l(0)                           # LO = 0x01648499 (1/3+1/7i)
     a.lit32(IPC_MB01_LO); a.store_d()
     a.mmio_wr(IPC_MB01_HI, 0x0903_0004)   # HI = {flags=0x09, sign=3, len=4} -> Push!
-    a.mmio_wr(IPC_DBELL1_SET, 0x01)       # Ring Core 1 Doorbell bit 0
+    a.mmio_wr(IPC_DBELL1_SET, 0x01)       # Ring Doorbell 1 bit 0
 
-    # 5. Wait for Core 1 response on Doorbell 0
-    a.label("c0_wait_db0")
+    # 5. Receiving side: see Doorbell 1, clear it, pop the descriptor into L0 (LO), L1 (HI)
+    a.label("wait_db1")
+    a.mmio_rd(IPC_DBELL1_STAT)
+    a.br_z("wait_db1")
+    a.mmio_wr(IPC_DBELL1_STAT, 0xFF)      # W1C
+    a.mmio_rd(IPC_MB01_LO); a.store_l(0)
+    a.mmio_rd(IPC_MB01_HI); a.store_l(1)
+
+    # 6. Take the released spinlock again, stamp SRAM_SHARED+0x04, release
+    a.label("lock1")
+    a.mmio_rd(IPC_SPINLOCK0)
+    a.br_nz("lock1")
+    a.mmio_wr(SRAM_SHARED + 0x04, 0xC100_BEEF)
+    a.mmio_wr(IPC_SPINLOCK0, 0)
+
+    # 7. Reply through Mailbox 10 (bit 31 of HI = ACK) + ring Doorbell 0
+    a.load_l(0); a.lit32(IPC_MB10_LO); a.store_d()
+    a.load_l(1); a.lit32(0x8000_0000); a.w32_or(); a.lit32(IPC_MB10_HI); a.store_d()
+    a.mmio_wr(IPC_DBELL0_SET, 0x02)
+
+    # 8. Sending side: see Doorbell 0, pop the reply to SRAM_SHARED+0x10..0x14
+    a.label("wait_db0")
     a.mmio_rd(IPC_DBELL0_STAT)
-    a.br_z("c0_wait_db0")
-    a.mmio_wr(IPC_DBELL0_STAT, 0xFF)      # Clear Doorbell 0 (W1C)
-
-    # 6. Pop Core 1 reply from Mailbox 1->0 & store to SRAM_SHARED+0x10..0x14
+    a.br_z("wait_db0")
+    a.mmio_wr(IPC_DBELL0_STAT, 0xFF)
     a.mmio_rd(IPC_MB10_LO); a.lit32(SRAM_SHARED + 0x10); a.store_d()
     a.mmio_rd(IPC_MB10_HI); a.lit32(SRAM_SHARED + 0x14); a.store_d()
 
-    # 7. Indicate SMP PASS on LEDs & UART0, then HALT
+    # 9. Indicate PASS on LEDs & UART0, then HALT
     a.mmio_wr(GPIO_OUT, 0x3F00)
-    a.put_str("SMP OK! C0+C1 PASS\r\n")
-    a.raw([0x2A], "HALT (Core 0)")
+    a.put_str("IPC OK! 1-CORE PASS\r\n")
+    a.raw([0x2A], "HALT")
 
     # Shared UART0 putc subroutine
     a.label("uart0_putc")
@@ -103,50 +119,19 @@ def build_dual_core_demo():
     a.store_d()
     a.ret()
 
-    # =========================================================================
-    # CORE 1 ENTRY (4-byte aligned offset -> BootROM auto-launches via +0x70!)
-    # =========================================================================
-    a.label("core1_main")
-
-    # 1. Wait for Core 0 to ring Doorbell 1
-    a.label("c1_wait_db1")
-    a.mmio_rd(IPC_DBELL1_STAT)
-    a.br_z("c1_wait_db1")
-    a.mmio_wr(IPC_DBELL1_STAT, 0xFF)      # Clear Doorbell 1 (W1C)
-
-    # 2. Pop 64-bit UGR descriptor from Mailbox 0->1 into Core 1 L0 (LO), L1 (HI)
-    a.mmio_rd(IPC_MB01_LO); a.store_l(0)
-    a.mmio_rd(IPC_MB01_HI); a.store_l(1)
-
-    # 3. Acquire HW Spinlock 0, stamp SRAM_SHARED+0x04, release Spinlock 0
-    a.label("c1_lock0")
-    a.mmio_rd(IPC_SPINLOCK0)
-    a.br_nz("c1_lock0")
-
-    a.mmio_wr(SRAM_SHARED + 0x04, 0xC100_BEEF)
-    a.mmio_wr(IPC_SPINLOCK0, 0)
-
-    # 4. Reply via Mailbox 1->0 (set bit 31 of HI as Core 1 ACK) & Ring Doorbell 0!
-    a.load_l(0); a.lit32(IPC_MB10_LO); a.store_d()
-    a.load_l(1); a.lit32(0x8000_0000); a.w32_or(); a.lit32(IPC_MB10_HI); a.store_d()
-    a.mmio_wr(IPC_DBELL0_SET, 0x02)
-    a.raw([0x2A], "HALT (Core 1)")
-
     return a.assemble()
 
-def build_tjs_image(code_bytes, entry_off, core1_off):
-    # Standard 256-byte TJS0 binary header (exact layout of tjs_vm.h + BootROM +0x70 core1_pc)
+def build_tjs_image(code_bytes, entry_off):
+    # Standard 256-byte TJS0 binary header (exact layout of tjs_vm.h)
     hdr = bytearray(256)
     hdr[0:4] = b"TJS0"
     struct.pack_into("<HBB", hdr, 0x04, 256, 0, 6)        # header_size=256, ISA v0.6
     struct.pack_into("<IIII", hdr, 0x08, 0, entry_off, 256, len(code_bytes))
     struct.pack_into("<H h", hdr, 0x3C, 16, -1)           # default_lim=16B, pol=-1
-    name = b"tjsbeatos_tn20k_smp"
-    tool = b"build_tn20k_demo v0.5"
+    name = b"tjsbeatos_tn20k_demo"
+    tool = b"build_tn20k_demo v0.6"
     hdr[0x58:0x58+len(name)] = name
     hdr[0x78:0x78+len(tool)] = tool
-    # BootROM SMP extension field at +0x70: Core 1 SDRAM boot PC!
-    struct.pack_into("<I", hdr, 0x70, SDRAM_BASE + core1_off)
 
     pay_crc = zlib.crc32(code_bytes) & 0xFFFFFFFF
     struct.pack_into("<I", hdr, 0x54, pay_crc)
@@ -154,8 +139,8 @@ def build_tjs_image(code_bytes, entry_off, core1_off):
     struct.pack_into("<I", hdr, 0x50, hdr_crc)
     return bytes(hdr) + code_bytes
 
-# ---- Interleaved Dual-Core SMP Behavioral Verifier ----
-def verify_dual_core(code_bytes, core1_off):
+# ---- Behavioral Verifier ----
+def verify_demo(code_bytes):
     sdram = bytearray(code_bytes) + bytearray(65536 - len(code_bytes))
     sram  = bytearray(4096)
     uart_tx = bytearray()
@@ -204,13 +189,10 @@ def verify_dual_core(code_bytes, core1_off):
         elif adr == UART0_DATA:  uart_tx.append(val & 0xFF)
         elif adr == GPIO_OUT:    gpio_out = val
 
-    cores = [
-        {"pc": 0,         "ds": [], "rs": [], "lm": [0]*8, "halted": False},
-        {"pc": core1_off, "ds": [], "rs": [], "lm": [0]*8, "halted": False},
-    ]
+    cores = [{"pc": 0, "ds": [], "rs": [], "lm": [0]*8, "halted": False}]
 
     for _ in range(5000):
-        if cores[0]["halted"] and cores[1]["halted"]:
+        if cores[0]["halted"]:
             break
         for c in cores:
             if c["halted"]: continue
@@ -256,8 +238,8 @@ def verify_dual_core(code_bytes, core1_off):
                     elif op1 == 0x09: rel, pc = decode_bct_int(sdram, pc); v = c["ds"].pop(); pc = pc + rel if v != 0 else pc
             c["pc"] = pc
 
-    assert cores[0]["halted"] and cores[1]["halted"], "Dual-core demo did not halt cleanly!"
-    assert bytes(uart_tx) == b"TJSBEATOS SMP ON TN20K\r\nSMP OK! C0+C1 PASS\r\n", f"UART mismatch: {uart_tx}"
+    assert cores[0]["halted"], "demo did not halt cleanly!"
+    assert bytes(uart_tx) == b"TJSBEATOS ON TN20K\r\nIPC OK! 1-CORE PASS\r\n", f"UART mismatch: {uart_tx}"
     w = [struct.unpack_from("<I", sram, 0x200 + 4*i)[0] for i in range(6)]
     assert w[0] == 0xC000_0001, f"SRAM[0] mismatch: 0x{w[0]:08X}"
     assert w[1] == 0xC100_BEEF, f"SRAM[1] mismatch: 0x{w[1]:08X}"
@@ -266,22 +248,21 @@ def verify_dual_core(code_bytes, core1_off):
     assert w[4] == 0x0164_8499, f"MBOX reply LO mismatch: 0x{w[4]:08X}"
     assert w[5] == 0x8903_0004, f"MBOX reply HI mismatch: 0x{w[5]:08X}"
     assert gpio_out == 0x3F00
-    print(f"  [PASS] Interleaved Dual-Core SMP Verification: UART0={uart_tx.decode().strip()!r}")
+    print(f"  [PASS] Demo Verification: UART0={uart_tx.decode().strip()!r}")
     print(f"  [PASS] Shared SRAM[0..5] = {[hex(x) for x in w]} | LED=0x{gpio_out:04X}")
 
 def main():
-    code, labels, lst = build_dual_core_demo()
-    c1_off = labels["core1_main"]
-    tjs_blob = build_tjs_image(code, 0, c1_off)
+    code, labels, lst = build_demo()
+    tjs_blob = build_tjs_image(code, 0)
 
-    with open(os.path.join(HERE, "boot_demo_smp.bin"), "wb") as f: f.write(code)
-    with open(os.path.join(HERE, "boot_demo_smp.tjs"), "wb") as f: f.write(tjs_blob)
-    with open(os.path.join(HERE, "boot_demo_smp.lst"), "w", encoding="utf-8") as f: f.write(lst)
+    with open(os.path.join(HERE, "boot_demo.bin"), "wb") as f: f.write(code)
+    with open(os.path.join(HERE, "boot_demo.tjs"), "wb") as f: f.write(tjs_blob)
+    with open(os.path.join(HERE, "boot_demo.lst"), "w", encoding="utf-8") as f: f.write(lst)
 
-    print(f"Built Tang Nano 20K Dual-Core SMP Boot Image:")
-    print(f"  - boot_demo_smp.bin : {len(code)} bytes (Core0=0x0000, Core1=0x{c1_off:04X})")
-    print(f"  - boot_demo_smp.tjs : {len(tjs_blob)} bytes (256B TJS0 hdr + CRC-32 + Core1 PC=0x{SDRAM_BASE+c1_off:08X})")
-    verify_dual_core(code, c1_off)
+    print(f"Built Tang Nano 20K Demo Boot Image:")
+    print(f"  - boot_demo.bin : {len(code)} bytes")
+    print(f"  - boot_demo.tjs : {len(tjs_blob)} bytes (256B TJS0 hdr + CRC-32)")
+    verify_demo(code)
 
 if __name__ == "__main__":
     main()

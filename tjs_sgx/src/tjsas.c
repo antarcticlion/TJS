@@ -6,7 +6,7 @@
 #include <ctype.h>
 
 /*
- * tjsas - TJS (Trenary Junction Streamer) Assembler
+ * tjsas - TJS (Ternary Junction Streamer) Assembler
  * - Single BCT Stream Reader compatible bytecode output (.tjs with 256-byte header)
  * - Multi-pass fixed-point relaxation for variable-length BCT relative branch offsets
  *   and code-address LIT.S operands
@@ -167,7 +167,7 @@ static void define_len_sym(AsmCtx *ctx, const char *base_name, int64_t len_val, 
     }
 }
 
-/* Parse integer expression: decimal, hex (0x..), trenary (0t..), char ('A'), built-in const, or symbol */
+/* Parse integer expression: decimal, hex (0x..), ternary (0t..), char ('A'), built-in const, or symbol */
 static bool eval_int_expr(AsmCtx *ctx, const char *expr, int64_t *out_val, bool allow_undef) {
     char buf[128];
     strncpy(buf, expr, sizeof(buf) - 1);
@@ -192,10 +192,10 @@ static bool eval_int_expr(AsmCtx *ctx, const char *expr, int64_t *out_val, bool 
         return false;
     }
 
-    /* Trenary literal 0t... */
+    /* Ternary literal 0t... */
     if (s[0] == '0' && (s[1] == 't' || s[1] == 'T')) {
         TjsInt ti;
-        if (tjs_int_from_trenary_str(&ti, s) != TJS_OK) return false;
+        if (tjs_int_from_ternary_str(&ti, s) != TJS_OK) return false;
         return tjs_int_to_i64(&ti, out_val);
     }
 
@@ -236,7 +236,7 @@ static bool eval_int_expr(AsmCtx *ctx, const char *expr, int64_t *out_val, bool 
 static size_t bct_int_byte_len(int64_t v) {
     TjsInt ti;
     tjs_int_from_i64(&ti, v);
-    return (size_t)ti.len;
+    return tjs_int_byte_len(&ti);
 }
 
 static size_t encode_bct_int(int64_t v, uint8_t *out, size_t cap) {
@@ -953,9 +953,11 @@ static bool relax_and_emit(AsmCtx *ctx) {
             }
             /* Emit exact slot bytes (zero-pad upper bytes if relaxation over-allocated by 1B) */
             TjsInt ti;
+            uint8_t trib[TJS_BIGNUM_MAX_BYTES];
             tjs_int_from_i64(&ti, rel);
+            uint16_t tlen = tjs_int_to_tribbles(&ti, trib);
             for (size_t b = 0; b < slot; b++) {
-                uint8_t d = (b < ti.len) ? ti.bytes[b] : 0x00u;
+                uint8_t d = (b < tlen) ? trib[b] : 0x00u;
                 uint8_t tag = (b + 1 < slot) ? TJS_TAG_CONT : TJS_TAG_END;
                 ctx->code[ctx->code_len++] = (uint8_t)(tag | d);
             }

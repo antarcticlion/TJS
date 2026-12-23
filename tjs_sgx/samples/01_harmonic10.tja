@@ -5,7 +5,7 @@
 
 .bdata
 lbl_exact:   .ascii "H_10 exact   = "
-lbl_trenary: .ascii "\nH_10 trenary = "
+lbl_ternary: .ascii "\nH_10 ternary = "
 lbl_dec:     .ascii "\nH_10 decimal = "
 nl:          .ascii "\n"
 
@@ -40,11 +40,11 @@ done:
     LIT.S FMT_EXACT
     SYS SYS_PUT_UGR
 
-    LIT.S lbl_trenary
-    LIT.S lbl_trenary.len
+    LIT.S lbl_ternary
+    LIT.S lbl_ternary.len
     SYS SYS_PUTS
     LOAD.L 0
-    LIT.S FMT_TRENARY
+    LIT.S FMT_TERNARY
     SYS SYS_PUT_UGR
 
     LIT.S lbl_dec

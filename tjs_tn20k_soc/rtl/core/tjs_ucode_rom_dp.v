@@ -1,6 +1,6 @@
 // =============================================================================
 // tjs_ucode_rom_dp.v (v0.6) — Shared True Dual-Port Full-UGR Microcode ROM
-// Size: 1024 x 32-bit (2 BSRAM shared simultaneously by Core 0 & Core 1!)
+// Size: 1024 x 32-bit (2 BSRAM; the one-core SoC uses port A)
 // Supports Full 48-Trit (16B Long-Snack) Arbitrary Gaussian Rationals (UGR)
 // over 16 x 160-bit SSRAM Work Registers (R0..R15) + 4-level uCall/uRet stack!
 //
@@ -27,7 +27,7 @@ module tjs_ucode_rom_dp (
     // Port A (Core 0)
     input  wire [9:0]  pc_a_i,
     output reg  [31:0] insn_a_o,
-    // Port B (Core 1)
+    // Port B (unused by the one-core SoC)
     input  wire [9:0]  pc_b_i,
     output reg  [31:0] insn_b_o
 );

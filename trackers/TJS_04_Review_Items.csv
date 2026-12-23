@@ -17,4 +17,4 @@ C-08,tn20k_sim は RTL を実行しない,対応済み,VM・RTL・tn20k_sim を�
 C-09,MCULINK の約 9 MB/s,対応済み,見積もりと明記。実機は【未測定】,設計仕様書 第4部 3
 D-01,THY-006・THY-009 の欠落,対応済み,表の中の縦棒をエスケープするよう PDF 生成を直した,docs/build_pdf.sh
 D-02〜D-04,50 分野の表の欠落と文字化け,該当なし,該当する表を設計仕様書から外し、試験書を新しく作成した,docs/TJS_Math50_Test_Report.md
-D-05,Trenary の綴り,保留,一般的な綴りは Ternary。意図した名称かをオーナーに確認する,README.md
+D-05,Trenary の綴り,対応済み,オーナーの決定により Ternary に統一。過去のソースを使う比較実験の rb_common.c は元のまま,README.md
