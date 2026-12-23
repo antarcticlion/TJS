@@ -49,16 +49,14 @@ module tb_core_batch;
             rst_n = 0;
             for (i = 0; i < slot; i = i + 1) mem[i] = slots[k*slot + i];
             // Unknowns in every stack and local cell expose any read of a value that was never written
-            for (i = 0; i < 256; i = i + 1) begin
-                dut.dstack[i] = 64'hx; dut.lmem[i] = 64'hx; dut.rstack[i] = 64'hx;
-            end
+            for (i = 0; i < 1024; i = i + 1) dut.stk_mem[i] = 64'hx;
             repeat (3) @(posedge clk);
             #1 rst_n = 1;
             cnt = 0;
             while (dut.halted_r !== 1'b1 && cnt < maxc) begin @(posedge clk); #1 cnt = cnt + 1; end
-            $display("C %0d %0d %0d %0d %0d", k, dut.halted_r, trap, dut.sp_r[4:0], cnt);
-            for (i = 0; i < dut.sp_r[4:0]; i = i + 1) begin
-                d = dut.dstack[{dut.bank_r, i[4:0]}];
+            $display("C %0d %0d %0d %0d %0d", k, dut.halted_r, trap, dut.sp_r, cnt);
+            for (i = 0; i < dut.sp_r; i = i + 1) begin
+                d = dut.stk_mem[{2'd0, dut.bank_r, i[4:0]}];
                 $write("D %02x %0d %0d ", d[63:56], d[55:48], d[47:32]);
                 if (^d[47:32] !== 1'bx)
                     for (j = 0; j < d[47:32] && j < 200; j = j + 1)

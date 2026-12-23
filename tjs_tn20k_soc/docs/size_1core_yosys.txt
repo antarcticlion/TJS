@@ -1,16 +1,13 @@
 # yosys 0.72 (yowasp) synth_gowin -noiopads, one block at a time, 2026-12-23. Estimate, not a Gowin EDA result.
 # read_verilog -nomem2reg for the UARTs, MCULINK and the SRAMs. In the other blocks yosys expands arrays written in
 # an async-reset block to registers.
-# core control: tjs_core_3t_wb with dstack/rstack/lmem moved to a black box (3+1+1 registered write ports, 6 read
-# ports), tjs_bignum_160 and the microcode ROM as black boxes, no FSM extraction, "abc -lut 4" instead of abc9.
-# The same "abc -lut 4" gives 8339 + 3257 = 11596 for tjs_bignum_160.
+# tjs_core_3t_wb: the whole core with tjs_bignum_160 and the stacks, no FSM extraction; the microcode ROM is a block of its own.
 block                  LUT1-4    ALU  LUT+ALU    FF  memory / DSP
-core control            12033   2009    14042  2089  7 MULT18X18, 4 MULT9X9, 80 RAM16SDP4, 1 DPX9B (stacks: 49152 bit, not mapped)
-tjs_bignum_160           7712   3095    10807  1492  1 MULT18X18
+tjs_core_3t_wb           8240   1486     9726  1817  8 MULT18X18, 4 MULT9X9, 80 RAM16SDP4, 5 DPX9B
 tjs_wb_dmal_8ch          1579    192     1771   407  1 SDPX9B
 tjs_wb_mculink            296     84      380   200  2 DPX9B
 tjs_wb_uart (1024 B)      286    106      392   229  2 DPX9B
-tjs_wb_intc              1211    108     1319   228
+tjs_wb_intc               592     27      619   155  6 RAM16SDP4
 tjs_wb_swd_bridge         765     57      822   298
 tjs_wb_smp_ipc            574    107      681   214
 tjs_wb_xbar               428      0      428     3
@@ -21,6 +18,10 @@ tjs_wb_sdram_32b          124     24      148   168
 tjs_wb_sram (BootROM)      12      0       12     1  2 SPX9
 tjs_wb_sram (32 KB)        10      0       10     1  16 SP
 tjs_ucode_rom_dp            0      0        0     0  2 DPX9B
+# Core in two parts, as measured before ("abc -lut 4" instead of abc9 for the control, tjs_bignum_160 as a black box):
+#   control 6628 + 1605 = 8233 (FF 1288, stacks included), tjs_bignum_160 alone 2349 + 216 = 2565 (FF 541).
+# Before the shared adder, the one stack memory and the 8-line INTC search (same day): core control 12033 + 2009 = 14042 (FF 2089, stacks
+# moved to a black box: 49152 bit not mapped), tjs_bignum_160 7712 + 3095 = 10807 (FF 1492), tjs_wb_intc 1211 + 108 = 1319 (FF 228).
 # Before 2026-12-23: tjs_wb_dmal_16ch 13485 + 202 = 13687 (FF 3514), tjs_wb_smp_ipc with mailboxes 2972 + 142 = 3114 (FF 2428)
 # yosys does not know syn_ramstyle = "distributed_ram" (the Gowin spelling): it was replaced by "distributed" in the measured copies.
 # Before the BSRAM for the DMA-L contexts and ugr_buf (same day): dmal_8ch 7084 + 181 = 7265 (FF 1912), core control 13429 + 2009 = 15438 (FF 3040).

@@ -534,7 +534,7 @@ module tb_tjs_tn20k_soc;
             run_at(32'h2000_0100, 1);
             if (i < 4) begin : wait_div
                 integer k;
-                for (k = 0; k < 20000 && !(dut.u_core0.u_bn.st_r == 3'd3 && dut.u_core0.u_bn.op_r == 4'h3 && dut.u_core0.u_bn.cnt_r == 90 - 20 * i); k = k + 1) @(posedge clk);
+                for (k = 0; k < 20000 && !(dut.u_core0.u_bn.st_r == 4'd7 && dut.u_core0.u_bn.op_r == 4'h3 && dut.u_core0.u_bn.cnt_r == 70 - 20 * i); k = k + 1) @(posedge clk);
                 if (k == 20000) bad = bad + 100;
             end else repeat (90 + i) @(posedge clk);
             rom_wr(32'h0, 32'h66_19_25_25); rom_wr(32'h4, 32'h00_05_80_04); rom_wr(32'h8, 32'h2A_28_44_10);
