@@ -18,6 +18,7 @@
 | `docs/TJS_Math50_Test_Report.pdf` | **1.2** | 同・試験書の PDF 版（`docs/build_pdf.sh` で再ビルド可能） |
 | `docs/test_records/` | 2026-12-23 | 50 分野の試験と、丸め方式の比較（K-01）の実行ログ |
 | `docs/plot_chaos_tradeoff.py`・`plot_growth.py` | — | 設計仕様書の図を、測定記録と計算から作る |
+| `docs/TJS_V1_Known_Limitations.md` | 2026-12-24 | `V1` の既知の不具合と制限：VM と TN20K の違い、避け方、確認方法 |
 | `docs/TJS_TN20K_Register_Map.md` | v0.2 | Tang Nano 20K（1コア）Wishbone B4 アドレスマップ・IRQ/DREQ・全レジスタ仕様 |
 | `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-050` まで記載） |
 | `trackers/TJS_02_Theory_Tracker.csv` | v1.1 | 理論仕様管理表（`THY-001`〜`THY-014`） |
