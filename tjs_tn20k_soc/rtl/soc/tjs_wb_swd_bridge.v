@@ -65,7 +65,7 @@ module tjs_wb_swd_bridge (
     reg [5:0]  bit_cnt;
     reg [7:0]  hdr_r;      // [0]Start,[1]APnDP,[2]RnW,[4:3]A[3:2],[5]Par,[6]Stop,[7]Park
     reg [2:0]  ack_r;      // 3'b001 = OK, 3'b010 = WAIT, 3'b100 = FAULT
-    reg [31:0] shift_r;
+    reg [31:0] shift_r;    // Bit 0 goes first, both ways
     reg        parity_r;
     reg [5:0]  line_rst_cnt;
 
@@ -244,6 +244,7 @@ module tjs_wb_swd_bridge (
                                 bit_cnt <= 6'd0;
                             end else begin
                                 bit_cnt <= bit_cnt + 6'd1;
+                                shift_r <= {1'b0, shift_r[31:1]};
                             end
                         end
                         SWD_TRN2: begin
@@ -257,7 +258,7 @@ module tjs_wb_swd_bridge (
                         end
                         SWD_WDATA: begin
                             if (bit_cnt < 6'd32) begin
-                                shift_r[bit_cnt[4:0]] <= swdio_in;
+                                shift_r  <= {swdio_in, shift_r[31:1]};
                                 parity_r <= parity_r ^ swdio_in;
                                 bit_cnt  <= bit_cnt + 6'd1;
                             end else begin
@@ -297,7 +298,7 @@ module tjs_wb_swd_bridge (
                     swdio_o    <= ack_r[bit_cnt[1:0]];
                 end else if (swd_st == SWD_RDATA) begin
                     swdio_oe_o <= 1'b1;
-                    swdio_o    <= (bit_cnt < 6'd32) ? shift_r[bit_cnt[4:0]] : parity_r;
+                    swdio_o    <= (bit_cnt < 6'd32) ? shift_r[0] : parity_r;
                 end else begin
                     swdio_oe_o <= 1'b0;
                 end

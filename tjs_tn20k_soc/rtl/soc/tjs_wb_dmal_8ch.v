@@ -102,29 +102,16 @@ module tjs_wb_dmal_8ch (
     wire [2:0] step_bytes = (c_size == 2'd2) ? 3'd4 :
                             (c_size == 2'd1) ? 3'd2 : 3'd1;
 
-    // Ring wrap address increment helper
-    function [31:0] next_addr_fn;
-        input [31:0] addr;
-        input [2:0]  step;
-        input        inc_en;
-        input        use_ring;
-        input [3:0]  ring_n;
-        reg   [31:0] raw_next;
-        reg   [31:0] mask;
-        begin
-            if (!inc_en) begin
-                next_addr_fn = addr;
-            end else begin
-                raw_next = addr + {29'd0, step};
-                if (!use_ring || (ring_n == 4'd0)) begin
-                    next_addr_fn = raw_next;
-                end else begin
-                    mask = (32'd1 << ring_n) - 32'd1;
-                    next_addr_fn = (addr & ~mask) | (raw_next & mask);
-                end
-            end
-        end
-    endfunction
+    // One address unit with ring wrap: it moves SRC when a write is acknowledged, and DST one clock later
+    reg         dst_upd_r;
+    wire [31:0] au_old_w  = dst_upd_r ? cur_dst_r : cur_src_r;
+    wire        au_inc_w  = dst_upd_r ? c_dst_inc : c_src_inc;
+    wire [31:0] au_sum_w  = au_old_w + {29'd0, au_inc_w ? step_bytes : 3'd0};
+    wire        au_ring_w = (c_ring_dst == dst_upd_r) && (c_ring_sz != 4'd0);
+    reg  [31:0] au_new_w;
+    integer     a_i;
+    always @(*) for (a_i = 0; a_i < 32; a_i = a_i + 1)
+        au_new_w[a_i] = (au_ring_w && a_i >= {28'd0, c_ring_sz}) ? au_old_w[a_i] : au_sum_w[a_i];
 
     // Byte-lane extraction & placement for 8/16/32-bit Wishbone transfers
     function [3:0] make_wb_sel;
@@ -175,9 +162,6 @@ module tjs_wb_dmal_8ch (
             end
         end
     end
-
-    // Next source address (Verilog-2001 cannot part-select a function call result)
-    wire [31:0] next_src_w = next_addr_fn(cur_src_r, step_bytes, c_src_inc, !c_ring_dst, c_ring_sz);
 
     // Wishbone Slave decode
     wire wbs_req   = wbs_cyc_i & wbs_stb_i & (~wbs_ack_o);
@@ -251,7 +235,7 @@ module tjs_wb_dmal_8ch (
             sg_idx_r       <= 3'd0;
             cur_src_r      <= 32'd0; cur_dst_r <= 32'd0; cur_cnt_r <= 32'd0;
             cur_ctrl_r     <= 32'd0; cur_tag_r <= 2'd0; cur_act_r <= 16'd0;
-            seq_r          <= 3'd0;  s_clr_r <= 1'b0; s_rd_r <= 1'b0;
+            seq_r          <= 3'd0;  s_clr_r <= 1'b0; s_rd_r <= 1'b0; dst_upd_r <= 1'b0;
             xfer_data_r    <= 32'd0;
             ch_done_flag_r <= 1'b0;
             ch_err_flag_r  <= 1'b0;
@@ -300,6 +284,8 @@ module tjs_wb_dmal_8ch (
             end
 
             // ---- 2. DMA-L Master Execution FSM ----
+            dst_upd_r <= 1'b0;
+            if (dst_upd_r) cur_dst_r <= au_new_w;
             case (fsm_r)
                 ST_IDLE: begin
                     wbm_cyc_o <= 1'b0;
@@ -393,8 +379,8 @@ module tjs_wb_dmal_8ch (
                         wbm_cyc_o <= 1'b0;
                         wbm_stb_o <= 1'b0;
 
-                        cur_src_r       <= next_addr_fn(cur_src_r, step_bytes, c_src_inc, !c_ring_dst, c_ring_sz);
-                        cur_dst_r       <= next_addr_fn(cur_dst_r, step_bytes, c_dst_inc,  c_ring_dst, c_ring_sz);
+                        cur_src_r       <= au_new_w;
+                        dst_upd_r       <= 1'b1;
                         cur_cnt_r       <= cur_cnt_r - 32'd1;
                         cur_act_r       <= cur_act_r + {13'd0, step_bytes};
                         burst_rem_r     <= burst_rem_r - 8'd1;
@@ -408,8 +394,8 @@ module tjs_wb_dmal_8ch (
                             fsm_r <= ST_SAVE_CTX;
                         end else begin
                             // Continue burst on same channel
-                            wbm_adr_o <= {next_src_w[31:2], 2'b00};
-                            wbm_sel_o <= make_wb_sel(c_size, next_src_w[1:0]);
+                            wbm_adr_o <= {au_new_w[31:2], 2'b00};
+                            wbm_sel_o <= make_wb_sel(c_size, au_new_w[1:0]);
                             wbm_we_o  <= 1'b0;
                             wbm_cyc_o <= 1'b1;
                             wbm_stb_o <= 1'b1;

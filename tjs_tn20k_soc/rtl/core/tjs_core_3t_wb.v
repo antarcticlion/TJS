@@ -777,28 +777,28 @@ module tjs_core_3t_wb #(
     reg         upc_inc;               // Next microinstruction
     wire [9:0]  upc_p1_w = ucode_pc_o + 10'd1;
 
-    // Hardware Bridge (since ISA v0.5): 4-byte BCT inline integer <-> 32-bit binary W32
-    function signed [31:0] bct_trb_val;
+    // Hardware Bridge (since ISA v0.5): 1..4 byte BCT inline integer -> binary, |v| <= 265720 (20 bits)
+    function signed [4:0] bct_trb_val; // -13..+13
         input [5:0] trb;
-        reg signed [3:0] t0, t1, t2;
+        reg [4:0] p, n; // Sum of the +1 and of the -1 trits
         begin
-            t0 = (trb[1:0] == 2'b01) ? 4'sd1 : ((trb[1:0] == 2'b10) ? -4'sd1 : 4'sd0);
-            t1 = (trb[3:2] == 2'b01) ? 4'sd1 : ((trb[3:2] == 2'b10) ? -4'sd1 : 4'sd0);
-            t2 = (trb[5:4] == 2'b01) ? 4'sd1 : ((trb[5:4] == 2'b10) ? -4'sd1 : 4'sd0);
-            bct_trb_val = t0 + (t1 * 32'sd3) + (t2 * 32'sd9);
+            p = {1'b0, trb[4], 2'b00, trb[4]} + {3'b000, trb[2], trb[2]} + {4'd0, trb[0]};
+            n = {1'b0, trb[5], 2'b00, trb[5]} + {3'b000, trb[3], trb[3]} + {4'd0, trb[1]};
+            bct_trb_val = p - n;
         end
     endfunction
 
-    function [31:0] bct_inl_to_w32;
+    function signed [31:0] bct_inl_to_w32;
         input [31:0] bct;
-        reg signed [31:0] d0, d1, d2, d3, acc;
+        reg signed [4:0]  d0, d1, d2, d3;
+        reg signed [19:0] acc;
         begin
-            d0 = bct_trb_val(bct[5:0]);
-            d1 = (bct[7:6]   == 2'b01) ? bct_trb_val(bct[13:8])  : 32'sd0;
-            d2 = (bct[7:6]   == 2'b01 && bct[15:14] == 2'b01) ? bct_trb_val(bct[21:16]) : 32'sd0;
-            d3 = (bct[7:6]   == 2'b01 && bct[15:14] == 2'b01 && bct[23:22] == 2'b01) ? bct_trb_val(bct[29:24]) : 32'sd0;
-            acc = d0 + (d1 * 32'sd27) + (d2 * 32'sd729) + (d3 * 32'sd19683);
-            bct_inl_to_w32 = acc;
+            d0  = bct_trb_val(bct[5:0]);
+            d1  = (bct[7:6] == 2'b01) ? bct_trb_val(bct[13:8]) : 5'sd0;
+            d2  = (bct[7:6] == 2'b01 && bct[15:14] == 2'b01) ? bct_trb_val(bct[21:16]) : 5'sd0;
+            d3  = (bct[7:6] == 2'b01 && bct[15:14] == 2'b01 && bct[23:22] == 2'b01) ? bct_trb_val(bct[29:24]) : 5'sd0;
+            acc = d0 + d1 * 20'sd27 + d2 * 20'sd729 + d3 * 20'sd19683;
+            bct_inl_to_w32 = {{12{acc[19]}}, acc};
         end
     endfunction
 
