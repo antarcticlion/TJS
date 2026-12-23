@@ -4,15 +4,14 @@
 
 ## 回路規模の見積もり（GW2AR-18）
 
-**1コアでも、現在の RTL は GW2AR-18 に収まらない見込みです。** 理由は3つあります。
+**1コアでも、現在の RTL は GW2AR-18 に収まらない見込みです。** 理由は2つあります。
 
-1. **LUT が足りない（`見積もり`）。** yosys で部品ごとに合成した合計は、上限の約5倍です。約7割をコアの制御部が占めます。
-2. **コアの制御部に割り算回路が27個ある（`見積もり`）。** 二進の値を BCT に変える関数 `w32_to_bct_inl` は、27で割る計算を3段続けます。これを9か所で使うため、その数だけ回路ができます。この関数を取り除いて測ると、制御部は 80,399 から 19,669 に減ります。
-3. **スタックのメモリが足りない（`計算`）。** `dstack`・`rstack`・`lmem` は各 256×64bit で、合計 49,152 bit です。クロックを待たない読み出しをしているため、現在の書き方では BSRAM に置けません。SSRAM の容量（約 41,500 bit）にも収まりません。
+1. **LUT が足りない（`見積もり`）。** yosys で部品ごとに合成した合計は、上限の約2.3倍です。約4割をコアの制御部が占めます。
+2. **スタックのメモリが足りない（`計算`）。** `dstack`・`rstack`・`lmem` は各 256×64bit で、合計 49,152 bit です。クロックを待たない読み出しをしているため、現在の書き方では BSRAM に置けません。SSRAM の容量（約 41,500 bit）にも収まりません。
 
 | 部品 | LUT＋ALU | FF | メモリなど |
 | :--- | ---: | ---: | :--- |
-| コアの制御部（スタックと演算器を除く） | 80,399 | 5,355 | 乗算器 27個（18×18）と4個（9×9） |
+| コアの制御部（スタックと演算器を除く） | 19,841 | 5,434 | 乗算器 7個（18×18）と4個（9×9） |
 | 多倍長演算器 `tjs_bignum_160`（コア内、1個） | 10,807 | 1,492 | 乗算器 1個 |
 | DMA-L 8ch | 7,265 | 1,912 | |
 | MCULINK（2 KB FIFO×2） | 4,391 | 119 | SSRAM 512個 |
@@ -28,11 +27,12 @@
 | BootROM | 12 | 1 | BSRAM 2個 |
 | 高速 SRAM | 10 | 1 | BSRAM 16個 |
 | マイクロコード ROM | 0 | 0 | BSRAM 2個 |
-| **合計** | **109,040** | **10,368** | |
+| **合計** | **48,482** | **10,447** | |
 | GW2AR-18 の上限 | 20,736 | 15,552 | BSRAM 46個 |
 
 - 元の数値と条件は `docs/size_1core_yosys.txt` にあります。
 - コアの制御部だけは、スタックを切り離した複製を、面積優先の LUT4 割り当てで測りました。FF には、切り離すために足した約365個を含みます。同じ方法では、演算器は 11,596（表の値より約7％大きい）になります。
+- 2026-12-23 に、二進の小さな整数を BCT に変える回路を `tjs_int_bct.v` の1個にまとめました。以前は変換する命令ごとに割り算回路があり、制御部は 80,399、合計は 109,040 でした。`BCT.FROM.W32`・`TRIT.LEN`・`BYTE.LEN`・`GET.LIM`・`DEPTH` は、変換のために約15クロック長くかかります。
 - 2026-12-23 にメールボックスとドアベルを撤去し、DMA-L を16chから8chに減らしました。IPC は 3,114 から 681、DMA-L は 13,687 から 7,265 になりました。
 - 以前の表の合計 23,377 には、コアの制御部と DMA-L が入っておらず、UART0 も 64 B の FIFO として数えていました。
 - MCULINK と UART0 の FIFO は、合わせて SSRAM 49,152 bit を使い、容量を超えます。BSRAM に移す必要があります。
@@ -46,7 +46,7 @@
   - `build_bootrom.py`：TJS 4 KB BootROM アセンブラ＆両経路自己検証シミュレータ
   - `bootrom.hex` / `bootrom.lst`：**718 バイト BootROM**（QSPI `0x3010_0000` `"TJS0"` 自動検出→ISA v0.6 の版検査（合わなければ `VER?` を表示して UART ローダへ）→DMA-L Ch0→SDRAM ロード、および S2 押下／Flash 空時の UART0 `'TJ'` バイナリローダ）
 - `tools/tjs_uart_boot.py`：ホスト PC から BL616 USB-UART 経由で `.tjs`／生バイナリを転送・実行するアップローダ
-- `rtl/core/`：3t 演算器（5 モジュール。`tjs_trit_shifter.v` は v0.8 からコアでは使わず、シフトはコア内のストリームエンジンが処理）＋ `tjs_bignum_160.v`＋ `tjs_ucode_rom_dp.v`（604 語・共有 True Dual-Port 2 BSRAM）＋ `tjs_core_3t_wb.v`（v0.8：ISA v0.6 の全命令、未定義符号の `TRAP_ILLEGAL`、スタックの不足・超過（1 バンク 31 段）の `TRAP_STACK`、除算の事前約分、自動丸め。回路の増加量は【未測定】＋v0.5：8バンク二重スタックHWコンテキスト切替＋`OP_SYS`＋`CTX.GET/SET`＋`W32.XOR/SHL/SHR`＋v0.4：64bit `TjsDesc`・V-Heap 48t UGR・`JMP.IND`/`CALL.IND`・`LOAD.B`/`STORE.B`・多バイト BCT 分岐・`W32.*`）
+- `rtl/core/`：3t 演算器（5 モジュール。`tjs_trit_shifter.v` は v0.8 からコアでは使わず、シフトはコア内のストリームエンジンが処理）＋ `tjs_bignum_160.v`＋ `tjs_int_bct.v`（二進の小さな整数→BCT、1クロック1トリット）＋ `tjs_ucode_rom_dp.v`（604 語・共有 True Dual-Port 2 BSRAM）＋ `tjs_core_3t_wb.v`（v0.8：ISA v0.6 の全命令、未定義符号の `TRAP_ILLEGAL`、スタックの不足・超過（1 バンク 31 段）の `TRAP_STACK`、除算の事前約分、自動丸め。回路の増加量は【未測定】＋v0.5：8バンク二重スタックHWコンテキスト切替＋`OP_SYS`＋`CTX.GET/SET`＋`W32.XOR/SHL/SHR`＋v0.4：64bit `TjsDesc`・V-Heap 48t UGR・`JMP.IND`/`CALL.IND`・`LOAD.B`/`STORE.B`・多バイト BCT 分岐・`W32.*`）
 - `rtl/soc/`：
   - `tjs_tn20k_board_top.v`（**Gowin EDA 実機合成トップ**：rPLL・IOBUF・GW2AR-18 内蔵 SDRAM マジックポート接続）
   - `tjs_tn20k_clk_rst.v`（27→54 MHz `rPLL`［VCO=864 MHz］＋180°位相 `O_sdram_clk`＋リセット同期）
@@ -75,6 +75,7 @@ python3 tools/tjs_uart_boot.py --port /dev/ttyUSB1 --file firmware/tjsbeatos_tn2
 
 - `firmware/tjsbeatos_tn20k_kernel/`：**完全版実機ブート可能 `TJSBEATOS` プリエンプティブ・カーネルイメージ**（`tjsbeatos_tn20k.tjs` / `.bin` / `_flash.hex` / `.lst`：複数タスク・Beat タイマ `IRQ0` プリエンプション・優先度継承・22ピン 4 相 MCULINK CRC-16 `CON_WRITE`/`BLK_READ`・`IRQ5` ソフト割り込み＆共有 SRAM のメッセージ）。
 - `tb/tb_tjs_tn20k_os_boot.v`：コールドブート（BootROM → QSPI → DMA-L → 32bit SDRAM → `TJSBEATOS` プリエンプティブ・カーネル＋22ピン 4 相 RP2350B 応答モデル）一括検証テストベンチ。
+- `tb/tb_tjs_int_bct.v`：`tjs_int_bct.v` の全数照合（−265,720〜265,720 の 531,441 個を、割り算で作った期待値と比べる）。`+from=`・`+to=` で範囲を分けられます。
 
 ```sh
 # 5. 完全版 TJSBEATOS プリエンプティブ・カーネル＋4相MCULINK コールドブート検証

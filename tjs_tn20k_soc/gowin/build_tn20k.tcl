@@ -10,6 +10,7 @@ add_file -type verilog rtl/core/tjs_tribble_codec.v
 add_file -type verilog rtl/core/tjs_trit_shifter.v
 add_file -type verilog rtl/core/tjs_stream_alu.v
 add_file -type verilog rtl/core/tjs_bignum_160.v
+add_file -type verilog rtl/core/tjs_int_bct.v
 add_file -type verilog rtl/core/tjs_ucode_rom_dp.v
 add_file -type verilog rtl/core/tjs_core_3t_wb.v
 

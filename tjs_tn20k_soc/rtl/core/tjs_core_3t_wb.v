@@ -216,6 +216,19 @@ module tjs_core_3t_wb #(
         .res_o(bn_res_w), .rem_o(bn_rem_w), .tribble_o(bn_trib_out_w)
     );
 
+    // Binary -> BCT of a small integer (|v| <= 265720): one unit, 12 trits in 12 clocks
+    reg               ib_start_r;
+    reg signed [19:0] ib_v_r;
+    reg [7:0]         ib_idx_r;   // D-Stack cell of the result
+    wire              ib_done_w;
+    wire [31:0]       ib_bct_w;
+    wire [2:0]        ib_len_w;
+    tjs_int_bct u_ib (
+        .clk(clk), .rst_n(rst_n), .abort_i(do_rst_w),
+        .start_i(ib_start_r), .v_i(ib_v_r),
+        .done_o(ib_done_w), .bct_o(ib_bct_w), .len_o(ib_len_w)
+    );
+
     localparam [3:0] BN_ADD       = 4'h0;
     localparam [3:0] BN_SUB       = 4'h1;
     localparam [3:0] BN_MUL       = 4'h2;
@@ -459,6 +472,7 @@ module tjs_core_3t_wb #(
     localparam [4:0] S_VHEAP_WR    = 5'd17;
     localparam [4:0] S_HALT        = 5'd18;
     localparam [4:0] S_ENTER       = 5'd19; // Zero one local per cycle
+    localparam [4:0] S_INT_BCT     = 5'd20; // Wait for tjs_int_bct, then write its result to the D-Stack
 
     reg [4:0]  st_r;
     // Halted only between instructions, never while one is still running
@@ -566,16 +580,8 @@ module tjs_core_3t_wb #(
         end
     endfunction
 
-    // Canonical descriptor of a small integer (|v| <= 265720, 1..4 BCT bytes)
-    function [63:0] mk_int_desc;
-        input signed [31:0] v;
-        reg [31:0] b;
-        begin
-            b = w32_to_bct_inl(v);
-            mk_int_desc = {DESC_INLINE|DESC_INT|DESC_REAL, (v == 32'sd0) ? 8'd0 : (v[31] ? 8'd2 : 8'd1),
-                           (b[31:24] != 8'd0) ? 16'd4 : (b[23:16] != 8'd0) ? 16'd3 : (b[15:8] != 8'd0) ? 16'd2 : 16'd1, b};
-        end
-    endfunction
+    // Integer 0. Other small binary values become BCT in tjs_int_bct: see push_int.
+    localparam [63:0] ZERO_DESC = {DESC_INLINE|DESC_INT|DESC_REAL, 8'd0, 16'd1, 32'd0};
     localparam [63:0] ERR_DESC = {DESC_INLINE|DESC_ERR, 8'd3, 16'd1, 32'h0000_00C0};
 
     // Hardware Bridge (since ISA v0.5): 4-byte BCT inline integer <-> 32-bit binary W32
@@ -600,49 +606,6 @@ module tjs_core_3t_wb #(
             d3 = (bct[7:6]   == 2'b01 && bct[15:14] == 2'b01 && bct[23:22] == 2'b01) ? bct_trb_val(bct[29:24]) : 32'sd0;
             acc = d0 + (d1 * 32'sd27) + (d2 * 32'sd729) + (d3 * 32'sd19683);
             bct_inl_to_w32 = acc;
-        end
-    endfunction
-
-    function [5:0] s5_to_bct6;
-        input signed [5:0] dv;
-        reg signed [5:0] v, r0, r1, r2;
-        reg [1:0] c0, c1, c2;
-        begin
-            v = dv;
-            r0 = v % 6'sd3; if (r0 == 6'sd2) begin r0 = -6'sd1; v = (v + 6'sd1) / 6'sd3; end else if (r0 == -6'sd2) begin r0 = 6'sd1; v = (v - 6'sd1) / 6'sd3; end else v = (v - r0) / 6'sd3;
-            r1 = v % 6'sd3; if (r1 == 6'sd2) begin r1 = -6'sd1; v = (v + 6'sd1) / 6'sd3; end else if (r1 == -6'sd2) begin r1 = 6'sd1; v = (v - 6'sd1) / 6'sd3; end else v = (v - r1) / 6'sd3;
-            r2 = v;
-            c0 = (r0 == 6'sd1) ? 2'b01 : ((r0 == -6'sd1) ? 2'b10 : 2'b00);
-            c1 = (r1 == 6'sd1) ? 2'b01 : ((r1 == -6'sd1) ? 2'b10 : 2'b00);
-            c2 = (r2 == 6'sd1) ? 2'b01 : ((r2 == -6'sd1) ? 2'b10 : 2'b00);
-            s5_to_bct6 = {c2, c1, c0};
-        end
-    endfunction
-
-    // Convert 16-bit binary W32 (UART byte / GPIO / counter) -> canonical 1..4B BCT inline stream
-    function [31:0] w32_to_bct_inl;
-        input signed [31:0] val;
-        reg signed [31:0] v, q, r;
-        reg [5:0] b0, b1, b2, b3;
-        begin
-            v = val;
-            q = v / 32'sd27; r = v - (q * 32'sd27);
-            if (r > 32'sd13) begin r = r - 32'sd27; q = q + 32'sd1; end else if (r < -32'sd13) begin r = r + 32'sd27; q = q - 32'sd1; end
-            b0 = s5_to_bct6(r[5:0]); v = q;
-
-            q = v / 32'sd27; r = v - (q * 32'sd27);
-            if (r > 32'sd13) begin r = r - 32'sd27; q = q + 32'sd1; end else if (r < -32'sd13) begin r = r + 32'sd27; q = q - 32'sd1; end
-            b1 = s5_to_bct6(r[5:0]); v = q;
-
-            q = v / 32'sd27; r = v - (q * 32'sd27);
-            if (r > 32'sd13) begin r = r - 32'sd27; q = q + 32'sd1; end else if (r < -32'sd13) begin r = r + 32'sd27; q = q - 32'sd1; end
-            b2 = s5_to_bct6(r[5:0]); v = q;
-
-            b3 = s5_to_bct6(v[5:0]);
-            if (b3 != 6'd0)      w32_to_bct_inl = {2'b00, b3, 2'b01, b2, 2'b01, b1, 2'b01, b0};
-            else if (b2 != 6'd0) w32_to_bct_inl = {8'd0,      2'b00, b2, 2'b01, b1, 2'b01, b0};
-            else if (b1 != 6'd0) w32_to_bct_inl = {16'd0,                2'b00, b1, 2'b01, b0};
-            else                 w32_to_bct_inl = {24'd0,                           2'b00, b0};
         end
     endfunction
 
@@ -690,6 +653,17 @@ module tjs_core_3t_wb #(
             dstack[ds_idx_sp] <= d;
             sp_r <= sp_r + 8'd1;
             st_r <= S_IDLE;
+        end
+    endtask
+
+    task push_int; // Write the BCT integer v (|v| <= 265720) to cell idx and finish the instruction
+        input [7:0]         idx;
+        input signed [19:0] v;
+        begin
+            ib_v_r     <= v;
+            ib_idx_r   <= idx;
+            ib_start_r <= 1'b1;
+            st_r       <= S_INT_BCT;
         end
     endtask
 
@@ -769,6 +743,7 @@ module tjs_core_3t_wb #(
             se_w_r            <= 7'd0;  se_tsh_r <= 2'd0; se_prime_r <= 1'b0; se_prev_r <= 6'd0;
             se_a_byte_r       <= 8'd0;  se_b_byte_r <= 8'd0; se_a_ok_r <= 1'b0; se_b_ok_r <= 1'b0;
             se_last_r         <= 7'd0;  se_top_r <= 6'd0; se_sgn_r <= 2'd0;
+            ib_start_r        <= 1'b0;  ib_v_r <= 20'sd0; ib_idx_r <= 8'd0;
             bn_start_r        <= 1'b0;  bn_op_r <= 4'd0; bn_a_r <= 160'sd0; bn_b_r <= 160'sd0; bn_trib_r <= 6'd0;
             op0_r             <= 8'd0;  op1_r <= 8'd0; op_is_2b_r <= 1'b0;
             imm_r             <= 32'd0; imm_idx_r <= 2'd0;
@@ -795,6 +770,7 @@ module tjs_core_3t_wb #(
             core_reset;
         end else begin
             bn_start_r  <= 1'b0;
+            ib_start_r  <= 1'b0;
             if (sw_rst_i) rst_pend_r <= 1'b1;
 
             if (dbg_step_pulse_i) step_arm_r <= 1'b1;
@@ -1084,7 +1060,7 @@ module tjs_core_3t_wb #(
                                 end
                                 8'h11: begin // BCT.FROM.W32 (unary: signed 32-bit binary W32 -> canonical BCT)
                                     if ($signed(tos_vptr) >= -32'sd265720 && $signed(tos_vptr) <= 32'sd265720) begin
-                                        dstack[ds_idx_m1] <= mk_int_desc(tos_vptr);
+                                        push_int(ds_idx_m1, tos_vptr[19:0]);
                                     end else begin
                                         ureg[6] <= {{128{tos_vptr[31]}}, tos_vptr};
                                         sp_r    <= sp_r - 8'd1;
@@ -1126,6 +1102,7 @@ module tjs_core_3t_wb #(
                                 default: ;
                             endcase
                         end else if (op0_r == OP2_STK_EXT) begin
+                            st_r <= S_IDLE;
                             case (op1_r)
                                 8'h08: begin // DUP2
                                     dstack[ds_idx_sp] <= nos_desc;
@@ -1140,9 +1117,8 @@ module tjs_core_3t_wb #(
                                     dstack[ds_idx_sp] <= tos_desc;
                                     sp_r <= sp_r + 8'd1;
                                 end
-                                default: begin dstack[ds_idx_sp] <= mk_int_desc({27'd0, sp_r[4:0]}); sp_r <= sp_r + 8'd1; end // DEPTH
+                                default: begin push_int(ds_idx_sp, {15'd0, sp_r[4:0]}); sp_r <= sp_r + 8'd1; end // DEPTH
                             endcase
-                            st_r <= S_IDLE;
                         end else if (op0_r == OP2_LIT_EXT) begin
                             if (op1_r == 8'h01)      dstack[ds_idx_sp] <= mk_inl_desc(32'h0000_0180, 16'd2, 8'd3, DESC_INLINE); // +i
                             else if (op1_r == 8'h02) dstack[ds_idx_sp] <= mk_inl_desc(32'h0000_0280, 16'd2, 8'd3, DESC_INLINE); // -i
@@ -1182,8 +1158,8 @@ module tjs_core_3t_wb #(
                         end else if (op0_r == OP2_FLOW_PRED) begin
                             st_r <= S_IDLE;
                             if (op1_r == 8'h04) begin // TRIT.LEN of Nr
-                                if (tos_is_int && tos_is_inl) dstack[ds_idx_m1] <= mk_int_desc({27'd0, inl_trit_len});
-                                else if (tos_is_err)          dstack[ds_idx_m1] <= mk_int_desc(32'sd0);
+                                if (tos_is_int && tos_is_inl) push_int(ds_idx_m1, {15'd0, inl_trit_len});
+                                else if (tos_is_err)          dstack[ds_idx_m1] <= ZERO_DESC;
                                 else begin
                                     sp_r <= sp_r - 8'd1;
                                     start_stream(SE_TLEN, tos_desc, 64'd0, 11'sd0, 10'd0);
@@ -1193,7 +1169,7 @@ module tjs_core_3t_wb #(
                                     end
                                 end
                             end
-                            else if (op1_r == 8'h05) dstack[ds_idx_m1] <= mk_int_desc({16'd0, tos_blen});
+                            else if (op1_r == 8'h05) push_int(ds_idx_m1, {4'd0, tos_blen});
                             else if (op1_r == 8'h00) dstack[ds_idx_m1] <= mk_inl_desc((!tos_is_err && tos_sgn8==8'd0) ? 32'd1 : 32'd2, 16'd1, (!tos_is_err && tos_sgn8==8'd0)?8'd1:8'd2, DESC_INLINE|DESC_INT|DESC_REAL);
                             else if (op1_r == 8'h02) dstack[ds_idx_m1] <= mk_inl_desc(tos_is_err ? 32'd1 : 32'd2, 16'd1, tos_is_err?8'd1:8'd2, DESC_INLINE|DESC_INT|DESC_REAL);
                             else if (op1_r == 8'h01) dstack[ds_idx_m1] <= mk_inl_desc(tos_is_int ? 32'd1 : 32'd2, 16'd1, tos_is_int?8'd1:8'd2, DESC_INLINE|DESC_INT|DESC_REAL);
@@ -1204,7 +1180,7 @@ module tjs_core_3t_wb #(
                                 alu_lim_bytes_r <= tos_int_neg ? 16'd0 : (tos_is_inl ? tos_int_w[15:0] : 16'hFFFF);
                                 sp_r <= sp_r - 8'd1;
                             end
-                            else if (op1_r == 8'h28) push_desc(mk_int_desc({16'd0, alu_lim_bytes_r})); // GET.LIM
+                            else if (op1_r == 8'h28) begin push_int(ds_idx_sp, {4'd0, alu_lim_bytes_r}); sp_r <= sp_r + 8'd1; end // GET.LIM
                             else if (op1_r == 8'h29) begin // SET.POL (-1..+2)
                                 if (!tos_is_int || !tos_is_inl || tos_int_w < -32'sd1 || tos_int_w > 32'sd2) raise_trap(4'd5);
                                 else begin ovf_pol_r <= tos_int_w[2:0]; sp_r <= sp_r - 8'd1; end
@@ -1255,7 +1231,7 @@ module tjs_core_3t_wb #(
                             end else begin
                                 sp_r <= sp_r - (sh_is_tos ? 8'd2 : 8'd1);
                                 if (sh_a_desc[55:48] == 8'd0 || (sh_right_w && sh_bytes_w >= sh_a_desc[41:32])) begin
-                                    dstack[sh_a_idx] <= mk_int_desc(32'sd0);
+                                    dstack[sh_a_idx] <= ZERO_DESC;
                                     sp_r <= sh_is_tos ? (sp_r - 8'd1) : sp_r;
                                     st_r <= S_IDLE;
                                 end else if (sh_right_w) begin
@@ -1312,10 +1288,17 @@ module tjs_core_3t_wb #(
                 end
 
                 S_ENTER: begin
-                    lmem[{bank_r, ltop_r[4:0]}] <= mk_int_desc(32'sd0);
+                    lmem[{bank_r, ltop_r[4:0]}] <= ZERO_DESC;
                     ltop_r      <= ltop_r + 8'd1;
                     enter_cnt_r <= enter_cnt_r - 8'd1;
                     if (enter_cnt_r == 8'd1) st_r <= S_IDLE;
+                end
+
+                S_INT_BCT: if (ib_done_w) begin
+                    dstack[ib_idx_r] <= {DESC_INLINE|DESC_INT|DESC_REAL,
+                                         (ib_v_r == 20'sd0) ? 8'd0 : (ib_v_r[19] ? 8'd2 : 8'd1),
+                                         {13'd0, ib_len_w}, ib_bct_w};
+                    st_r <= S_IDLE;
                 end
 
                 S_STREAM: begin
@@ -1336,7 +1319,7 @@ module tjs_core_3t_wb #(
                         se_prime_r <= 1'b0;
                         if (se_op_r == SE_TLEN) begin
                             se_j_r <= se_j_r + 10'd1;
-                            if (se_a_w[7:6] != 2'b01) push_desc(mk_int_desc({22'd0, se_tlen_w}));
+                            if (se_a_w[7:6] != 2'b01) begin push_int(ds_idx_sp, {10'd0, se_tlen_w}); sp_r <= sp_r + 8'd1; end
                         end else if (!se_prime_r) begin
                             ugr_buf[se_j_r[6:0]] <= {2'b01, se_out_w};
                             if (se_out_w != 6'd0) begin

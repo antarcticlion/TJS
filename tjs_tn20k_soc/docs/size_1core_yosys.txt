@@ -5,7 +5,7 @@
 # ports), tjs_bignum_160 and the microcode ROM as black boxes, no FSM extraction, "abc -lut 4" instead of abc9.
 # The same "abc -lut 4" gives 8339 + 3257 = 11596 for tjs_bignum_160.
 block                  LUT1-4    ALU  LUT+ALU    FF  memory / DSP
-core control            46880  33519    80399  5355  27 MULT18X18, 4 MULT9X9 (stacks: 49152 bit, not mapped)
+core control            17676   2165    19841  5434  7 MULT18X18, 4 MULT9X9 (stacks: 49152 bit, not mapped)
 tjs_bignum_160           7712   3095    10807  1492  1 MULT18X18
 tjs_wb_dmal_8ch          7084    181     7265  1912
 tjs_wb_mculink           4307     84     4391   119  512 RAM16SDP4
@@ -22,5 +22,6 @@ tjs_wb_sram (BootROM)      12      0       12     1  2 SPX9
 tjs_wb_sram (32 KB)        10      0       10     1  16 SP
 tjs_ucode_rom_dp            0      0        0     0  2 DPX9B
 # Before 2026-12-23: tjs_wb_dmal_16ch 13485 + 202 = 13687 (FF 3514), tjs_wb_smp_ipc with mailboxes 2972 + 142 = 3114 (FF 2428)
-# One copy of w32_to_bct_inl (32 bit): 1961 + 2083 = 4044, 6 MULT18X18. The core has 9 call sites.
+# Before tjs_int_bct (same day): core control 46880 + 33519 = 80399, FF 5355, 27 MULT18X18, 4 MULT9X9.
+# One copy of the old w32_to_bct_inl (32 bit): 1961 + 2083 = 4044, 6 MULT18X18, at 9 call sites. tjs_int_bct: 74 + 62 = 136, FF 50.
 # core control without w32_to_bct_inl (its body replaced by a plain copy, same method): 17566 + 2103 = 19669, FF 5355, 7 MULT18X18, 4 MULT9X9
