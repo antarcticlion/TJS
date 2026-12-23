@@ -96,10 +96,13 @@ python3 "$ROOT/tjs_conformance/isa_conformance.py" --build "$TMPB/conformance"
 
 if command -v iverilog >/dev/null 2>&1; then
   echo "=== [7/8] Tang Nano 20K Verilog-2001 RTL Simulations (sim_tn20k, sim_boot, sim_os_boot) ==="
+  # The unit tests end with exit code 0 either way, so look at their verdict
   (cd "$ROOT/tjs_tn20k_soc" && \
-    iverilog -g2001 -Wall -o "$TMPB/sim_tn20k" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_soc.v && vvp "$TMPB/sim_tn20k" && \
-    iverilog -g2001 -Wall -o "$TMPB/sim_boot" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v && vvp "$TMPB/sim_boot" && \
-    iverilog -g2001 -Wall -o "$TMPB/sim_os_boot" rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_os_boot.v && vvp "$TMPB/sim_os_boot")
+    iverilog -g2001 -o "$TMPB/sim_fifo" rtl/soc/tjs_fifo.v tb/tb_tjs_fifo.v && vvp "$TMPB/sim_fifo" | tee "$TMPB/sim_fifo.txt" && grep -q "^\[PASS\]" "$TMPB/sim_fifo.txt" && \
+    iverilog -g2012 -o "$TMPB/sim_int_bct" rtl/core/tjs_int_bct.v tb/tb_tjs_int_bct.v && vvp "$TMPB/sim_int_bct" +step=80 | tee "$TMPB/sim_int_bct.txt" && grep -q "^\[PASS\]" "$TMPB/sim_int_bct.txt" && \
+    iverilog -g2001 -Wall -o "$TMPB/sim_tn20k" rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_soc.v && vvp "$TMPB/sim_tn20k" && \
+    iverilog -g2001 -Wall -o "$TMPB/sim_boot" rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v && vvp "$TMPB/sim_boot" && \
+    iverilog -g2001 -Wall -o "$TMPB/sim_os_boot" rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_os_boot.v && vvp "$TMPB/sim_os_boot")
 
   echo "=== [8/8] AG32 AHB-Lite Accelerator Verilog Simulation ==="
   (cd "$ROOT/tjs_ag32_rtl" && \

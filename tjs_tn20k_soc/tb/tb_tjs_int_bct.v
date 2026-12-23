@@ -1,13 +1,13 @@
 // =============================================================================
 // tb_tjs_int_bct.v — tjs_int_bct against a reference made with real divisions, all 531,441 values
-// iverilog -g2012 -o t rtl/core/tjs_int_bct.v tb/tb_tjs_int_bct.v && vvp t [+from=-265720 +to=265720]
+// iverilog -g2012 -o t rtl/core/tjs_int_bct.v tb/tb_tjs_int_bct.v && vvp t [+from=-265720 +to=265720 +step=1]
 // =============================================================================
 `timescale 1ns/1ps
 module tb_tjs_int_bct;
     reg clk = 1'b0, rst_n = 1'b0, start = 1'b0;
     reg signed [19:0] v = 20'sd0;
     wire done; wire [31:0] bct; wire [2:0] len;
-    integer i, from, to, cyc, bad = 0, n = 0;
+    integer i, from, to, step, cyc, bad = 0, n = 0;
     reg [31:0] want; reg [2:0] want_len;
     always #5 clk = ~clk;
     tjs_int_bct dut (.clk(clk), .rst_n(rst_n), .abort_i(1'b0), .start_i(start), .v_i(v),
@@ -58,9 +58,10 @@ module tb_tjs_int_bct;
     initial begin
         if (!$value$plusargs("from=%d", from)) from = -265720;
         if (!$value$plusargs("to=%d", to))     to   =  265720;
+        if (!$value$plusargs("step=%d", step)) step =  1;
         repeat (3) @(negedge clk);
         rst_n = 1'b1;
-        for (i = from; i <= to; i = i + 1) begin
+        for (i = from; i <= to; i = i + step) begin
             @(negedge clk); v = i; start = 1'b1;
             @(negedge clk); start = 1'b0; cyc = 1;
             while (!done && cyc < 40) begin @(negedge clk); cyc = cyc + 1; end

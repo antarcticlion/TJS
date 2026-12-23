@@ -75,8 +75,17 @@ module tjs_core_3t_wb #(
     reg [63:0] rstack [0:255]; // Call frame {1'b1, 26'd0, FP[4:0], return PC[31:0]}, or a descriptor from R.PUSH
     reg [63:0] lmem   [0:255];
 
-    // 16 x 160-bit Work Register File (inferred as Gowin SSRAM: 2.5 Kb)
-    (* syn_ramstyle = "distributed_ram" *) reg signed [159:0] ureg [0:15];
+    // 16 x 160-bit Work Register File: one registered write port, two read ports, each a copy in
+    // SSRAM (2 x 2.5 Kb). A value is readable 2 clocks after ur_we_r is set; S_UCODE_FTCH lies between.
+    (* syn_ramstyle = "distributed_ram" *) reg [159:0] ureg_a [0:15];
+    (* syn_ramstyle = "distributed_ram" *) reg [159:0] ureg_b [0:15];
+    reg         ur_we_r;
+    reg [3:0]   ur_wa_r;
+    reg [159:0] ur_wd_r;
+    always @(posedge clk) if (ur_we_r) begin
+        ureg_a[ur_wa_r] <= ur_wd_r;
+        ureg_b[ur_wa_r] <= ur_wd_r;
+    end
     // 128-byte UGR 1D BCT Stream Buffer (3 components x 33 bytes; inferred as Gowin SSRAM: 1 Kb)
     (* syn_ramstyle = "distributed_ram" *) reg [7:0] ugr_buf [0:127];
 
@@ -472,6 +481,9 @@ module tjs_core_3t_wb #(
     localparam [4:0] S_VHEAP_WR    = 5'd17;
     localparam [4:0] S_HALT        = 5'd18;
     localparam [4:0] S_ENTER       = 5'd19; // Zero one local per cycle
+    localparam [4:0] S_UCODE_REM   = 5'd21; // Remainder of a division -> R15
+    localparam [4:0] S_UNPK_FILL   = 5'd22; // Components that the stream does not have: Ni=0, D=1
+    localparam [4:0] S_PACK_HDR    = 5'd23; // Look at R8 (D)
     localparam [4:0] S_INT_BCT     = 5'd20; // Wait for tjs_int_bct, then write its result to the D-Stack
 
     reg [4:0]  st_r;
@@ -507,6 +519,7 @@ module tjs_core_3t_wb #(
     reg [7:0]  pack_flags_r;
     reg [7:0]  pack_sgn_r;
     reg signed [159:0] enc_cur_r;
+    reg        pack_ni0_r;       // Ni = 0
     reg [1:0]  enc_end_comp_r;   // 0=int, 1=gauss_int, 2=general_frac
     reg [3:0]  pack_mode_r;      // P_RAW, P_TRY or 0
     reg [9:0]  pack_fail_r;      // Microcode target for P_TRY
@@ -519,6 +532,23 @@ module tjs_core_3t_wb #(
     wire [7:0] wb_rd_byte_pc  = (pc_r[1:0] == 2'd0) ? wb_dat_i[7:0]   :
                                 (pc_r[1:0] == 2'd1) ? wb_dat_i[15:8]  :
                                 (pc_r[1:0] == 2'd2) ? wb_dat_i[23:16] : wb_dat_i[31:24];
+    // Work register reads. PACK looks at R6 and R7, then at R8, and later loads R7 and R8 into the encoder.
+    wire         ur_pack_w  = (st_r != S_UCODE_EXEC) || (u_op == UOP_PACK_RES);
+    wire [3:0]   ur_aa_w    = !ur_pack_w                               ? u_ra :
+                              (st_r == S_UCODE_EXEC)                   ? 4'd6 :
+                              (st_r == S_PACK_ENC && comp_idx_r == 2'd0) ? 4'd7 : 4'd8;
+    wire [159:0] ur_a_w     = ureg_a[ur_aa_w];
+    wire [159:0] ur_b_w     = ureg_b[ur_pack_w ? 4'd7 : u_rb];
+    wire         ur_a_hi0_w = (ur_a_w[159:1] == 159'd0);
+    wire         ur_a_z_w   = ur_a_hi0_w & ~ur_a_w[0];
+    wire         ur_a_one_w = ur_a_hi0_w &  ur_a_w[0];
+    // One subtractor: CMP needs A - B, NEG and ABS need 0 - A
+    wire         ur_cmp_w   = (u_sub == 4'd5);
+    wire [159:0] ur_dx_w    = ur_cmp_w ? ur_a_w : 160'd0;
+    wire [159:0] ur_dy_w    = ur_cmp_w ? ur_b_w : ur_a_w;
+    wire [160:0] ur_d_w     = {ur_dx_w[159], ur_dx_w} - {ur_dy_w[159], ur_dy_w};
+    wire [3:0]   unpk_idx_w = {2'd0, comp_idx_r} + (unpk_to_b_r ? 4'd3 : 4'd0); // R0..R2 or R3..R5
+
     // No TAG_END within the descriptor length, or a fourth component
     wire        unpk_bad_w    = (cur_byte_r[7:6] == 2'b01 || cur_byte_r[7:6] == 2'b10) &&
                                 (({9'd0, strm_idx_r} + 16'd1 >= unpk_desc_r[47:32]) || (cur_byte_r[7] && comp_idx_r == 2'd2));
@@ -656,6 +686,16 @@ module tjs_core_3t_wb #(
         end
     endtask
 
+    task set_ureg; // Write one work register
+        input [3:0]   idx;
+        input [159:0] v;
+        begin
+            ur_we_r <= 1'b1;
+            ur_wa_r <= idx;
+            ur_wd_r <= v;
+        end
+    endtask
+
     task push_int; // Write the BCT integer v (|v| <= 265720) to cell idx and finish the instruction
         input [7:0]         idx;
         input signed [19:0] v;
@@ -743,6 +783,7 @@ module tjs_core_3t_wb #(
             se_w_r            <= 7'd0;  se_tsh_r <= 2'd0; se_prime_r <= 1'b0; se_prev_r <= 6'd0;
             se_a_byte_r       <= 8'd0;  se_b_byte_r <= 8'd0; se_a_ok_r <= 1'b0; se_b_ok_r <= 1'b0;
             se_last_r         <= 7'd0;  se_top_r <= 6'd0; se_sgn_r <= 2'd0;
+            ur_we_r           <= 1'b0;  ur_wa_r <= 4'd0; ur_wd_r <= 160'd0; pack_ni0_r <= 1'b0;
             ib_start_r        <= 1'b0;  ib_v_r <= 20'sd0; ib_idx_r <= 8'd0;
             bn_start_r        <= 1'b0;  bn_op_r <= 4'd0; bn_a_r <= 160'sd0; bn_b_r <= 160'sd0; bn_trib_r <= 6'd0;
             op0_r             <= 8'd0;  op1_r <= 8'd0; op_is_2b_r <= 1'b0;
@@ -771,6 +812,7 @@ module tjs_core_3t_wb #(
         end else begin
             bn_start_r  <= 1'b0;
             ib_start_r  <= 1'b0;
+            ur_we_r     <= 1'b0;
             if (sw_rst_i) rst_pend_r <= 1'b1;
 
             if (dbg_step_pulse_i) step_arm_r <= 1'b1;
@@ -1062,7 +1104,7 @@ module tjs_core_3t_wb #(
                                     if ($signed(tos_vptr) >= -32'sd265720 && $signed(tos_vptr) <= 32'sd265720) begin
                                         push_int(ds_idx_m1, tos_vptr[19:0]);
                                     end else begin
-                                        ureg[6] <= {{128{tos_vptr[31]}}, tos_vptr};
+                                        set_ureg(4'd6, {{128{tos_vptr[31]}}, tos_vptr});
                                         sp_r    <= sp_r - 8'd1;
                                         start_ucode(10'h3F8);
                                     end
@@ -1389,19 +1431,12 @@ module tjs_core_3t_wb #(
                             unpk_to_b_r <= (u_op == UOP_UNPACK_B);
                             unpk_desc_r <= tos_desc;
                             sp_r        <= sp_r - 8'd1;
-                            // Default Ni=0, D=1 (overwritten if stream has 2 or 3 components)
-                            if (u_op == UOP_UNPACK_A) begin
-                                ureg[0] <= 160'sd0; ureg[1] <= 160'sd0; ureg[2] <= 160'sd1;
-                            end else begin
-                                ureg[3] <= 160'sd0; ureg[4] <= 160'sd0; ureg[5] <= 160'sd1;
-                            end
+                            comp_idx_r  <= 2'd0;
                             if (tos_is_err) begin
                                 u_nan_r    <= 1'b1;
-                                ucode_pc_o <= ucode_pc_o + 10'd1;
-                                st_r       <= S_UCODE_FTCH;
+                                st_r       <= S_UNPK_FILL; // 0, 0, 1
                             end else begin
                                 strm_idx_r <= 7'd0;
-                                comp_idx_r <= 2'd0;
                                 bn_op_r    <= BN_DEC_INIT;
                                 bn_start_r <= 1'b1;
                                 st_r       <= S_UNPK_RD;
@@ -1409,9 +1444,9 @@ module tjs_core_3t_wb #(
                         end
 
                         UOP_PACK_RES: if (u_sub == P_W32) begin
-                            if (ureg[6][159:63] != {97{ureg[6][63]}}) raise_trap(4'd5);
+                            if (ur_a_w[159:63] != {97{ur_a_w[63]}}) raise_trap(4'd5);
                             else begin
-                                dstack[ds_idx_sp] <= mk_inl_desc(ureg[6][31:0], 16'd4, (ureg[6][31:0] == 32'd0) ? 8'd0 : 8'd1, DESC_INLINE|DESC_INT|DESC_REAL);
+                                dstack[ds_idx_sp] <= mk_inl_desc(ur_a_w[31:0], 16'd4, (ur_a_w[31:0] == 32'd0) ? 8'd0 : 8'd1, DESC_INLINE|DESC_INT|DESC_REAL);
                                 sp_r       <= sp_r + 8'd1;
                                 ucode_pc_o <= ucode_pc_o + 10'd1;
                                 st_r       <= S_UCODE_FTCH;
@@ -1426,27 +1461,15 @@ module tjs_core_3t_wb #(
                             pack_tlen_r[0]    <= 7'd0; pack_tlen_r[1] <= 7'd0; pack_tlen_r[2] <= 7'd1;
                             comp_idx_r        <= 2'd0;
                             comp_blen_r       <= 8'd0;
-                            enc_cur_r         <= ureg[6];
-                            // Determine how many components are required (THY-009):
-                            if (ureg[8] == 160'sd1 && ureg[7] == 160'sd0) begin
-                                enc_end_comp_r <= 2'd0; // Pure integer
-                                pack_flags_r   <= DESC_INT | DESC_REAL;
-                                pack_sgn_r     <= (ureg[6] == 160'sd0) ? 8'd0 : (ureg[6][159] ? 8'd2 : 8'd1);
-                            end else if (ureg[8] == 160'sd1) begin
-                                enc_end_comp_r <= 2'd1; // Gaussian integer
-                                pack_flags_r   <= 8'd0;
-                                pack_sgn_r     <= 8'd3;
-                            end else begin
-                                enc_end_comp_r <= 2'd2; // General fraction (0x80 inserted if Ni==0!)
-                                pack_flags_r   <= (ureg[7] == 160'sd0) ? DESC_REAL : 8'd0;
-                                pack_sgn_r     <= (ureg[7] == 160'sd0) ? ((ureg[6] == 160'sd0) ? 8'd0 : (ureg[6][159] ? 8'd2 : 8'd1)) : 8'd3;
-                            end
-                            st_r <= S_PACK_PREP;
+                            enc_cur_r         <= ur_a_w;                  // R6
+                            pack_sgn_r        <= ur_a_z_w ? 8'd0 : (ur_a_w[159] ? 8'd2 : 8'd1);
+                            pack_ni0_r        <= (ur_b_w == 160'd0);      // R7
+                            st_r              <= S_PACK_HDR;
                         end
 
                         UOP_ALU: begin
-                            bn_a_r         <= ureg[u_ra];
-                            bn_b_r         <= ureg[u_rb];
+                            bn_a_r         <= ur_a_w;
+                            bn_b_r         <= ur_b_w;
                             bn_op_r        <= u_sub; // 0=ADD,1=SUB,2=MUL,3=DIV_T,4=DIV_B,5=MUL3K
                             bn_start_r     <= 1'b1;
                             u_rd_lat_r     <= u_rd;
@@ -1456,24 +1479,24 @@ module tjs_core_3t_wb #(
 
                         UOP_UNARY: begin
                             case (u_sub)
-                                4'd0: ureg[u_rd] <= ureg[u_ra];
-                                4'd1: ureg[u_rd] <= ureg[u_ra][159] ? -ureg[u_ra] : ureg[u_ra];
-                                4'd2: ureg[u_rd] <= -ureg[u_ra];
-                                4'd3: ureg[u_rd] <= (ureg[u_ra] == 160'sd0) ? 160'sd0 : (ureg[u_ra][159] ? -160'sd1 : 160'sd1);
-                                4'd4: ureg[u_rd] <= {{148{u_imm12[11]}}, u_imm12};
-                                4'd6: ureg[u_rd] <= (u_imm12[2:0] == 3'd3) ? {144'd0, alu_lim_bytes_r} :
-                                                    (u_imm12[2:0] == 3'd4) ? {{157{ovf_pol_r[2]}}, ovf_pol_r} : {153'd0, pack_tlen_r[u_imm12[1:0]]};
-                                4'd5: ureg[u_rd] <= (ureg[u_ra] < ureg[u_rb]) ? -160'sd1 : ((ureg[u_ra] > ureg[u_rb]) ? 160'sd1 : 160'sd0);
+                                4'd0: set_ureg(u_rd, ur_a_w);
+                                4'd1: set_ureg(u_rd, ur_a_w[159] ? ur_d_w[159:0] : ur_a_w);
+                                4'd2: set_ureg(u_rd, ur_d_w[159:0]);
+                                4'd3: set_ureg(u_rd, {{159{ur_a_w[159]}}, ~ur_a_z_w});
+                                4'd4: set_ureg(u_rd, {{148{u_imm12[11]}}, u_imm12});
+                                4'd6: set_ureg(u_rd, (u_imm12[2:0] == 3'd3) ? {144'd0, alu_lim_bytes_r} :
+                                                     (u_imm12[2:0] == 3'd4) ? {{157{ovf_pol_r[2]}}, ovf_pol_r} : {153'd0, pack_tlen_r[u_imm12[1:0]]});
+                                4'd5: set_ureg(u_rd, {{159{ur_d_w[160]}}, (ur_d_w != 161'd0)});
                                 default: ;
                             endcase
                             ucode_pc_o <= ucode_pc_o + 10'd1;
                             st_r       <= S_UCODE_FTCH;
                         end
 
-                        UOP_BR_Z:   begin ucode_pc_o <= (ureg[u_ra] == 160'sd0) ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
-                        UOP_BR_NZ:  begin ucode_pc_o <= (ureg[u_ra] != 160'sd0) ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
-                        UOP_BR_NEG: begin ucode_pc_o <= ureg[u_ra][159]         ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
-                        UOP_BR_EQ1: begin ucode_pc_o <= (ureg[u_ra] == 160'sd1) ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
+                        UOP_BR_Z:   begin ucode_pc_o <= ur_a_z_w ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
+                        UOP_BR_NZ:  begin ucode_pc_o <= !ur_a_z_w ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
+                        UOP_BR_NEG: begin ucode_pc_o <= ur_a_w[159] ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
+                        UOP_BR_EQ1: begin ucode_pc_o <= ur_a_one_w ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
                         UOP_JMP:    begin ucode_pc_o <= (u_sub != J_NAN || u_nan_r) ? u_imm12[9:0] : (ucode_pc_o + 10'd1); st_r <= S_UCODE_FTCH; end
                         UOP_CALL: begin
                             uret_stk[uret_sp_r]    <= ucode_pc_o + 10'd1;
@@ -1510,12 +1533,16 @@ module tjs_core_3t_wb #(
                             if (u_imm12 != 12'd0) begin ucode_pc_o <= u_imm12[9:0]; st_r <= S_UCODE_FTCH; end
                             else raise_trap(4'd2);
                         end else begin
-                            ureg[u_rd_lat_r] <= bn_res_w;
-                            if (u_alu_is_div_r) ureg[15] <= bn_rem_w;
+                            set_ureg(u_rd_lat_r, bn_res_w);
                             ucode_pc_o <= ucode_pc_o + 10'd1;
-                            st_r       <= S_UCODE_FTCH;
+                            st_r       <= u_alu_is_div_r ? S_UCODE_REM : S_UCODE_FTCH;
                         end
                     end
+                end
+
+                S_UCODE_REM: begin
+                    set_ureg(4'd15, bn_rem_w);
+                    st_r <= S_UCODE_FTCH;
                 end
 
                 // ---- Stream Unpacker: Inline or Wishbone V-Heap -> (Nr, Ni, D) ----
@@ -1559,40 +1586,52 @@ module tjs_core_3t_wb #(
                             raise_trap(4'd2); // Component longer than 33 bytes
                         end else if (bn_nan_w || cur_byte_r[7:6] == 2'b11) begin
                             u_nan_r    <= 1'b1;
-                            ucode_pc_o <= ucode_pc_o + 10'd1;
-                            st_r       <= S_UCODE_FTCH;
+                            st_r       <= S_UNPK_FILL;
                         end else if (cur_byte_r[7:6] == 2'b01) begin
                             // TAG_CONT -> next byte of same component
                             strm_idx_r <= strm_idx_r + 7'd1;
                             st_r       <= S_UNPK_RD;
                         end else begin
                             // TAG_NEXT (10) or TAG_END (00) -> commit decoded component!
-                            case ({unpk_to_b_r, comp_idx_r})
-                                3'b0_00: ureg[0] <= bn_res_w;
-                                3'b0_01: ureg[1] <= bn_res_w;
-                                3'b0_10: ureg[2] <= bn_res_w;
-                                3'b1_00: ureg[3] <= bn_res_w;
-                                3'b1_01: ureg[4] <= bn_res_w;
-                                3'b1_10: ureg[5] <= bn_res_w;
-                                default: ;
-                            endcase
+                            set_ureg(unpk_idx_w, bn_res_w);
+                            comp_idx_r <= comp_idx_r + 2'd1; // Nr -> Ni -> D
                             if (cur_byte_r[7:6] == 2'b10) begin
-                                // Advance to next component (Nr -> Ni -> D)
-                                comp_idx_r <= comp_idx_r + 2'd1;
                                 strm_idx_r <= strm_idx_r + 7'd1;
                                 bn_op_r    <= BN_DEC_INIT;
                                 bn_start_r <= 1'b1;
                                 st_r       <= S_UNPK_RD;
                             end else begin
-                                // TAG_END -> unpack complete!
-                                ucode_pc_o <= ucode_pc_o + 10'd1;
-                                st_r       <= S_UCODE_FTCH;
+                                // TAG_END -> fill what is missing (nothing after D)
+                                if (comp_idx_r == 2'd2) ucode_pc_o <= ucode_pc_o + 10'd1;
+                                st_r <= (comp_idx_r == 2'd2) ? S_UCODE_FTCH : S_UNPK_FILL;
                             end
                         end
                     end
                 end
 
+                S_UNPK_FILL: begin
+                    set_ureg(unpk_idx_w, {159'd0, (comp_idx_r == 2'd2)});
+                    comp_idx_r <= comp_idx_r + 2'd1;
+                    if (comp_idx_r == 2'd2) begin
+                        ucode_pc_o <= ucode_pc_o + 10'd1;
+                        st_r       <= S_UCODE_FTCH;
+                    end
+                end
+
                 // ---- Stream Packer: (R6, R7, R8) -> Canonical 1D BCT -> Inline or V-Heap ----
+                S_PACK_HDR: begin
+                    // Determine how many components are required (THY-009):
+                    if (ur_a_one_w) begin // R8 = 1: integer, or Gaussian integer
+                        enc_end_comp_r <= pack_ni0_r ? 2'd0 : 2'd1;
+                        pack_flags_r   <= pack_ni0_r ? (DESC_INT | DESC_REAL) : 8'd0;
+                    end else begin
+                        enc_end_comp_r <= 2'd2; // General fraction (0x80 inserted if Ni==0!)
+                        pack_flags_r   <= pack_ni0_r ? DESC_REAL : 8'd0;
+                    end
+                    if (!pack_ni0_r) pack_sgn_r <= 8'd3;
+                    st_r <= S_PACK_PREP;
+                end
+
                 S_PACK_PREP: begin
                     bn_a_r     <= enc_cur_r;
                     bn_b_r     <= 160'sd27;
@@ -1622,7 +1661,7 @@ module tjs_core_3t_wb #(
                             if (comp_idx_r < enc_end_comp_r) begin
                                 comp_idx_r  <= comp_idx_r + 2'd1;
                                 comp_blen_r <= 8'd0;
-                                enc_cur_r   <= (comp_idx_r == 2'd0) ? ureg[7] : ureg[8];
+                                enc_cur_r   <= ur_a_w; // R7 or R8
                                 st_r        <= S_PACK_PREP;
                             end else if (pack_over_r || pack_over_w) begin
                                 if (pack_mode_r == P_TRY) begin

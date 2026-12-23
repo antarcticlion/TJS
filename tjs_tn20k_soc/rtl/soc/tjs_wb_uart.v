@@ -29,21 +29,14 @@ module tjs_wb_uart #(
     output wire        dreq_rx_o,
     output wire        irq_o
 );
-    localparam FIFO_DEPTH = (1 << FIFO_AW);
-
-    reg [7:0]         tx_fifo [0:FIFO_DEPTH-1];
-    reg [7:0]         rx_fifo [0:FIFO_DEPTH-1];
-    reg [FIFO_AW:0]   tx_wr, tx_rd, rx_wr, rx_rd;
-
     reg        tx_en_r, rx_en_r, tx_irq_en_r, rx_irq_en_r;
     reg [15:0] baud_div_r;
 
-    wire [FIFO_AW:0] tx_cnt   = tx_wr - tx_rd;
-    wire [FIFO_AW:0] rx_cnt   = rx_wr - rx_rd;
-    wire             tx_full  = (tx_cnt == FIFO_DEPTH[FIFO_AW:0]);
+    wire [FIFO_AW:0] tx_cnt, rx_cnt;
+    wire [7:0]       tx_head, rx_head;
+    wire             tx_vld, rx_vld, tx_full, rx_full;
     wire             tx_empty = (tx_cnt == 0);
-    wire             rx_full  = (rx_cnt == FIFO_DEPTH[FIFO_AW:0]);
-    wire             rx_empty = (rx_cnt == 0);
+    wire             rx_empty = ~rx_vld;
 
     assign dreq_tx_o = tx_en_r & (~tx_full);
     assign dreq_rx_o = rx_en_r & (~rx_empty);
@@ -71,12 +64,24 @@ module tjs_wb_uart #(
     wire wb_req = wb_cyc_i & wb_stb_i & (~wb_ack_o);
     wire [3:0] woff = wb_adr_i[5:2];
 
+    wire tx_pop  = ~tx_busy & tx_en_r & tx_vld;
+    wire rx_push = rx_busy & (rx_clk_cnt == 16'd0) & (rx_bit == 4'd9) & rx_sync[1];
+    tjs_fifo #(.AW(FIFO_AW)) u_tx (
+        .clk(clk), .rst_n(rst_n), .clr_i(1'b0),
+        .wr_en_i(wb_req & wb_we_i & (woff == 4'h0)), .wr_d_i(wb_dat_i[7:0]),
+        .rd_en_i(tx_pop), .rd_d_o(tx_head), .rd_vld_o(tx_vld), .lvl_o(tx_cnt), .full_o(tx_full)
+    );
+    tjs_fifo #(.AW(FIFO_AW)) u_rx (
+        .clk(clk), .rst_n(rst_n), .clr_i(1'b0),
+        .wr_en_i(rx_push), .wr_d_i(rx_shift),
+        .rd_en_i(wb_req & ~wb_we_i & (woff == 4'h0)), .rd_d_o(rx_head), .rd_vld_o(rx_vld),
+        .lvl_o(rx_cnt), .full_o(rx_full)
+    );
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wb_ack_o    <= 1'b0;
             wb_dat_o    <= 32'd0;
-            tx_wr       <= 0; tx_rd <= 0;
-            rx_wr       <= 0; rx_rd <= 0;
             tx_en_r     <= 1'b1;
             rx_en_r     <= 1'b1;
             tx_irq_en_r <= 1'b0;
@@ -99,9 +104,8 @@ module tjs_wb_uart #(
             // TX Engine
             if (!tx_busy) begin
                 uart_tx_o <= 1'b1;
-                if (tx_en_r && !tx_empty) begin
-                    tx_shift   <= {1'b1, tx_fifo[tx_rd[FIFO_AW-1:0]], 1'b0};
-                    tx_rd      <= tx_rd + 1'b1;
+                if (tx_pop) begin
+                    tx_shift   <= {1'b1, tx_head, 1'b0};
                     tx_busy    <= 1'b1;
                     tx_bit     <= 4'd0;
                     tx_clk_cnt <= baud_div_r;
@@ -139,11 +143,7 @@ module tjs_wb_uart #(
                         rx_shift <= {rx_sync[1], rx_shift[7:1]};
                         rx_bit   <= rx_bit + 4'd1;
                     end else begin
-                        rx_busy <= 1'b0;
-                        if (rx_sync[1] == 1'b1 && !rx_full) begin
-                            rx_fifo[rx_wr[FIFO_AW-1:0]] <= rx_shift;
-                            rx_wr <= rx_wr + 1'b1;
-                        end
+                        rx_busy <= 1'b0; // rx_push stores the byte if the stop bit is high
                     end
                 end else begin
                     rx_clk_cnt <= rx_clk_cnt - 16'd1;
@@ -154,21 +154,13 @@ module tjs_wb_uart #(
             if (wb_req) begin
                 if (wb_we_i) begin
                     case (woff)
-                        4'h0: if (!tx_full) begin tx_fifo[tx_wr[FIFO_AW-1:0]] <= wb_dat_i[7:0]; tx_wr <= tx_wr + 1'b1; end
                         4'h2: begin tx_en_r <= wb_dat_i[0]; rx_en_r <= wb_dat_i[1]; tx_irq_en_r <= wb_dat_i[2]; rx_irq_en_r <= wb_dat_i[3]; end
                         4'h3: baud_div_r <= wb_dat_i[15:0];
                         default: ;
                     endcase
                 end else begin
                     case (woff)
-                        4'h0: begin
-                            if (!rx_empty) begin
-                                wb_dat_o <= {24'd0, rx_fifo[rx_rd[FIFO_AW-1:0]]};
-                                rx_rd    <= rx_rd + 1'b1;
-                            end else begin
-                                wb_dat_o <= 32'hFFFF_FFFF;
-                            end
-                        end
+                        4'h0: wb_dat_o <= rx_vld ? {24'd0, rx_head} : 32'hFFFF_FFFF;
                         4'h1: wb_dat_o <= {8'd0, rx_cnt8, tx_cnt8, 4'd0, rx_full, rx_empty, tx_empty, tx_full};
                         4'h2: wb_dat_o <= {28'd0, rx_irq_en_r, tx_irq_en_r, rx_en_r, tx_en_r};
                         4'h3: wb_dat_o <= {16'd0, baud_div_r};

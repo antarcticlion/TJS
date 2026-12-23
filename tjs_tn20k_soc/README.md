@@ -6,28 +6,28 @@
 
 **1コアでも、現在の RTL は GW2AR-18 に収まらない見込みです。** 理由は2つあります。
 
-1. **LUT が足りない（`見積もり`）。** yosys で部品ごとに合成した合計は、上限の約2.3倍です。約4割をコアの制御部が占めます。
+1. **LUT が足りない（`見積もり`）。** yosys で部品ごとに合成した合計は、上限の約1.9倍です。約4割をコアの制御部が、約3割を多倍長演算器が占めます。
 2. **スタックのメモリが足りない（`計算`）。** `dstack`・`rstack`・`lmem` は各 256×64bit で、合計 49,152 bit です。クロックを待たない読み出しをしているため、現在の書き方では BSRAM に置けません。SSRAM の容量（約 41,500 bit）にも収まりません。
 
 | 部品 | LUT＋ALU | FF | メモリなど |
 | :--- | ---: | ---: | :--- |
-| コアの制御部（スタックと演算器を除く） | 19,841 | 5,434 | 乗算器 7個（18×18）と4個（9×9） |
+| コアの制御部（スタックと演算器を除く） | 15,438 | 3,040 | 乗算器 7個（18×18）と4個（9×9）、SSRAM 80個 |
 | 多倍長演算器 `tjs_bignum_160`（コア内、1個） | 10,807 | 1,492 | 乗算器 1個 |
 | DMA-L 8ch | 7,265 | 1,912 | |
-| MCULINK（2 KB FIFO×2） | 4,391 | 119 | SSRAM 512個 |
-| UART0（1 KB FIFO×2） | 1,716 | 151 | SSRAM 256個 |
+| MCULINK（2 KB FIFO×2） | 380 | 200 | BSRAM 2個 |
+| UART0（1 KB FIFO×2） | 392 | 229 | BSRAM 2個 |
 | 割り込みコントローラ | 1,319 | 228 | |
 | SWD ブリッジ | 822 | 298 | |
 | IPC | 681 | 214 | |
 | バス調停 | 428 | 3 | |
 | QSPI | 405 | 146 | |
-| UART1（64 B FIFO×2） | 333 | 135 | SSRAM 16個 |
+| UART1（64 B FIFO×2） | 335 | 165 | SSRAM 16個 |
 | GPIO | 304 | 145 | |
 | SDRAM コントローラ | 148 | 168 | |
 | BootROM | 12 | 1 | BSRAM 2個 |
 | 高速 SRAM | 10 | 1 | BSRAM 16個 |
 | マイクロコード ROM | 0 | 0 | BSRAM 2個 |
-| **合計** | **48,482** | **10,447** | |
+| **合計** | **38,746** | **8,242** | |
 | GW2AR-18 の上限 | 20,736 | 15,552 | BSRAM 46個 |
 
 - 元の数値と条件は `docs/size_1core_yosys.txt` にあります。
@@ -35,7 +35,8 @@
 - 2026-12-23 に、二進の小さな整数を BCT に変える回路を `tjs_int_bct.v` の1個にまとめました。以前は変換する命令ごとに割り算回路があり、制御部は 80,399、合計は 109,040 でした。`BCT.FROM.W32`・`TRIT.LEN`・`BYTE.LEN`・`GET.LIM`・`DEPTH` は、変換のために約15クロック長くかかります。
 - 2026-12-23 にメールボックスとドアベルを撤去し、DMA-L を16chから8chに減らしました。IPC は 3,114 から 681、DMA-L は 13,687 から 7,265 になりました。
 - 以前の表の合計 23,377 には、コアの制御部と DMA-L が入っておらず、UART0 も 64 B の FIFO として数えていました。
-- MCULINK と UART0 の FIFO は、合わせて SSRAM 49,152 bit を使い、容量を超えます。BSRAM に移す必要があります。
+- 2026-12-23 に、UART と MCULINK の FIFO を共通の `tjs_fifo.v` に、コアの作業レジスタ `ureg`（160 bit×16本）を「書き込み1つ・読み出し2つ」のメモリに置き換えました。それ以前は、MCULINK が 4,391、UART0 が 1,716、制御部が 19,841 でした。割り算・UNPACK・PACK のマイクロ命令は、1〜3クロック長くかかります。
+- BSRAM は合計 24個です。SSRAM は LUT と同じ場所（CFU）を使いますが、LUT の列には数えていません。
 - 部品をつなぐ回路、クロック生成、Gowin EDA での合成、最大動作周波数、実機での動作は【未測定】です。
 
 ## ディレクトリ構成
@@ -59,11 +60,11 @@
 
 ```sh
 # 1. SoC 全機能＋実 32bit SDRAM コントローラ＋V-Heap UGR 検証 (Test 1..18)
-iverilog -g2001 -Wall -o sim_tn20k rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_soc.v
+iverilog -g2001 -Wall -o sim_tn20k rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_soc.v
 vvp sim_tn20k
 
 # 2. BootROM 自動起動 End-to-End 検証 (QSPI -> DMA-L Ch0 -> SDRAM -> Core)
-iverilog -g2001 -Wall -o sim_boot rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v
+iverilog -g2001 -Wall -o sim_boot rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v
 vvp sim_boot
 
 # 3. Gowin EDA 実機ビットストリーム生成 (MSPI=GPIO 自動有効化)
@@ -75,11 +76,12 @@ python3 tools/tjs_uart_boot.py --port /dev/ttyUSB1 --file firmware/tjsbeatos_tn2
 
 - `firmware/tjsbeatos_tn20k_kernel/`：**完全版実機ブート可能 `TJSBEATOS` プリエンプティブ・カーネルイメージ**（`tjsbeatos_tn20k.tjs` / `.bin` / `_flash.hex` / `.lst`：複数タスク・Beat タイマ `IRQ0` プリエンプション・優先度継承・22ピン 4 相 MCULINK CRC-16 `CON_WRITE`/`BLK_READ`・`IRQ5` ソフト割り込み＆共有 SRAM のメッセージ）。
 - `tb/tb_tjs_tn20k_os_boot.v`：コールドブート（BootROM → QSPI → DMA-L → 32bit SDRAM → `TJSBEATOS` プリエンプティブ・カーネル＋22ピン 4 相 RP2350B 応答モデル）一括検証テストベンチ。
+- `tb/tb_tjs_fifo.v`：`tjs_fifo.v`（64 B と 2 KB）のランダム試験。
 - `tb/tb_tjs_int_bct.v`：`tjs_int_bct.v` の全数照合（−265,720〜265,720 の 531,441 個を、割り算で作った期待値と比べる）。`+from=`・`+to=` で範囲を分けられます。
 
 ```sh
 # 5. 完全版 TJSBEATOS プリエンプティブ・カーネル＋4相MCULINK コールドブート検証
-iverilog -g2001 -Wall -o sim_os_boot rtl/core/*.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_os_boot.v
+iverilog -g2001 -Wall -o sim_os_boot rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_os_boot.v
 vvp sim_os_boot
 
 # 6. 実機 Tang Nano 20K へ完全版 TJSBEATOS カーネルを USB-UART 転送起動

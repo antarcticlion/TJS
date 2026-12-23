@@ -52,10 +52,9 @@ module tjs_wb_mculink (
     output wire        irq_rx_o
 );
     // 2 KB TX FIFO (1 BSRAM) & 2 KB RX FIFO (1 BSRAM)
-    reg [7:0]  tx_mem [0:2047];
-    reg [7:0]  rx_mem [0:2047];
-    reg [11:0] tx_wr_ptr, tx_rd_ptr;
-    reg [11:0] rx_wr_ptr, rx_rd_ptr;
+    wire [11:0] tx_lvl, rx_lvl;
+    wire [7:0]  tx_head, rx_head;
+    wire        tx_vld, rx_vld, tx_full, rx_full;
 
     reg        en_r;
     reg        tx_frame_r;
@@ -71,15 +70,10 @@ module tjs_wb_mculink (
     reg [1:0]  tx_ack_sync, rx_stb_sync, rx_frame_sync;
     reg [7:0]  rx_d_sync0, rx_d_sync1;
 
-    wire [11:0] tx_lvl   = tx_wr_ptr - tx_rd_ptr;
-    wire [11:0] rx_lvl   = rx_wr_ptr - rx_rd_ptr;
-    wire        tx_full  = (tx_lvl == 12'd2048);
-    wire        tx_empty = (tx_lvl == 12'd0);
-    wire        rx_full  = (rx_lvl == 12'd2048);
-    wire        rx_empty = (rx_lvl == 12'd0);
+    wire        rx_empty = ~rx_vld;
 
     wire        eff_rx_frame = loopback_r ? tx_frame_r : rx_frame_sync[1];
-    wire        lb_fire      = en_r & loopback_r & (~tx_empty) & (~rx_full);
+    wire        lb_fire      = en_r & loopback_r & tx_vld & (~rx_full);
 
     assign link_tx_frame_o = tx_frame_r;
     assign dreq_tx_o       = en_r & (tx_lvl < 12'd2040);
@@ -90,12 +84,25 @@ module tjs_wb_mculink (
     wire wb_req = wb_cyc_i & wb_stb_i & (~wb_ack_o);
     wire [3:0] woff = wb_adr_i[5:2];
 
+    wire fifo_clr = wb_req & wb_we_i & (woff == 4'h2) & wb_dat_i[5];
+    wire tx_pop   = lb_fire | (en_r & ~loopback_r & (tx_hs_r == 2'd1) & tx_ack_sync[1]);
+    wire rx_ext   = en_r & ~loopback_r & ~rx_hs_r & ~rx_full & rx_stb_sync[1];
+    tjs_fifo #(.AW(11)) u_tx (
+        .clk(clk), .rst_n(rst_n), .clr_i(fifo_clr),
+        .wr_en_i(wb_req & wb_we_i & (woff == 4'h0)), .wr_d_i(wb_dat_i[7:0]),
+        .rd_en_i(tx_pop), .rd_d_o(tx_head), .rd_vld_o(tx_vld), .lvl_o(tx_lvl), .full_o(tx_full)
+    );
+    tjs_fifo #(.AW(11)) u_rx (
+        .clk(clk), .rst_n(rst_n), .clr_i(fifo_clr),
+        .wr_en_i(lb_fire | rx_ext), .wr_d_i(loopback_r ? tx_head : rx_d_sync1),
+        .rd_en_i(wb_req & ~wb_we_i & (woff == 4'h1)), .rd_d_o(rx_head), .rd_vld_o(rx_vld),
+        .lvl_o(rx_lvl), .full_o(rx_full)
+    );
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wb_ack_o      <= 1'b0;
             wb_dat_o      <= 32'd0;
-            tx_wr_ptr     <= 12'd0; tx_rd_ptr <= 12'd0;
-            rx_wr_ptr     <= 12'd0; rx_rd_ptr <= 12'd0;
             en_r          <= 1'b0;
             tx_frame_r    <= 1'b0;
             tx_irq_en_r   <= 1'b0;
@@ -125,21 +132,16 @@ module tjs_wb_mculink (
                 link_tx_stb_o <= 1'b0;
                 link_rx_rdy_o <= 1'b0;
             end else if (loopback_r) begin
-                // Internal 1-cycle/byte loopback for built-in self-test
+                // Internal 1-cycle/byte loopback for built-in self-test (lb_fire moves the bytes)
                 link_tx_stb_o <= 1'b0;
                 link_rx_rdy_o <= 1'b0;
-                if (lb_fire) begin
-                    rx_mem[rx_wr_ptr[10:0]] <= tx_mem[tx_rd_ptr[10:0]];
-                    tx_rd_ptr               <= tx_rd_ptr + 12'd1;
-                    rx_wr_ptr               <= rx_wr_ptr + 12'd1;
-                end
             end else begin
                 // ---- External 4-Phase TX FSM (FPGA -> RP2350B PIO RX) ----
                 case (tx_hs_r)
                     2'd0: begin
                         link_tx_stb_o <= 1'b0;
-                        if (!tx_empty && !tx_ack_sync[1]) begin
-                            link_tx_d_o   <= tx_mem[tx_rd_ptr[10:0]];
+                        if (tx_vld && !tx_ack_sync[1]) begin
+                            link_tx_d_o   <= tx_head;
                             link_tx_stb_o <= 1'b1;
                             tx_hs_r       <= 2'd1;
                         end
@@ -147,7 +149,6 @@ module tjs_wb_mculink (
                     2'd1: begin
                         if (tx_ack_sync[1]) begin
                             link_tx_stb_o <= 1'b0;
-                            tx_rd_ptr     <= tx_rd_ptr + 12'd1;
                             tx_hs_r       <= 2'd2;
                         end
                     end
@@ -162,10 +163,8 @@ module tjs_wb_mculink (
                     if (!rx_full) begin
                         link_rx_rdy_o <= 1'b1;
                         if (rx_stb_sync[1]) begin
-                            rx_mem[rx_wr_ptr[10:0]] <= rx_d_sync1;
-                            rx_wr_ptr               <= rx_wr_ptr + 12'd1;
-                            link_rx_rdy_o           <= 1'b0; // Drop RDY as 4-phase ACK
-                            rx_hs_r                 <= 1'b1;
+                            link_rx_rdy_o <= 1'b0; // Drop RDY as 4-phase ACK (rx_ext stores the byte)
+                            rx_hs_r       <= 1'b1;
                         end
                     end else begin
                         link_rx_rdy_o <= 1'b0;
@@ -180,12 +179,6 @@ module tjs_wb_mculink (
             if (wb_req) begin
                 if (wb_we_i) begin
                     case (woff)
-                        4'h0: begin
-                            if (!tx_full) begin
-                                tx_mem[tx_wr_ptr[10:0]] <= wb_dat_i[7:0];
-                                tx_wr_ptr               <= tx_wr_ptr + 12'd1;
-                            end
-                        end
                         4'h2: begin
                             en_r        <= wb_dat_i[0];
                             tx_frame_r  <= wb_dat_i[1];
@@ -193,23 +186,14 @@ module tjs_wb_mculink (
                             rx_irq_en_r <= wb_dat_i[3];
                             loopback_r  <= wb_dat_i[4];
                             if (wb_dat_i[5]) begin
-                                tx_wr_ptr <= 12'd0; tx_rd_ptr <= 12'd0;
-                                rx_wr_ptr <= 12'd0; rx_rd_ptr <= 12'd0;
-                                tx_hs_r   <= 2'd0;  rx_hs_r   <= 1'b0;
+                                tx_hs_r <= 2'd0; rx_hs_r <= 1'b0; // fifo_clr empties both FIFOs
                             end
                         end
                         default: ;
                     endcase
                 end else begin
                     case (woff)
-                        4'h1: begin
-                            if (!rx_empty) begin
-                                wb_dat_o  <= {24'd0, rx_mem[rx_rd_ptr[10:0]]};
-                                rx_rd_ptr <= rx_rd_ptr + 12'd1;
-                            end else begin
-                                wb_dat_o  <= 32'hFFFF_FFFF;
-                            end
-                        end
+                        4'h1: wb_dat_o <= rx_vld ? {24'd0, rx_head} : 32'hFFFF_FFFF;
                         4'h2: wb_dat_o <= {27'd0, loopback_r, rx_irq_en_r, tx_irq_en_r, tx_frame_r, en_r};
                         4'h3: wb_dat_o <= {4'd0, irq_rx_o, eff_rx_frame, rx_empty, tx_full, rx_lvl, tx_lvl};
                         default: wb_dat_o <= 32'd0;

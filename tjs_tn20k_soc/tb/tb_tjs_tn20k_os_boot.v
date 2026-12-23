@@ -12,7 +12,7 @@
 //   5. T_HIGH sets IRQ5 through INTC SOFT_PEND, runs TRIT.LEN(3^9) and passes a message through shared SRAM
 //
 // Run:
-//   iverilog -g2001 -Wall -o sim_os_boot rtl/core/*.v rtl/soc/tjs_wb_*.v \
+//   iverilog -g2001 -Wall -o sim_os_boot rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v \
 //       rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_os_boot.v
 //   vvp sim_os_boot
 // =============================================================================

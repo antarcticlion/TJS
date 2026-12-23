@@ -21,6 +21,7 @@ add_file -type verilog rtl/soc/tjs_wb_smp_ipc.v
 add_file -type verilog rtl/soc/tjs_wb_intc.v
 add_file -type verilog rtl/soc/tjs_wb_dmal_8ch.v
 add_file -type verilog rtl/soc/tjs_wb_mculink.v
+add_file -type verilog rtl/soc/tjs_fifo.v
 add_file -type verilog rtl/soc/tjs_wb_uart.v
 add_file -type verilog rtl/soc/tjs_wb_gpio.v
 add_file -type verilog rtl/soc/tjs_wb_qspi.v

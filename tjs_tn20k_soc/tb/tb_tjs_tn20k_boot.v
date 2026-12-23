@@ -4,7 +4,7 @@
 // containing a valid "TJS0" image at 0x100000 (0x3010_0000 XIP) + real 32b SDRAM,
 // releases reset, and verifies the core boots via BootROM + DMA-L
 // Run:
-//   iverilog -g2001 -Wall -o sim_boot rtl/core/*.v rtl/soc/tjs_wb_*.v \
+//   iverilog -g2001 -Wall -o sim_boot rtl/core/*.v rtl/soc/tjs_fifo.v rtl/soc/tjs_wb_*.v \
 //       rtl/soc/tjs_tn20k_soc_top.v tb/sdram_32b_model.v tb/tb_tjs_tn20k_boot.v
 //   vvp sim_boot
 // =============================================================================
