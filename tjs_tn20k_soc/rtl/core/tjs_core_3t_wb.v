@@ -86,8 +86,27 @@ module tjs_core_3t_wb #(
         ureg_a[ur_wa_r] <= ur_wd_r;
         ureg_b[ur_wa_r] <= ur_wd_r;
     end
-    // 128-byte UGR 1D BCT Stream Buffer (3 components x 33 bytes; inferred as Gowin SSRAM: 1 Kb)
-    (* syn_ramstyle = "distributed_ram" *) reg [7:0] ugr_buf [0:127];
+    // 128-byte UGR 1D BCT Stream Buffer (3 components x 33 bytes) in BSRAM: one registered write port,
+    // one read port (bytes go to the V-Heap in order). Bytes 0..3 are kept in ub_lo_r too, for inline descriptors.
+    (* syn_ramstyle = "block_ram" *) reg [7:0] ugr_buf [0:127];
+    reg         ub_we_r;
+    reg [6:0]   ub_wa_r;
+    reg [7:0]   ub_wd_r;
+    reg [7:0]   ub_q_r;
+    reg [31:0]  ub_lo_r;
+    wire [6:0]  ub_ra_w;
+    always @(posedge clk) begin
+        if (ub_we_r) ugr_buf[ub_wa_r] <= ub_wd_r;
+        ub_q_r <= ugr_buf[ub_ra_w];
+        if (ub_we_r && ub_wa_r[6:2] == 5'd0) begin
+            case (ub_wa_r[1:0])
+                2'd0:    ub_lo_r[7:0]   <= ub_wd_r;
+                2'd1:    ub_lo_r[15:8]  <= ub_wd_r;
+                2'd2:    ub_lo_r[23:16] <= ub_wd_r;
+                default: ub_lo_r[31:24] <= ub_wd_r;
+            endcase
+        end
+    end
 
     reg [31:0] pc_r;
     reg [31:0] pc0_r;      // Address of the current instruction: EPC of a trap
@@ -554,6 +573,8 @@ module tjs_core_3t_wb #(
                                 (({9'd0, strm_idx_r} + 16'd1 >= unpk_desc_r[47:32]) || (cur_byte_r[7] && comp_idx_r == 2'd2));
     wire [31:0] unpk_wb_addr  = unpk_desc_r[31:0] + {25'd0, strm_idx_r};
     wire [31:0] vheap_cur_adr = vheap_dst_r + {25'd0, vheap_widx_r};
+    // One byte ahead, so that ub_q_r is the byte vheap_widx_r in every clock of S_VHEAP_WR
+    assign      ub_ra_w       = (st_r != S_VHEAP_WR) ? 7'd0 : (wb_cyc_o & (wb_ack_i | wb_err_i)) ? vheap_widx_r + 7'd1 : vheap_widx_r;
     wire [7:0] wb_rd_byte_unp = (unpk_wb_addr[1:0] == 2'd0) ? wb_dat_i[7:0]   :
                                 (unpk_wb_addr[1:0] == 2'd1) ? wb_dat_i[15:8]  :
                                 (unpk_wb_addr[1:0] == 2'd2) ? wb_dat_i[23:16] : wb_dat_i[31:24];
@@ -696,6 +717,16 @@ module tjs_core_3t_wb #(
         end
     endtask
 
+    task put_byte; // Write one byte of the output stream
+        input [6:0] idx;
+        input [7:0] v;
+        begin
+            ub_we_r <= 1'b1;
+            ub_wa_r <= idx;
+            ub_wd_r <= v;
+        end
+    endtask
+
     task push_int; // Write the BCT integer v (|v| <= 265720) to cell idx and finish the instruction
         input [7:0]         idx;
         input signed [19:0] v;
@@ -783,6 +814,7 @@ module tjs_core_3t_wb #(
             se_w_r            <= 7'd0;  se_tsh_r <= 2'd0; se_prime_r <= 1'b0; se_prev_r <= 6'd0;
             se_a_byte_r       <= 8'd0;  se_b_byte_r <= 8'd0; se_a_ok_r <= 1'b0; se_b_ok_r <= 1'b0;
             se_last_r         <= 7'd0;  se_top_r <= 6'd0; se_sgn_r <= 2'd0;
+            ub_we_r           <= 1'b0;  ub_wa_r <= 7'd0; ub_wd_r <= 8'd0;
             ur_we_r           <= 1'b0;  ur_wa_r <= 4'd0; ur_wd_r <= 160'd0; pack_ni0_r <= 1'b0;
             ib_start_r        <= 1'b0;  ib_v_r <= 20'sd0; ib_idx_r <= 8'd0;
             bn_start_r        <= 1'b0;  bn_op_r <= 4'd0; bn_a_r <= 160'sd0; bn_b_r <= 160'sd0; bn_trib_r <= 6'd0;
@@ -813,6 +845,7 @@ module tjs_core_3t_wb #(
             bn_start_r  <= 1'b0;
             ib_start_r  <= 1'b0;
             ur_we_r     <= 1'b0;
+            ub_we_r     <= 1'b0;
             if (sw_rst_i) rst_pend_r <= 1'b1;
 
             if (dbg_step_pulse_i) step_arm_r <= 1'b1;
@@ -954,7 +987,7 @@ module tjs_core_3t_wb #(
                     end else if (wb_ack_i || wb_err_i) begin
                         wb_cyc_o <= 1'b0; wb_stb_o <= 1'b0;
                         pc_r     <= pc_r + 32'd1;
-                        ugr_buf[strm_len_r] <= wb_rd_byte_pc;
+                        put_byte(strm_len_r, wb_rd_byte_pc);
                         strm_len_r          <= strm_len_r + 7'd1;
 
                         if (lits_comp_r == 2'd0 && bct_byte_sgn != 2'b00) lits_sgn_r <= bct_byte_sgn;
@@ -1363,7 +1396,7 @@ module tjs_core_3t_wb #(
                             se_j_r <= se_j_r + 10'd1;
                             if (se_a_w[7:6] != 2'b01) begin push_int(ds_idx_sp, {10'd0, se_tlen_w}); sp_r <= sp_r + 8'd1; end
                         end else if (!se_prime_r) begin
-                            ugr_buf[se_j_r[6:0]] <= {2'b01, se_out_w};
+                            put_byte(se_j_r[6:0], {2'b01, se_out_w});
                             if (se_out_w != 6'd0) begin
                                 se_last_r <= se_j_r[6:0]; se_top_r <= se_out_w; se_sgn_r <= se_out_sgn_w;
                             end
@@ -1380,7 +1413,7 @@ module tjs_core_3t_wb #(
 
                 S_STREAM_FIN: begin
                     // The top non-zero byte ends the integer; rounding cannot shorten an integer (POL 0 / +1)
-                    ugr_buf[se_last_r] <= {2'b00, se_top_r};
+                    put_byte(se_last_r, {2'b00, se_top_r});
                     strm_len_r         <= se_last_r + 7'd1;
                     pack_flags_r       <= DESC_INT | DESC_REAL;
                     pack_sgn_r         <= {6'd0, se_sgn_r};
@@ -1648,14 +1681,14 @@ module tjs_core_3t_wb #(
                             raise_trap(4'd2); // TRAP_DIGIT_LIMIT!
                         end else if (bn_res_w != 160'sd0) begin
                             // More bytes in this component -> emit with TAG_CONT (01)
-                            ugr_buf[strm_len_r] <= {2'b01, bn_trib_out_w};
+                            put_byte(strm_len_r, {2'b01, bn_trib_out_w});
                             strm_len_r          <= strm_len_r + 7'd1;
                             comp_blen_r         <= comp_blen_r + 8'd1;
                             enc_cur_r           <= bn_res_w;
                             st_r                <= S_PACK_PREP;
                         end else begin
                             // Final byte of this component -> TAG_NEXT (10) or TAG_END (00)
-                            ugr_buf[strm_len_r] <= {(comp_idx_r < enc_end_comp_r ? 2'b10 : 2'b00), bn_trib_out_w};
+                            put_byte(strm_len_r, {(comp_idx_r < enc_end_comp_r ? 2'b10 : 2'b00), bn_trib_out_w});
                             strm_len_r          <= strm_len_r + 7'd1;
                             pack_tlen_r[comp_idx_r] <= ({comp_blen_r[5:0], 1'b0} + {1'b0, comp_blen_r[5:0]}) + {5'd0, tribble_msb(bn_trib_out_w)};
                             if (comp_idx_r < enc_end_comp_r) begin
@@ -1679,16 +1712,16 @@ module tjs_core_3t_wb #(
                     end
                 end
 
-                S_PACK_COMMIT: begin
+                S_PACK_COMMIT: if (!ub_we_r) begin // The last byte is stored
                     if (vheap_from_lits_r && sp_r[4:0] == 5'd31) begin
                         raise_trap(4'd3); // LIT.S on a full D-Stack (results of other instructions popped first)
                     end else if (strm_len_r <= 7'd4) begin
                         // Fast Inline Descriptor (0 Wishbone cycles!)
                         dstack[ds_idx_sp] <= mk_inl_desc(
-                            {(strm_len_r >= 7'd4 ? ugr_buf[3] : 8'd0),
-                             (strm_len_r >= 7'd3 ? ugr_buf[2] : 8'd0),
-                             (strm_len_r >= 7'd2 ? ugr_buf[1] : 8'd0),
-                             ugr_buf[0]},
+                            {(strm_len_r >= 7'd4 ? ub_lo_r[31:24] : 8'd0),
+                             (strm_len_r >= 7'd3 ? ub_lo_r[23:16] : 8'd0),
+                             (strm_len_r >= 7'd2 ? ub_lo_r[15:8] : 8'd0),
+                             ub_lo_r[7:0]},
                             {9'd0, strm_len_r}, pack_sgn_r, (pack_flags_r | DESC_INLINE)
                         );
                         sp_r <= sp_r + 8'd1;
@@ -1712,7 +1745,7 @@ module tjs_core_3t_wb #(
                 S_VHEAP_WR: begin
                     if (!wb_cyc_o) begin
                         wb_adr_o <= {vheap_cur_adr[31:2], 2'b00};
-                        wb_dat_o <= {4{ugr_buf[vheap_widx_r]}};
+                        wb_dat_o <= {4{ub_q_r}};
                         wb_sel_o <= 4'b0001 << vheap_cur_adr[1:0];
                         wb_we_o  <= 1'b1;
                         wb_cyc_o <= 1'b1;

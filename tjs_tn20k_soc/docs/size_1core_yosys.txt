@@ -5,9 +5,9 @@
 # ports), tjs_bignum_160 and the microcode ROM as black boxes, no FSM extraction, "abc -lut 4" instead of abc9.
 # The same "abc -lut 4" gives 8339 + 3257 = 11596 for tjs_bignum_160.
 block                  LUT1-4    ALU  LUT+ALU    FF  memory / DSP
-core control            13429   2009    15438  3040  7 MULT18X18, 4 MULT9X9, 80 RAM16SDP4 (stacks: 49152 bit, not mapped)
+core control            12033   2009    14042  2089  7 MULT18X18, 4 MULT9X9, 80 RAM16SDP4, 1 DPX9B (stacks: 49152 bit, not mapped)
 tjs_bignum_160           7712   3095    10807  1492  1 MULT18X18
-tjs_wb_dmal_8ch          7084    181     7265  1912
+tjs_wb_dmal_8ch          1579    192     1771   407  1 SDPX9B
 tjs_wb_mculink            296     84      380   200  2 DPX9B
 tjs_wb_uart (1024 B)      286    106      392   229  2 DPX9B
 tjs_wb_intc              1211    108     1319   228
@@ -23,6 +23,7 @@ tjs_wb_sram (32 KB)        10      0       10     1  16 SP
 tjs_ucode_rom_dp            0      0        0     0  2 DPX9B
 # Before 2026-12-23: tjs_wb_dmal_16ch 13485 + 202 = 13687 (FF 3514), tjs_wb_smp_ipc with mailboxes 2972 + 142 = 3114 (FF 2428)
 # yosys does not know syn_ramstyle = "distributed_ram" (the Gowin spelling): it was replaced by "distributed" in the measured copies.
+# Before the BSRAM for the DMA-L contexts and ugr_buf (same day): dmal_8ch 7084 + 181 = 7265 (FF 1912), core control 13429 + 2009 = 15438 (FF 3040).
 # Before tjs_fifo and the ureg memories (same day): core control 17676 + 2165 = 19841 (FF 5434), mculink 4307 + 84 = 4391 (FF 119,
 # 512 RAM16SDP4), uart 1024 B 1610 + 106 = 1716 (FF 151, 256 RAM16SDP4), uart 64 B 251 + 82 = 333 (FF 135).
 # Before tjs_int_bct (same day): core control 46880 + 33519 = 80399, FF 5355, 27 MULT18X18, 4 MULT9X9.

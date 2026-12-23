@@ -1,8 +1,9 @@
 // =============================================================================
-// tjs_wb_dmal_8ch.v — DMA-L 8-Channel Wishbone B4 Engine (SSRAM Context)
+// tjs_wb_dmal_8ch.v — DMA-L 8-Channel Wishbone B4 Engine (BSRAM Context)
 // Base Address: 0x4000_2000 (Peripheral Slot P2)
 // Features:
-//   - 8 channels (contexts: 6 tables x 8 x 32 bits). 0x200..0xFFF and the mask bits of channels 8..15 read 0
+//   - 8 channels. Contexts: one 64 x 32-bit memory, one write and one read port, so a channel is loaded in
+//     6 clocks and saved in 4. The slave waits while the engine needs the same port. 0x200..0xFFF and the mask bits of channels 8..15 read 0
 //   - 8/16/32-bit transfers, INC/FIXED addressing, Ring Wrap (2^N bytes)
 //   - 9-source DREQ pacing (0=always, 1..8=MCULINK/UART0/UART1/QSPI)
 //   - CHAIN_TO hardware channel chaining (ping-pong without CPU IRQ); its own number or 8..15 = no chain
@@ -17,7 +18,7 @@ module tjs_wb_dmal_8ch (
     input  wire        clk,
     input  wire        rst_n,
 
-    // Wishbone Slave (Register & SSRAM Context Configuration)
+    // Wishbone Slave (Registers & Channel Contexts)
     input  wire [11:0] wbs_adr_i,
     input  wire [31:0] wbs_dat_i,
     output reg  [31:0] wbs_dat_o,
@@ -44,13 +45,10 @@ module tjs_wb_dmal_8ch (
     output wire [7:0]  irq_ch_done_o,
     output wire        irq_err_o
 );
-    // ---- SSRAM Channel Context Tables (8 entries x 32-bit each) ----
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_src  [0:7];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_dst  [0:7];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_cnt  [0:7];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_ctrl [0:7];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_next [0:7];
-    (* syn_ramstyle = "distributed_ram" *) reg [31:0] ctx_act  [0:7];
+    // ---- Channel Contexts: word {channel, register} ----
+    localparam [2:0] R_SRC = 3'd0, R_DST = 3'd1, R_CNT = 3'd2, R_CTRL = 3'd3, R_NEXT = 3'd4, R_ACT = 3'd5;
+    (* syn_ramstyle = "block_ram" *) reg [31:0] ctx [0:63];
+    reg [31:0] ctx_q_r;           // Word of the address of the clock before
 
     // Fast status bitmaps in FFs (for zero-cycle scheduling & IRQ generation)
     reg        global_en_r;
@@ -71,14 +69,20 @@ module tjs_wb_dmal_8ch (
     localparam ST_WR_REQ   = 4'd3;
     localparam ST_SAVE_CTX = 4'd4;
     localparam ST_SG_FETCH = 4'd5;
+    localparam ST_DONE     = 4'd6; // ctx_q_r = NEXT: fetch the next descriptor or complete
 
     reg [3:0]  fsm_r;
     reg [2:0]  cur_ch_r;
     reg [2:0]  rr_ptr_r;
     reg [7:0]  burst_rem_r;
     reg [2:0]  sg_idx_r;
+    reg [2:0]  seq_r;             // Step of ST_LOAD_CTX and ST_SAVE_CTX
+    reg        s_clr_r;           // Slave: CTRL is written, ACT = 0 follows
+    reg        s_rd_r;            // Slave: ctx_q_r holds the word to read
 
-    reg [31:0] cur_src_r, cur_dst_r, cur_cnt_r, cur_ctrl_r, cur_next_r, cur_act_r;
+    reg [31:0] cur_src_r, cur_dst_r, cur_cnt_r, cur_ctrl_r;
+    reg [1:0]  cur_tag_r;         // ACT[31:30]: ended by TAG_ERR, by TAG_END
+    reg [15:0] cur_act_r;         // ACT[15:0]: bytes moved. ACT[29:16] is always 0
     reg [31:0] xfer_data_r;
     reg        ch_done_flag_r;
     reg        ch_err_flag_r;
@@ -182,6 +186,47 @@ module tjs_wb_dmal_8ch (
     wire [2:0] cfg_ch  = wbs_adr_i[7:5]; // 0x100..0x1FC -> ch 0..7
     wire [2:0] cfg_reg = wbs_adr_i[4:2];
 
+    // ---- Context memory ports. The engine goes first ----
+    wire s_wr_w     = wbs_req & is_ch_win &  wbs_we_i;
+    wire s_rd_w     = wbs_req & is_ch_win & ~wbs_we_i;
+    wire eng_we_w   = (fsm_r == ST_SAVE_CTX) | ((fsm_r == ST_SG_FETCH) & wbm_ack_i & ~wbm_err_i);
+    wire eng_re_w   = (fsm_r == ST_LOAD_CTX) | (fsm_r == ST_SAVE_CTX);
+    wire s_we_w     = s_wr_w & ~eng_we_w;
+    wire s_ctrl_w   = s_we_w & (cfg_reg == R_CTRL) & ~s_clr_r;      // First of the two writes for CTRL
+    wire s_wr_end_w = s_we_w & ~s_ctrl_w;
+
+    reg [2:0]  eng_wreg, eng_rreg;
+    reg [31:0] eng_wd;
+    always @(*) begin
+        if (fsm_r == ST_SG_FETCH) begin
+            eng_wreg = sg_idx_r;      // SRC, DST, CNT, CTRL, NEXT
+            eng_wd   = wbm_dat_i;
+        end else begin
+            case (seq_r[1:0])
+                2'd0:    begin eng_wreg = R_SRC; eng_wd = cur_src_r; end
+                2'd1:    begin eng_wreg = R_DST; eng_wd = cur_dst_r; end
+                2'd2:    begin eng_wreg = R_CNT; eng_wd = cur_cnt_r; end
+                default: begin eng_wreg = R_ACT; eng_wd = {cur_tag_r, 14'd0, cur_act_r}; end
+            endcase
+        end
+        if (fsm_r == ST_SAVE_CTX) eng_rreg = R_NEXT;
+        else case (seq_r)
+            3'd0:    eng_rreg = R_CTRL;
+            3'd1:    eng_rreg = R_SRC;
+            3'd2:    eng_rreg = R_CNT;
+            3'd3:    eng_rreg = R_DST;
+            default: eng_rreg = R_ACT;
+        endcase
+    end
+    wire        ctx_we_w = eng_we_w | (s_we_w & (cfg_reg <= R_NEXT));
+    wire [5:0]  ctx_wa_w = eng_we_w ? {cur_ch_r, eng_wreg} : {cfg_ch, s_clr_r ? R_ACT : cfg_reg};
+    wire [31:0] ctx_wd_w = eng_we_w ? eng_wd : s_clr_r ? 32'd0 : wbs_dat_i;
+    wire [5:0]  ctx_ra_w = eng_re_w ? {cur_ch_r, eng_rreg} : {cfg_ch, cfg_reg};
+    always @(posedge clk) begin
+        if (ctx_we_w) ctx[ctx_wa_w] <= ctx_wd_w;
+        ctx_q_r <= ctx[ctx_ra_w];
+    end
+
     integer k;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -205,13 +250,16 @@ module tjs_wb_dmal_8ch (
             burst_rem_r    <= 8'd0;
             sg_idx_r       <= 3'd0;
             cur_src_r      <= 32'd0; cur_dst_r <= 32'd0; cur_cnt_r <= 32'd0;
-            cur_ctrl_r     <= 32'd0; cur_next_r <= 32'd0; cur_act_r <= 32'd0;
+            cur_ctrl_r     <= 32'd0; cur_tag_r <= 2'd0; cur_act_r <= 16'd0;
+            seq_r          <= 3'd0;  s_clr_r <= 1'b0; s_rd_r <= 1'b0;
             xfer_data_r    <= 32'd0;
             ch_done_flag_r <= 1'b0;
             ch_err_flag_r  <= 1'b0;
             for (k = 0; k < 8; k = k + 1) ch_dreq_map[k] <= 4'd0;
         end else begin
-            wbs_ack_o <= wbs_req;
+            wbs_ack_o <= wbs_req & (~is_ch_win | s_wr_end_w | s_rd_r);
+            s_clr_r   <= wbs_req & (s_clr_r ? eng_we_w : s_ctrl_w);
+            s_rd_r    <= s_rd_w & ~s_rd_r & ~eng_re_w;
 
             // ---- 1. Slave Register Access ----
             if (wbs_req) begin
@@ -240,33 +288,12 @@ module tjs_wb_dmal_8ch (
                     end
                 end else if (is_ch_win) begin
                     // Per-channel context window (0x100 + ch * 0x20)
-                    if (wbs_we_i) begin
-                        case (cfg_reg)
-                            3'd0: ctx_src [cfg_ch] <= wbs_dat_i;
-                            3'd1: ctx_dst [cfg_ch] <= wbs_dat_i;
-                            3'd2: ctx_cnt [cfg_ch] <= wbs_dat_i;
-                            3'd3: begin
-                                ctx_ctrl[cfg_ch]    <= wbs_dat_i;
-                                ch_dreq_map[cfg_ch] <= wbs_dat_i[8:5];
-                                ctx_act[cfg_ch]     <= 32'd0;
-                                if (wbs_dat_i[0]) ch_active_r[cfg_ch] <= 1'b1;
-                                else              ch_active_r[cfg_ch] <= 1'b0;
-                                if (wbs_dat_i[20]) irq_en_r[cfg_ch]   <= 1'b1;
-                            end
-                            3'd4: ctx_next[cfg_ch] <= wbs_dat_i;
-                            default: ;
-                        endcase
-                    end else begin
-                        case (cfg_reg)
-                            3'd0: wbs_dat_o <= ctx_src [cfg_ch];
-                            3'd1: wbs_dat_o <= ctx_dst [cfg_ch];
-                            3'd2: wbs_dat_o <= ctx_cnt [cfg_ch];
-                            3'd3: wbs_dat_o <= ctx_ctrl[cfg_ch];
-                            3'd4: wbs_dat_o <= ctx_next[cfg_ch];
-                            3'd5: wbs_dat_o <= ctx_act [cfg_ch];
-                            default: wbs_dat_o <= 32'd0;
-                        endcase
+                    if (s_ctrl_w) begin
+                        ch_dreq_map[cfg_ch] <= wbs_dat_i[8:5];
+                        ch_active_r[cfg_ch] <= wbs_dat_i[0];
+                        if (wbs_dat_i[20]) irq_en_r[cfg_ch] <= 1'b1;
                     end
+                    if (s_rd_r) wbs_dat_o <= (cfg_reg <= R_ACT) ? ctx_q_r : 32'd0;
                 end else if (!wbs_we_i) begin
                     wbs_dat_o <= 32'd0;
                 end
@@ -283,30 +310,39 @@ module tjs_wb_dmal_8ch (
                         burst_rem_r    <= (max_burst_r == 8'd0) ? 8'd1 : max_burst_r;
                         ch_done_flag_r <= 1'b0;
                         ch_err_flag_r  <= 1'b0;
+                        seq_r          <= 3'd0;
                         fsm_r          <= ST_LOAD_CTX;
                     end
                 end
 
                 ST_LOAD_CTX: begin
-                    cur_src_r  <= ctx_src [cur_ch_r];
-                    cur_dst_r  <= ctx_dst [cur_ch_r];
-                    cur_cnt_r  <= ctx_cnt [cur_ch_r];
-                    cur_ctrl_r <= ctx_ctrl[cur_ch_r];
-                    cur_next_r <= ctx_next[cur_ch_r];
-                    cur_act_r  <= ctx_act [cur_ch_r];
-                    if (ctx_cnt[cur_ch_r] == 32'd0) begin
-                        // Zero count: immediately check SG or finish
-                        ch_done_flag_r <= 1'b1;
-                        fsm_r          <= ST_SAVE_CTX;
-                    end else begin
-                        // Issue first Wishbone Read
-                        wbm_adr_o <= {ctx_src[cur_ch_r][31:2], 2'b00};
-                        wbm_sel_o <= make_wb_sel(ctx_ctrl[cur_ch_r][2:1], ctx_src[cur_ch_r][1:0]);
-                        wbm_we_o  <= 1'b0;
-                        wbm_cyc_o <= 1'b1;
-                        wbm_stb_o <= 1'b1;
-                        fsm_r     <= ST_RD_REQ;
-                    end
+                    // Each word arrives one step after its address
+                    seq_r <= seq_r + 3'd1;
+                    case (seq_r)
+                        3'd1: cur_ctrl_r <= ctx_q_r;
+                        3'd2: cur_src_r  <= ctx_q_r;
+                        3'd3: cur_cnt_r  <= ctx_q_r;
+                        3'd4: cur_dst_r  <= ctx_q_r;
+                        3'd5: begin
+                            cur_tag_r <= ctx_q_r[31:30];
+                            cur_act_r <= ctx_q_r[15:0];
+                            seq_r     <= 3'd0;
+                            if (cur_cnt_r == 32'd0) begin
+                                // Zero count: immediately check SG or finish
+                                ch_done_flag_r <= 1'b1;
+                                fsm_r          <= ST_SAVE_CTX;
+                            end else begin
+                                // Issue first Wishbone Read
+                                wbm_adr_o <= {cur_src_r[31:2], 2'b00};
+                                wbm_sel_o <= make_wb_sel(c_size, cur_src_r[1:0]);
+                                wbm_we_o  <= 1'b0;
+                                wbm_cyc_o <= 1'b1;
+                                wbm_stb_o <= 1'b1;
+                                fsm_r     <= ST_RD_REQ;
+                            end
+                        end
+                        default: ;
+                    endcase
                 end
 
                 ST_RD_REQ: begin
@@ -328,11 +364,11 @@ module tjs_wb_dmal_8ch (
 
                         // BCT tag sniff (TAG_END or TAG_ERR)
                         if (bct_is_err) begin
-                            cur_act_r[31]  <= 1'b1;
+                            cur_tag_r[1]   <= 1'b1;
                             ch_err_flag_r  <= 1'b1;
                             ch_done_flag_r <= 1'b1;
                         end else if (bct_is_end) begin
-                            cur_act_r[30]  <= 1'b1;
+                            cur_tag_r[0]   <= 1'b1;
                             ch_done_flag_r <= 1'b1;
                         end
 
@@ -360,7 +396,7 @@ module tjs_wb_dmal_8ch (
                         cur_src_r       <= next_addr_fn(cur_src_r, step_bytes, c_src_inc, !c_ring_dst, c_ring_sz);
                         cur_dst_r       <= next_addr_fn(cur_dst_r, step_bytes, c_dst_inc,  c_ring_dst, c_ring_sz);
                         cur_cnt_r       <= cur_cnt_r - 32'd1;
-                        cur_act_r[15:0] <= cur_act_r[15:0] + {13'd0, step_bytes};
+                        cur_act_r       <= cur_act_r + {13'd0, step_bytes};
                         burst_rem_r     <= burst_rem_r - 8'd1;
 
                         if (ch_done_flag_r || (cur_cnt_r == 32'd1)) begin
@@ -383,33 +419,35 @@ module tjs_wb_dmal_8ch (
                 end
 
                 ST_SAVE_CTX: begin
-                    ctx_src[cur_ch_r] <= cur_src_r;
-                    ctx_dst[cur_ch_r] <= cur_dst_r;
-                    ctx_cnt[cur_ch_r] <= cur_cnt_r;
-                    ctx_act[cur_ch_r] <= cur_act_r;
-
-                    if (ch_err_flag_r) begin
-                        err_stat_r[cur_ch_r]  <= 1'b1;
-                        ch_active_r[cur_ch_r] <= 1'b0;
-                        fsm_r                 <= ST_IDLE;
-                    end else if (ch_done_flag_r) begin
-                        // Check Scatter-Gather linked descriptor fetch before completing!
-                        if (c_sg_en && (cur_next_r != 32'd0)) begin
-                            sg_idx_r  <= 3'd0;
-                            wbm_adr_o <= {cur_next_r[31:2], 2'b00};
-                            wbm_sel_o <= 4'hF;
-                            wbm_we_o  <= 1'b0;
-                            wbm_cyc_o <= 1'b1;
-                            wbm_stb_o <= 1'b1;
-                            fsm_r     <= ST_SG_FETCH;
-                        end else begin
+                    // SRC, DST, CNT, ACT
+                    seq_r <= seq_r + 3'd1;
+                    if (seq_r == 3'd3) begin
+                        seq_r <= 3'd0;
+                        if (ch_err_flag_r) begin
+                            err_stat_r[cur_ch_r]  <= 1'b1;
                             ch_active_r[cur_ch_r] <= 1'b0;
-                            if (c_irq_en) irq_stat_r[cur_ch_r] <= 1'b1;
-                            if (!c_chain[3] && c_chain[2:0] != cur_ch_r) ch_active_r[c_chain[2:0]] <= 1'b1; // CHAIN_TO trigger!
-                            fsm_r <= ST_IDLE;
+                            fsm_r                 <= ST_IDLE;
+                        end else begin
+                            // Not done: paused mid-transfer, return to scheduler
+                            fsm_r <= ch_done_flag_r ? ST_DONE : ST_IDLE;
                         end
+                    end
+                end
+
+                ST_DONE: begin
+                    // Check Scatter-Gather linked descriptor fetch before completing!
+                    if (c_sg_en && (ctx_q_r != 32'd0)) begin
+                        sg_idx_r  <= 3'd0;
+                        wbm_adr_o <= {ctx_q_r[31:2], 2'b00};
+                        wbm_sel_o <= 4'hF;
+                        wbm_we_o  <= 1'b0;
+                        wbm_cyc_o <= 1'b1;
+                        wbm_stb_o <= 1'b1;
+                        fsm_r     <= ST_SG_FETCH;
                     end else begin
-                        // Paused mid-transfer; return to scheduler
+                        ch_active_r[cur_ch_r] <= 1'b0;
+                        if (c_irq_en) irq_stat_r[cur_ch_r] <= 1'b1;
+                        if (!c_chain[3] && c_chain[2:0] != cur_ch_r) ch_active_r[c_chain[2:0]] <= 1'b1; // CHAIN_TO trigger!
                         fsm_r <= ST_IDLE;
                     end
                 end
@@ -423,17 +461,8 @@ module tjs_wb_dmal_8ch (
                         ch_active_r[cur_ch_r] <= 1'b0;
                         fsm_r                 <= ST_IDLE;
                     end else if (wbm_ack_i) begin
-                        case (sg_idx_r)
-                            3'd0: ctx_src [cur_ch_r] <= wbm_dat_i;
-                            3'd1: ctx_dst [cur_ch_r] <= wbm_dat_i;
-                            3'd2: ctx_cnt [cur_ch_r] <= wbm_dat_i;
-                            3'd3: begin
-                                ctx_ctrl[cur_ch_r]    <= wbm_dat_i;
-                                ch_dreq_map[cur_ch_r] <= wbm_dat_i[8:5];
-                            end
-                            3'd4: ctx_next[cur_ch_r] <= wbm_dat_i;
-                            default: ;
-                        endcase
+                        // The word goes to the context memory (eng_we_w)
+                        if (sg_idx_r == R_CTRL) ch_dreq_map[cur_ch_r] <= wbm_dat_i[8:5];
 
                         if (sg_idx_r == 3'd4) begin
                             wbm_cyc_o <= 1'b0;
