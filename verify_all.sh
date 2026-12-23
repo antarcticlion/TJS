@@ -77,6 +77,10 @@ echo "=== [4/8] Tang Nano 20K Firmware Builders (BootROM, Demo, TJSBEATOS, tjssh
 
 echo "=== [5/8] Fast C99 Tang Nano 20K SoC Emulator (tn20k_sim: 5 Cold-Boot Tests) ==="
 (cd "$ROOT/tjs_tn20k_soc" && \
+  python3 tools/tjs_ucode_table.py --check && \
+  gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I../tjs_sgx/src -I../tjs_rp2350_mculink/include \
+      sim/test_tn20k_sim.c ../tjs_sgx/src/tjs_bct.c ../tjs_sgx/src/tjs_ugr.c ../tjs_rp2350_mculink/src/tjs_mculink_proto.c -o "$TMPB/test_tn20k_sim" && \
+  "$TMPB/test_tn20k_sim" && \
   gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I../tjs_sgx/src -I../tjs_rp2350_mculink/include \
       sim/tn20k_sim.c ../tjs_sgx/src/tjs_bct.c ../tjs_sgx/src/tjs_ugr.c ../tjs_rp2350_mculink/src/tjs_mculink_proto.c -o "$TMPB/tjs_tn20k_sim" && \
   "$TMPB/tjs_tn20k_sim" --qspi-tjs firmware/tjsbeatos_tn20k_demo/boot_demo.tjs > "$TMPB/s1.txt" && grep -q "IPC OK! 1-CORE PASS" "$TMPB/s1.txt" && \

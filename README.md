@@ -41,7 +41,8 @@ cd TJS
 
 # 対話型シェル tjssh を PC 上の実機エミュレータで直接操作する:
 cd tjs_tn20k_soc
-/tmp/tjs_tn20k_sim --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -i
+/tmp/tjs_tn20k_sim --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -i               # 制限なし
+/tmp/tjs_tn20k_sim --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -i --speed real  # 54 MHz の実機と同じ速さ
 ```
 
 ---

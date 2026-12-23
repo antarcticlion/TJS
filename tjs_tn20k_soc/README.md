@@ -100,5 +100,18 @@ python3 tools/tjs_uart_boot.py --port /dev/ttyUSB1 --file firmware/tjsbeatos_tn2
 # 7. 高速 C99 実機エミュレータ (tn20k_sim) のビルド＆対話型シェル (tjssh) 実行
 gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I../tjs_sgx/src -I../tjs_rp2350_mculink/include \
     sim/tn20k_sim.c ../tjs_sgx/src/tjs_bct.c ../tjs_sgx/src/tjs_ugr.c ../tjs_rp2350_mculink/src/tjs_mculink_proto.c -o tn20k_sim
-./tn20k_sim --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -i
+./tn20k_sim --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -i                        # 制限なし（既定）
+./tn20k_sim --qspi-tjs firmware/tjssh_tn20k/tjssh_tn20k.tjs -i --speed real --clocks  # 54 MHz の実機と同じ速さ
 ```
+
+#### エミュレータの時間
+
+- `--speed max`（既定）は PC の速さのまま動かします。`--speed real` は、54,000,000 クロックが1秒になるように待ちを入れます。PC が追いつかないときは、遅れをためずにそこから合わせ直します。`--clocks` は、終了時に命令数、クロック数、実時間、実機に対する倍率を表示します。
+- どちらの速さでも、プログラムから見える時間（`MTIME`、Beat、UART）は同じ 54 MHz のクロックで進みます。ただし、`-i` で `--speed max` のときは、キー入力を待つ間クロックが止まります。
+- 1命令のクロック数は RTL に合わせています。命令の取り込み、マイクロコード、V-Heap の読み書き、接続先ごとのバスの待ち（SRAM と周辺回路 3、SDRAM 7、QSPI 132）、DMA-L とのバスの取り合いを数えます。
+- マイクロコードの表 `sim/tn20k_ucode_rom.h` は `tools/tjs_ucode_table.py` が RTL から作ります。RTL のマイクロコードを変えたら作り直してください（`verify_all.sh` が一致を確かめます）。
+- UART0 は1文字に10ビット分の時間がかかり、送信 FIFO（1,024バイト）が満杯のときに書いた文字は失われます。
+- RTL との差（`シミュレーション`、2026-12-24）：
+  - 適合試験の1,775プログラムのうち1,737本で、合計クロックが一致。残る38本は、BCT でない値や V-Heap の不足などを検出してトラップする経路です。
+  - `TJSBEATOS` の起動から停止まで：RTL 813,240、エミュレータ 812,666（−0.07%）。MCULINK の相手が返すデータは、RTL の試験台と同じ16バイトにそろえて比べました。
+- 時間に入れていないもの：SDRAM のリフレッシュと電源投入後の約200 µs の初期化、MCULINK の転送時間。DMA-L の Scatter-Gather、折り返し（リング）、割り込みは動作自体を模擬していません。RP2350B 側の応答時間は【未測定】です。
