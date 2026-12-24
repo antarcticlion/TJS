@@ -88,6 +88,43 @@ static void emit_pow2(Compiler *cc, int n) {
     emit_ugr_lit(cc, &u);
 }
 
+/* The integer whose BCT bytes, as LIT.S puts them into the descriptor, are the bits of k */
+static bool word_as_bct(uint32_t k, int64_t *iv) {
+    uint8_t b[4];
+    size_t n = k < 0x100u ? 1u : k < 0x10000u ? 2u : k < 0x1000000u ? 3u : 4u;
+    TjsStreamReader sr;
+    TjsUgr u;
+    for (size_t i = 0; i < 4u; i++) {
+        b[i] = (uint8_t)(k >> (8u * i));
+        if (i < n && (b[i] & TJS_TAG_MASK) != (i + 1u < n ? TJS_TAG_CONT : TJS_TAG_END)) return false;
+    }
+    tjs_sr_init(&sr, b, n, 0);
+    return tjs_ugr_decode_stream(&sr, &u, 0) == TJS_OK && tjs_ugr_is_int(&u) && tjs_int_to_i64(&u.nr, iv);
+}
+
+/* ADD, SUB, AND, ... on words: they take the 32 bits of an operand of any kind. A constant as an integer in LIT.S is
+ * shorter than in LIT.W32, for example 8 (LIT.S -3) with 2 bytes in place of 6. */
+static void emit_word_op(Compiler *cc, const char *op) {
+    static const char lit[] = "    LIT.W32 ";
+    size_t at = cc->out_len > 0 ? cc->out_len - 1u : 0;
+    while (at > 0 && cc->out[at - 1u] != '\n') at--;
+    if (strncmp(cc->out + at, lit, sizeof(lit) - 1u) == 0) {
+        char *end;
+        uint32_t k = (uint32_t)strtoll(cc->out + at + sizeof(lit) - 1u, &end, 0);
+        int64_t iv;
+        bool number = *end == '\n';
+        if (number && strcmp(op, "ADD") == 0 && word_as_bct(0u - k, &iv)) {
+            op = "SUB";
+            k = 0u - k;
+        }
+        if (number && word_as_bct(k, &iv)) {
+            cc->out_len = at;
+            emit_int_const(cc, iv);
+        }
+    }
+    emit(cc, "    W32.%s\n", op);
+}
+
 /* ---- Conversions between types ----
  * Pointers and w32 are raw 32-bit words, all other values are BCT. A value of a fixed-width type is always in its range. */
 
@@ -101,7 +138,10 @@ static void to_word(Compiler *cc) {
 
 static void sign_extend_word(Compiler *cc, int bits) {
     unsigned half = 1u << (bits - 1);
-    emit(cc, "    LIT.W32 0x%X\n    W32.XOR\n    LIT.W32 0x%X\n    W32.SUB\n", half, half);
+    emit(cc, "    LIT.W32 0x%X\n", half);
+    emit_word_op(cc, "XOR");
+    emit(cc, "    LIT.W32 0x%X\n", half);
+    emit_word_op(cc, "SUB");
 }
 
 /* BCT integer -> the range of ty. small: |value| < 2^63, which W32.FROM.BCT needs. */
@@ -185,7 +225,9 @@ static const VarSym *resolve_var(Compiler *cc, int sym_idx) {
 }
 
 static void emit_add_word(Compiler *cc, int off) {
-    if (off != 0) emit(cc, "    LIT.W32 %d\n    W32.ADD\n", off);
+    if (off == 0) return;
+    emit(cc, "    LIT.W32 %d\n", off);
+    emit_word_op(cc, "ADD");
 }
 
 /* An lvalue at a fixed distance from a label, or from the top of the dynamic frames (dyn) */
@@ -196,8 +238,9 @@ typedef struct {
 } Place;
 
 static void emit_place(Compiler *cc, const Place *p, int more) {
-    if (p->dyn) emit(cc, "    LIT.W32 __ftop\n    LOAD.D\n    LIT.W32 %d\n    W32.ADD\n", p->off + more);
-    else        emit(cc, "    LIT.W32 %s%+d\n", p->label, p->off + more);
+    if (!p->dyn) { emit(cc, "    LIT.W32 %s%+d\n", p->label, p->off + more); return; }
+    emit(cc, "    LIT.W32 __ftop\n    LOAD.D\n    LIT.W32 %d\n", p->off + more);
+    emit_word_op(cc, "ADD");
 }
 
 static void var_place(const Compiler *cc, const VarSym *v, Place *p) {
@@ -347,9 +390,9 @@ static void emit_binop(Compiler *cc, TokKind op, CType ty, int a, int b, int lin
     bool small = is_small(cc, a) && is_small(cc, b), fits = in_range(cc, a, ty) && in_range(cc, b, ty);
     int  bits = ctype_is_fixed(ty) ? ctype_bit_width(ty) : 0;
     if (ty.base == TY_W32) {
-        const char *w = op == TK_PLUS ? "W32.ADD" : op == TK_MINUS ? "W32.SUB" : op == TK_AMP ? "W32.AND" : op == TK_PIPE ? "W32.OR"
-                      : op == TK_CARET ? "W32.XOR" : op == TK_SHL ? "W32.SHL" : op == TK_SHR ? "W32.SHR" : NULL;
-        if (w) { emit(cc, "    %s\n", w); return; }
+        const char *w = op == TK_PLUS ? "ADD" : op == TK_MINUS ? "SUB" : op == TK_AMP ? "AND" : op == TK_PIPE ? "OR"
+                      : op == TK_CARET ? "XOR" : op == TK_SHL ? "SHL" : op == TK_SHR ? "SHR" : NULL;
+        if (w) { emit_word_op(cc, w); return; }
         emit(cc, "    BCT.FROM.W32\n    SWAP\n    BCT.FROM.W32\n    SWAP\n    %s\n",
              op == TK_STAR ? "MUL" : op == TK_SLASH ? "IDIV" : "IREM");
         emit(cc, "    W32.FROM.BCT\n");
@@ -396,7 +439,9 @@ static void gen_rhs_op(Compiler *cc, TokKind op, CType ty, int lhs, int rhs, int
         if (op == TK_AMP && k >= 0 && k <= INT32_MAX && bits <= 32) {
             if (bits == 0 && !is_small(cc, lhs)) { emit_pow2(cc, 32); emit(cc, "    IREM\n"); }
             to_word(cc);
-            emit(cc, "    LIT.W32 0x%X\n    W32.AND\n    BCT.FROM.W32\n", (unsigned)k);
+            emit(cc, "    LIT.W32 0x%X\n", (unsigned)k);
+            emit_word_op(cc, "AND");
+            emit(cc, "    BCT.FROM.W32\n");
             return;
         }
         if (op == TK_SHL && k >= 0 && k < 128) {
@@ -446,7 +491,7 @@ static void gen_jump(Compiler *cc, int id, int lbl, bool sense) {
         CType ta = cc->nodes[n->a].ty, tb = cc->nodes[n->b].ty;
         bool word = ctype_is_word(ta) || ctype_is_word(tb), ugr = ctype_is_ugr(ta) || ctype_is_ugr(tb);
         if (is_zero_lit(&cc->nodes[n->b])) gen_expr(cc, n->a);
-        else if (word) { gen_as(cc, n->a, T_W32_TY); gen_as(cc, n->b, T_W32_TY); emit(cc, "    W32.XOR\n"); }
+        else if (word) { gen_as(cc, n->a, T_W32_TY); gen_as(cc, n->b, T_W32_TY); emit_word_op(cc, "XOR"); }
         else { gen_expr(cc, n->a); gen_expr(cc, n->b); emit(cc, ugr ? "    SUB\n" : "    CMP\n"); }
         emit(cc, "    %s L%d\n", (op == TK_EQ) == sense ? "BR.Z" : "BR.NZ", lbl);
         return;
@@ -486,7 +531,9 @@ static const Intrinsic INTRINSICS[] = {
     { "tjs_ctx_get_cause", "CTX.GET.CAUSE", "", TY_W32 },{ "tjs_ctx_get_arg", "CTX.GET.ARG", "", TY_INT },
     { "tjs_exit", "HALT", "i", TY_VOID },                { "tjs_set_limit", "SET.LIM", "i", TY_VOID },
     { "tjs_set_policy", "SET.POL", "i", TY_VOID },       { "tjs_set_trap_handler", "SET.TH", "w", TY_VOID },
+    { "tjs_jump", "JMP.IND", "w", TY_VOID },
     { "tjs_lit_w32", "", "w", TY_W32 },                  { "tjs_w32_from_bct", "", "w", TY_W32 },
+    { "tjs_bits_of_int", "", "i", TY_W32 },              { "tjs_int_of_bits", "", "w", TY_INT }, /* the BCT bytes of an integer in 4 bytes */
     { "tjs_bct_from_w32", "BCT.FROM.W32", "w", TY_INT }, { "tjs_mmio_rd32", "LOAD.D", "w", TY_W32 },
     { "tjs_mmio_rd8", "LOAD.B", "w", TY_W32 },           { "tjs_sys_call", "SYS", "n", TY_VOID },
     { "tjs_trap", "TRAP", "n", TY_VOID },                { "tjs_ctx_set_epc", "CTX.SET.EPC", "w", TY_VOID },
@@ -942,7 +989,8 @@ static void gen_stmt(Compiler *cc, int id) {
             const VarSym *v = &cc->cur_func->locals[n->sym_idx];
             Place p;
             for (int c = n->b; c > 0; c = cc->nodes[c].next) (void)new_lbl(cc);
-            gen_as(cc, n->a, T_INT_TY);
+            bool word = ctype_is_word(cc->nodes[n->a].ty);
+            gen_as(cc, n->a, word ? T_W32_TY : T_INT_TY);
             var_place(cc, v, &p);
             if (v->storage == SYM_LOCAL) emit(cc, "    STORE.L %d\n", v->slot);
             else emit_store_at(cc, false, 0, &p, 0);
@@ -950,7 +998,13 @@ static void gen_stmt(Compiler *cc, int id) {
                 if (cc->nodes[c].op == 1) { l_def = first + i; continue; }
                 if (v->storage == SYM_LOCAL) emit(cc, "    LOAD.L %d\n", v->slot);
                 else { emit_place(cc, &p, 0); emit(cc, "    LOAD.V\n"); }
-                if (cc->nodes[c].ival != 0) { emit_int_const(cc, cc->nodes[c].ival); emit(cc, "    SUB\n"); }
+                if (cc->nodes[c].ival != 0 && word) {
+                    emit(cc, "    LIT.W32 0x%X\n", (unsigned)(uint32_t)cc->nodes[c].ival);
+                    emit_word_op(cc, "XOR");
+                } else if (cc->nodes[c].ival != 0) {
+                    emit_int_const(cc, cc->nodes[c].ival);
+                    emit(cc, "    SUB\n");
+                }
                 emit(cc, "    BR.Z L%d\n", first + i);
             }
             emit(cc, "    JMP L%d\n", l_def);
@@ -1296,7 +1350,7 @@ static void emit_data(Compiler *cc, int dyn_bytes) {
     for (size_t i = 0; i < cc->nglobals; i++) {
         const VarSym *g = &cc->globals[i];
         int cells = sgtcc_type_cells(cc, g->ty), k = 0;
-        if (is_byte_var(g)) continue;
+        if (is_byte_var(g) || g->noinit) continue;
         emit(cc, "__g_%s:\n", g->name);
         if (g->ginit_len > cells) gen_error(cc, 0, "too many initializers", g->name);
         if (g->ginit_len > 0) {
@@ -1313,7 +1367,7 @@ static void emit_data(Compiler *cc, int dyn_bytes) {
     for (size_t i = 0; i < cc->nglobals; i++) {
         const VarSym *g = &cc->globals[i];
         int size = g->is_byte ? 1 : sgtcc_type_cells(cc, g->ty);
-        if (!is_byte_var(g)) continue;
+        if (!is_byte_var(g) || g->noinit) continue;
         snprintf(lbl, sizeof(lbl), "__g_%s", g->name);
         if (g->init_str_id >= 0) {
             size_t len = cc->strs[g->init_str_id].len;
@@ -1329,6 +1383,10 @@ static void emit_data(Compiler *cc, int dyn_bytes) {
         else if (size > g->ginit_len) emit(cc, "    .space %d\n", size - g->ginit_len);
     }
     emit(cc, "\n.bss\n");
+    for (size_t i = 0; i < cc->nglobals; i++) {
+        const VarSym *g = &cc->globals[i];
+        if (g->noinit) emit(cc, "__g_%s:\n    .space %d\n", g->name, sgtcc_type_cells(cc, g->ty) * (is_byte_var(g) ? 1 : 8));
+    }
     for (size_t f = 0; f < cc->nfuncs; f++) {
         const FuncDef *fn = &cc->funcs[f];
         if (fn->placed && !fn->dynamic && fn->frame_bytes > 0) emit(cc, "__f_%s:\n    .space %d\n", fn->name, fn->frame_bytes);
@@ -1340,6 +1398,7 @@ static void emit_data(Compiler *cc, int dyn_bytes) {
 
 bool sgtcc_codegen(Compiler *cc) {
     FuncDef *main_fn = sgtcc_find_func(cc, "main");
+    FuncDef *big_trap = cc->default_pol == 2 ? sgtcc_find_func(cc, "__big_trap") : NULL; /* include/tjsbig.h */
     int dyn = 0;
     cc->out_len = 0;
     cc->out[0]  = '\0';
@@ -1354,6 +1413,7 @@ bool sgtcc_codegen(Compiler *cc) {
         if (cc->default_flags != 0) emit(cc, ".flags %u\n", cc->default_flags);
         emit(cc, ".entry _start\n");
         reach_main(cc, NULL, main_fn, true);
+        if (big_trap) reach_main(cc, NULL, big_trap, false);
     }
     if (!place_all(cc)) return false;
 
@@ -1365,6 +1425,7 @@ bool sgtcc_codegen(Compiler *cc) {
         emit(cc, "    SET.LIM\n");
         emit_int_const(cc, cc->default_pol);
         emit(cc, "    SET.POL\n");
+        if (big_trap) emit(cc, "    LIT.W32 __big_trap\n    SET.TH\n");
         for (int i = 0; i < main_fn->nparams; i++) emit(cc, "    LIT.0\n");
         emit(cc, "    CALL main\n%s    HALT\n", main_fn->ret_ty.base == TY_VOID && main_fn->ret_ty.ptr_depth == 0 ? "    LIT.0\n" : "");
     }

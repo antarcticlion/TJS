@@ -128,6 +128,14 @@ def make_ref_docx(out_path, title_half_points):
                 data = x.encode("utf-8")
             zout.writestr(item, data)
 
+def keep_with_next(para):
+    pPr = para.find("w:pPr", NS)
+    if pPr is None:
+        pPr = etree.Element(q("pPr"))
+        para.insert(0, pPr)
+    if pPr.find("w:keepNext", NS) is None:
+        pPr.insert(0 if pPr.find("w:pStyle", NS) is None else 1, etree.Element(q("keepNext")))
+
 def postprocess_tables(docx_path, width_weights, table_sizes, keep_together=()):
     """Set widths and font sizes. Tables in keep_together stay on one page; others keep their first rows with the heading."""
     tmp_path = docx_path.with_suffix(".docx.tmp")
@@ -137,6 +145,10 @@ def postprocess_tables(docx_path, width_weights, table_sizes, keep_together=()):
     for item, data in items:
         if item.filename == "word/document.xml":
             root = etree.fromstring(data)
+            for para in root.iterfind(".//w:body/w:p", NS):  # So does one above a text
+                runs = para.findall("w:r", NS)
+                if runs and all(r.find("w:rPr/w:b", NS) is not None for r in runs):
+                    keep_with_next(para)
             for table_idx, tbl in enumerate(root.iter(q("tbl")), 1):
                 tblPr = tbl.find("w:tblPr", NS)
                 if tblPr is None:
@@ -179,13 +191,7 @@ def postprocess_tables(docx_path, width_weights, table_sizes, keep_together=()):
                 rows = tbl.findall("w:tr", NS)
                 heading = tbl.getprevious()  # A bold line above the table stays with it
                 if heading is not None and heading.tag == q("p"):
-                    pPr = heading.find("w:pPr", NS)
-                    if pPr is None:
-                        pPr = etree.Element(q("pPr"))
-                        heading.insert(0, pPr)
-                    if pPr.find("w:keepNext", NS) is None:
-                        pStyle = pPr.find("w:pStyle", NS)
-                        pPr.insert(0 if pStyle is None else 1, etree.Element(q("keepNext")))
+                    keep_with_next(heading)
                 for row_idx, tr in enumerate(rows):
                     trPr = tr.find("w:trPr", NS)
                     if trPr is None:
@@ -337,13 +343,15 @@ def build_design_pdf():
         25: [20, 34, 38, 8],                                     # ISA v0.7
         26: [32, 52, 16],
         27: [16, 12, 72],
-        **{i: [18, 18, 8, 24, 16, 16] for i in range(28, 41)},   # Clock table
-        41: [18, 30, 20, 32],
-        42: [14, 34, 30, 22],
-        43: [24, 20, 14, 14, 14, 14],
+        28: [20, 80],                                            # Software bignum
+        29: [34, 34, 16, 16],
+        **{i: [18, 18, 8, 24, 16, 16] for i in range(30, 43)},   # Clock table
+        43: [18, 30, 20, 32],
+        44: [14, 34, 30, 22],
+        45: [24, 20, 14, 14, 14, 14],
     }
-    sizes = {2: 16, 43: 16, **{i: 16 for i in range(9, 22)}}
-    postprocess_tables(docx, widths, sizes, keep_together={4, 27, 43})
+    sizes = {2: 16, 45: 16, **{i: 16 for i in range(9, 22)}}
+    postprocess_tables(docx, widths, sizes, keep_together={4, 27, 28, 29, 45})
     return docx, HERE / "TLA-VM_Setun-Stream_Architecture_Design.pdf"
 
 def build_test_report_pdf():

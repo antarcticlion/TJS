@@ -632,6 +632,11 @@ def build_cases():
     for op, f in fs.items():
         for a_, b_ in ((0x12345678, 0x9ABCDEF0), (0x80000001, 4), (5, 5), (0, 0), (0xFFFFFFFF, 33)):
             add(f"{op} {a_:#x},{b_:#x}", L32(a_) + L32(b_) + I(op), [W(f(a_, b_) & M32)], ops=[op])
+        # オペランドの種別は見ない：4 バイト以下の BCT 整数は、その列のバイトを 32bit 語として使う
+        for k in (-3, 6, 1, 0, 265720, -364):
+            v = int.from_bytes(bct_int(k), "little")
+            add(f"{op} 右が整数 {k}", L32(0x12345678) + S(k) + I(op), [W(f(0x12345678, v) & M32)], ops=[op])
+            add(f"{op} 左が整数 {k}", S(k) + L32(3) + I(op), [W(f(v, 3) & M32)], ops=[op])
     for x in (0, 1, -1, 67, 100, -345, 265720, -265720):
         add(f"W32.FROM.BCT {x}", S(x) + I("W32.FROM.BCT"), [W(x & M32)], ops=["W32.FROM.BCT"])
         add(f"BCT.FROM.W32 {x}", L32(x) + I("BCT.FROM.W32"), [z(x)], ops=["BCT.FROM.W32"])

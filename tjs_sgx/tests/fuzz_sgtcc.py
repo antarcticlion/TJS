@@ -2,7 +2,7 @@
 """Random tests of sgtcc and include/tjsio.h.
 
 usage: fuzz_sgtcc.py BIN_DIR [--programs N] [--values N] [--seed S] [--sim tn20k_sim]
---programs  random C programs (all fixed-width types, arrays, pointers, structs, loops, switch, recursion): the output on
+--programs  random C programs (all fixed-width types, words, arrays, pointers, structs, loops, switch, recursion): the output on
             tjsvm must be the output of the same program compiled by gcc. With --sim the emulator must give the same, too.
 --values    random numbers of up to 99 trits: tjs_get_ugr reads them, tjs_put_ugr writes them in the three formats, and
             Python fractions say what is right."""
@@ -15,6 +15,7 @@ BOOTROM = SGX.parent / "tjs_tn20k_soc/bootrom/bootrom.hex"
 SHIM = """#include <stdint.h>
 #include <stdio.h>
 #include <stdbool.h>
+typedef uint32_t w32;
 static void tjs_putc(int c) { putchar(c); }
 static void tjs_put_int(long long n) { printf("%lld", n); }
 """
@@ -96,7 +97,9 @@ class Gen:
                     f"{self.lval('uint32_t')} += ub[{self.idx()}]; ub[{self.idx()}] = {self.expr(t, 1)};\n")
         if c < .70:
             g = self.arrs[t]
-            return f"{{ {t} *q = {r.choice([f'&{g}[{self.idx()}]', f'{g} + ({self.idx()})'])}; *q {r.choice(['=', '+=', '^='])} {self.expr(t, 2)}; }}\n"
+            at = r.choice([f'&{g}[{self.idx()}]', f'{g} + ({self.idx()})'])
+            if r.random() < .5: return f"{{ {t} *q = {at}, k = {self.expr(t, 1)}, *z = q; *z {r.choice(['=', '+=', '^='])} k; }}\n"
+            return f"{{ {t} *q = {at}; *q {r.choice(['=', '+=', '^='])} {self.expr(t, 2)}; }}\n"
         if d <= 0: return f"{self.lval(t)} = {self.expr(t, 2)};\n"
         body = lambda n=None: self.block(d - 1, n)
         if c < .80: return f"if ({self.cond(2)}) {{\n{body()}}}" + (f" else {{\n{body()}}}\n" if r.random() < .5 else "\n")
@@ -114,6 +117,21 @@ class Gen:
         x = f"switch ({self.expr('uint32_t', 1)} & 3) {{\n"
         for q in range(3): x += f"case {q}:\n{body(1)}" + ("break;\n" if r.random() < .7 else "")
         return x + (f"default:\n{body(1)}" if r.random() < .6 else "") + "}\n"
+
+    def words(self):
+        """w32 with constants: those of a few low bytes have a short form"""
+        r, o = self.r, "w32 z = (w32)m1, y0 = 0;\n"
+        def const():
+            k = r.choice([r.randrange(1, 100), 1 << r.randrange(32), r.randrange(1 << 16), r.randrange(1 << 32), 0xFFFFFFFF,
+                          sum((r.randrange(64) | (0x40 if i < 3 else 0)) << 8 * i for i in range(r.choice([1, 2, 4])))])
+            return (2**32 - k) % 2**32 if r.random() < .3 else k
+        for _ in range(8):
+            k = const()
+            o += r.choice([f"z = z {r.choice('+-&|^')} {k:#x}; ", f"z = {k:#x} {r.choice('+-&|^')} z; ", f"z = z {r.choice(['<<', '>>'])} {r.randrange(32)}; "])
+            o += "P((uint32_t)z);\n"
+        k = [const() for _ in range(3)]
+        o += f"for (int i = 0; i < 4; i++) {{\ny0 = i == 0 ? (w32){k[0]:#x} : i == 1 ? (w32){k[1]:#x} : i == 2 ? (w32){k[2]:#x} : z;\nswitch (y0) {{\n"
+        return o + "".join(f"case {v:#x}: P({i}); break;\n" for i, v in enumerate(dict.fromkeys(k))) + "default: P(9);\n}\n}\n"
 
     def block(self, d, n=None):
         nv, o = len(self.vars), ""
@@ -133,7 +151,7 @@ class Gen:
         for t in T: o += f"{t} {self.arrs[t]}[8] = {{ {', '.join(str(r.choice([1, 2, 77, 1000, 65537, 2**31 - 5])) for _ in range(r.randrange(1, 9)))} }};\n"
         o += r'''char bytes[8] = "ab\x91";
 uint8_t ub[8] = { 1, 250, 3 };
-struct S { int32_t a; uint64_t b; struct S *n; };
+struct S { int32_t a, *q; uint64_t b; struct S *o, *n; };
 void P(uint64_t x) { tjs_put_int((int32_t)(uint32_t)(x >> 32)); tjs_putc(':'); tjs_put_int((int32_t)(uint32_t)(x & 4294967295)); tjs_putc(' '); }
 uint32_t rec(uint32_t n, uint32_t a) {
     uint32_t loc = a ^ n; uint32_t arr[2]; arr[n & 1] = a; arr[~n & 1] = n;
@@ -158,11 +176,12 @@ uint64_t odd(uint64_t n) { uint64_t k = n ^ 5; if (n == 0) return 0; return even
         for k in range(r.choice([4, 8, 30])): # 30: more than fit in the local cells
             o += f"{T[k % 4]} m{k} = {self.lit(T[k % 4])};\n"
             self.vars.append((f"m{k}", T[k % 4]))
-        o += "struct S x, y; x.a = 5; x.b = m1; x.n = &y; y = x; y.a -= 9; x.n->b += 3; struct S *sp = &x; sp->n->a ^= (int32_t)m1;\n"
+        o += "struct S x, y; x.a = 5; x.b = m1; x.n = &y; y = x; y.a -= 9; x.n->b += 3; x.o = x.n; y.q = &x.a; *x.o->q += 2; struct S *sp = &x; sp->n->a ^= (int32_t)m1;\n"
         for _ in range(r.randrange(4, 12)): o += self.block(2, 1)
         o += "".join(f"P({v});\n" for v, _ in self.vars)
         o += "P(rec(m1 & 7, m1)); P(even(m1 & 15)); P(y.a); P(y.b); P(x.n->a); P(sp->a);\n"
         o += "for (int i = 0; i < 8; i++) { " + " ".join(f"P({g}[i]);" for g in self.arrs.values()) + " P(bytes[i]); P(ub[i]); }\n"
+        o += self.words()
         return o + "tjs_putc('\\n');\nreturn 0;\n}\n"
 
 def call(*cmd, **kw):

@@ -30,6 +30,18 @@ Icarus Verilog がないと、RTL の照合は省略します。省略を失敗�
 
 3 者は同じ試験を受けます。ISA v0.7 では、どの命令も 3 者で同じ結果になります。命令ごとの対象の区別（「VM専用」「TN20K専用」「別意味」）は、ブランチ `V1`（ISA v0.6）までのものです。
 
+## ソフトウェア Bignum の試験
+
+`bignum_conformance.py` は、演算器の上限（1成分99トリット、途中の計算160 bit）を超える値で、`tjs_sgx/include/tjsbig.h` を Python の `fractions` と照合します。全演算命令を乱数の値（1成分384トリットまで）で試し、フラグ、符号欄、バイト列、トラップの種類を比べます。
+
+```bash
+python3 tjs_conformance/bignum_conformance.py BIN_DIR --cases 600 --sim tn20k_sim
+```
+
+`BIN_DIR` は `sgtcc`・`tjsas`・`tjsvm` のある場所です。1本のプログラムで40件ずつ試します。RTL では1つの演算に数分かかるため、選んだプログラムだけを `tjs_tn20k_soc/tools/tjs_rtl_run.py` で実行します。
+
+`bignum_clocks.c` は、演算ごとのクロック数を測るプログラムです。
+
 ## 既知の不一致
 
 `known_mismatches.csv` に、理由と直す手順を付けて登録しています。登録した不一致だけを許し、次の場合は失敗にします。

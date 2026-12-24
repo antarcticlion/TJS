@@ -155,7 +155,7 @@ typedef enum {
     /* Keywords */
     TK_VOID, TK_INT, TK_LONG, TK_SHORT, TK_CHAR, TK_SIGNED, TK_UNSIGNED,
     TK_BOOL, TK_FLOAT, TK_DOUBLE, TK_COMPLEX, TK_TRIT, TK_UGR, TK_CONST,
-    TK_STATIC, TK_TRAP_QUAL, TK_STRUCT, TK_TYPEDEF, TK_SIZEOF,
+    TK_STATIC, TK_TRAP_QUAL, TK_NOINIT, TK_STRUCT, TK_TYPEDEF, TK_SIZEOF,
     TK_I8, TK_U8, TK_I16, TK_U16, TK_I32, TK_U32, TK_I64, TK_U64, TK_W32,
     TK_IF, TK_ELSE, TK_WHILE, TK_DO, TK_FOR, TK_BREAK, TK_CONTINUE, TK_RETURN,
     TK_BRANCH3, TK_NEG_LBL, TK_ZERO_LBL, TK_POS_LBL, TK_ERR_LBL,
@@ -254,6 +254,7 @@ typedef struct {
     int        start, end;  /* Locals: AST nodes between which it is in scope */
     int64_t    weight;      /* Locals: uses, those in loops count more */
     bool       is_byte;     /* A char whose address is taken: one byte in memory */
+    bool       noinit;      /* __noinit: in .bss */
     bool       has_init;
     TjsUgr     init_ugr;
     int        init_str_id;
@@ -300,6 +301,8 @@ typedef struct Compiler {
     char     prog_name[32];
     int      default_lim;
     int      default_pol;
+    bool     noinit;        /* The type read last has __noinit */
+    int      stars;         /* and so many '*', which belong to the first declarator only */
     uint32_t default_flags;
 
     /* Include search paths */

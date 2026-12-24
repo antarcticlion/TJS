@@ -20,11 +20,11 @@
 | `docs/plot_chaos_tradeoff.py`・`plot_growth.py` | — | 設計仕様書の図を、測定記録と計算から作る |
 | `docs/TJS_V1_Known_Limitations.md` | 2026-12-24 | `V1` の既知の不具合と制限：VM と TN20K の違い、避け方、確認方法 |
 | `docs/TJS_TN20K_Register_Map.md` | v0.3 | Tang Nano 20K（1コア）Wishbone B4 アドレスマップ・IRQ/DREQ・全レジスタ仕様 |
-| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-062` まで記載） |
+| `trackers/TJS_01_Implementation_Tracker.csv` | 最新 | 実装管理表（`IMP-001`〜`IMP-063` まで記載） |
 | `trackers/TJS_02_Theory_Tracker.csv` | v1.1 | 理論仕様管理表（`THY-001`〜`THY-014`） |
 | `trackers/TJS_03_SGTCC_C99_Tracker.csv` | v0.3 | `sgtcc` C99 拡張コンパイラ管理表（`C99-001`〜`C99-011`、`W32<->BCT` 対応済） |
 | `trackers/TJS_04_Review_Items.csv` | 2026-12-23 | 仕様・文書への指摘（E・C・D 項目）の対応記録 |
-| `tjs_sgx/` | **v1.0** | **sgnano 向け完全 SW 基盤（ISA v0.7：TN20K と同じ仕様のホスト VM）**（`tjsvm`/`tjsas`/`tjsdis`/`sgtcc`、内蔵試験 194/194、ASM 6本、C99 18本。うち4本はソフトウェア Bignum 待ち） |
+| `tjs_sgx/` | **v1.0** | **sgnano 向け完全 SW 基盤（ISA v0.7：TN20K と同じ仕様のホスト VM）**（`tjsvm`/`tjsas`/`tjsdis`/`sgtcc`、内蔵試験 194/194、ASM 6本、C99 19本、ソフトウェア Bignum） |
 | `tjs_beatos/` | **v0.2** | **`TJSBEATOS` RTOS カーネル＋MCULINK クライアント**（57/57 PASS＋TN20K HAL 警告ゼロ確認） |
 | `tjs_tn20k_soc/` | **v0.9** | **Tang Nano 20K 3t TJS SoC（1コア）＋高速 C99 実機エミュレータ（`sim/tn20k_sim.c`）＋対話型シェル（`firmware/tjssh_tn20k/`）**（`tjs_core_3t_wb` v0.9、ISA v0.7・`tb_tjs_tn20k_soc` Test 1..18・`tjsbeatos_tn20k.tjs`・`tjs_tn20k_swd.cfg`・`tjs_pack_qspi.py`・Gowin `build_tn20k.tcl`） |
 | `tjs_rp2350_mculink/` | **v0.2** | **RP2350B 22ピン MCULINK PIO ドライバ＆スタンドアロンブリッジファームウェア**（`main_rp2350_bridge.c` UF2 対応：USB-CDC＋64KB RAMDisk `TJSF`＋RTC＋GPIO_EX＋`mculink_8b.pio`） |

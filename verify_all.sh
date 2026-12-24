@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 TMPB="${TJS_TMP_BUILD:-/tmp/tjs_verify_build}"
 mkdir -p "$TMPB"
 
-echo "=== [1/8] TJS SW Toolchain (tjsvm built-in tests, tjsas + tjsdis + sgtcc on 24 samples, random C programs, Math Labs 1-10 + Chaos Tradeoff) ==="
+echo "=== [1/8] TJS SW Toolchain (tjsvm built-in tests, tjsas + tjsdis + sgtcc on 25 samples, random C programs, Math Labs 1-10 + Chaos Tradeoff) ==="
 if command -v make >/dev/null 2>&1; then
   (cd "$ROOT/tjs_sgx" && make all mock test)
   BIN="$ROOT/tjs_sgx"
@@ -89,6 +89,9 @@ echo "=== [5/8] Fast C99 Tang Nano 20K SoC Emulator (tn20k_sim: 5 Cold-Boot Test
   echo "  [PASS] All 5 cold-boot tests (Demo, TJSBEATOS QSPI/UART, Pure C99, tjssh interactive) PASSED!")
 python3 "$ROOT/tjs_sgx/tests/check_samples.py" "$BIN" --sim "$TMPB/tjs_tn20k_sim" --out "$TMPB/samples"
 python3 "$ROOT/tjs_sgx/tests/fuzz_sgtcc.py" "$BIN" --programs 20 --values 1 --seed 2 --sim "$TMPB/tjs_tn20k_sim"
+
+echo "=== Software Bignum (include/tjsbig.h on the VM and the emulator vs Python) ==="
+python3 "$ROOT/tjs_conformance/bignum_conformance.py" "$BIN" --cases 600 --sim "$TMPB/tjs_tn20k_sim" --out "$TMPB/bignum"
 
 echo "=== [6/8] ISA Conformance (VM / RTL / tn20k_sim vs independent Python model) ==="
 python3 "$ROOT/tjs_conformance/isa_conformance.py" --build "$TMPB/conformance"

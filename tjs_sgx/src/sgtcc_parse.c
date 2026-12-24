@@ -169,7 +169,7 @@ static TokKind lookup_keyword(const char *s) {
         { "complex",  TK_COMPLEX },  { "trit",     TK_TRIT },
         { "_Trit",    TK_TRIT },     { "ugr",      TK_UGR },
         { "_Ugr",     TK_UGR },      { "const",    TK_CONST },
-        { "static",   TK_STATIC },   { "__trap",   TK_TRAP_QUAL },
+        { "static",   TK_STATIC },   { "__trap",   TK_TRAP_QUAL }, { "__noinit", TK_NOINIT },
         { "struct",   TK_STRUCT },   { "typedef",  TK_TYPEDEF },
         { "sizeof",   TK_SIZEOF },
         { "int8_t",   TK_I8 },       { "uint8_t",  TK_U8 },
@@ -315,6 +315,22 @@ static void expand_func_macro(const MacroEntry *m, char args[8][128], int nargs,
     out[pos] = '\0';
 }
 
+static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line, int depth);
+
+static bool lex_include(Compiler *cc, const char *hdr, bool is_angle, int line, int depth) {
+    uint8_t *ibuf = NULL;
+    size_t ilen = 0;
+    if (try_read_include(cc, hdr, is_angle, &ibuf, &ilen)) {
+        bool ok = lex_buffer(cc, (const char *)ibuf, ilen, 1, depth + 1);
+        free(ibuf);
+        return ok;
+    }
+    if (is_angle && is_virtual_header(hdr)) return true;
+    tjs_io_eprintf("sgtcc: line %d: cannot find include file '%s'\n", line, hdr);
+    cc->errors++;
+    return false;
+}
+
 static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line, int depth) {
     if (depth > 12) {
         tjs_io_eprintf("sgtcc: line %d: include/macro recursion too deep\n", base_line);
@@ -408,7 +424,15 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
             if (!cond_active[cond_top]) continue;
 
             if (strncmp(dir, "pragma", 6) == 0 && (dir[6] == ' ' || dir[6] == '\t')) {
+                int pol = cc->default_pol;
                 handle_pragma(cc, dir + 7, line);
+                if (cc->default_pol == 2 && pol != 2) {
+#ifdef TJS_TARGET_SGX /* tjsbig.h needs more tokens and nodes than there are here */
+                    tjs_io_eprintf("sgtcc: line %d: note: no software bignum in a program compiled on sgnano, TRAP_DIGIT_LIMIT above 99 trits\n", line);
+#else
+                    if (!lex_include(cc, "tjsbig.h", true, line, depth)) return false;
+#endif
+                }
             } else if (strncmp(dir, "undef", 5) == 0 && (dir[5] == ' ' || dir[5] == '\t')) {
                 const char *p = dir + 6;
                 while (*p && isspace((unsigned char)*p)) p++;
@@ -455,17 +479,7 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                     char hdr[128]; size_t hn = 0;
                     while (*p && *p != end_ch && hn + 1 < sizeof(hdr)) hdr[hn++] = *p++;
                     hdr[hn] = '\0';
-                    uint8_t *ibuf = NULL;
-                    size_t ilen = 0;
-                    if (try_read_include(cc, hdr, is_angle, &ibuf, &ilen)) {
-                        bool ok = lex_buffer(cc, (const char *)ibuf, ilen, 1, depth + 1);
-                        free(ibuf);
-                        if (!ok) return false;
-                    } else if (!is_angle || !is_virtual_header(hdr)) {
-                        tjs_io_eprintf("sgtcc: line %d: cannot find include file '%s'\n", line, hdr);
-                        cc->errors++;
-                        return false;
-                    }
+                    if (!lex_include(cc, hdr, is_angle, line, depth)) return false;
                 }
             }
             continue;
@@ -847,7 +861,7 @@ static bool is_type_tok(const Compiler *cc, const Token *tk) {
     if (k == TK_VOID || k == TK_INT || k == TK_LONG || k == TK_SHORT ||
         k == TK_CHAR || k == TK_SIGNED || k == TK_UNSIGNED || k == TK_BOOL ||
         k == TK_FLOAT || k == TK_DOUBLE || k == TK_COMPLEX || k == TK_TRIT ||
-        k == TK_UGR || k == TK_CONST || k == TK_STATIC || k == TK_TRAP_QUAL ||
+        k == TK_UGR || k == TK_CONST || k == TK_STATIC || k == TK_TRAP_QUAL || k == TK_NOINIT ||
         k == TK_STRUCT || (k >= TK_I8 && k <= TK_W32)) return true;
     if (k == TK_IDENT && find_typedef(cc, tk->text) != NULL) return true;
     return false;
@@ -883,6 +897,8 @@ static int parse_struct_spec(Compiler *cc) {
             CType fbase = parse_type(cc, NULL);
             for (;;) {
                 CType fty = fbase;
+                fbase.ptr_depth = (uint8_t)(fbase.ptr_depth - cc->stars);
+                cc->stars = 0;
                 while (match(cc, TK_STAR)) fty.ptr_depth++;
                 if (peek(cc)->kind != TK_IDENT) {
                     tjs_io_eprintf("sgtcc: line %d: expected struct field name\n", peek(cc)->line);
@@ -923,6 +939,7 @@ static CType parse_type(Compiler *cc, bool *out_is_trap) {
         Token *tk = peek(cc);
         TokKind k = tk->kind;
         if (k == TK_CONST || k == TK_STATIC) { advance(cc); continue; }
+        if (k == TK_NOINIT) { cc->noinit = true; advance(cc); continue; }
         if (k == TK_TRAP_QUAL) { if (out_is_trap) *out_is_trap = true; advance(cc); continue; }
         if (k == TK_UNSIGNED) { is_unsigned = true; advance(cc); continue; }
         if (k == TK_SIGNED)   { is_signed   = true; advance(cc); continue; }
@@ -962,10 +979,10 @@ static CType parse_type(Compiler *cc, bool *out_is_trap) {
     if (!saw_base && (is_unsigned || is_signed)) ty.base = TY_INT;
     if (ty.base == TY_CHAR && is_unsigned) ty.base = TY_UCHAR;
 
-    while (match(cc, TK_STAR)) {
-        ty.ptr_depth++;
-        while (match(cc, TK_CONST)) {}
-    }
+    int stars = 0;
+    for (; match(cc, TK_STAR); stars++) while (match(cc, TK_CONST)) {}
+    ty.ptr_depth = (uint8_t)(ty.ptr_depth + stars);
+    cc->stars    = stars;
     return ty;
 }
 
@@ -1472,10 +1489,13 @@ static void close_scope(Compiler *cc) {
 static int parse_local_decl(Compiler *cc, bool expect_semi) {
     int line = peek(cc)->line;
     CType base_ty = parse_type(cc, NULL);
+    int stars = cc->stars; /* '*' belongs to one declarator only */
 
     int head = 0, tail = 0;
     for (;;) {
         CType vty = base_ty;
+        base_ty.ptr_depth = (uint8_t)(base_ty.ptr_depth - stars);
+        stars = 0;
         while (match(cc, TK_STAR)) vty.ptr_depth++;
 
         if (peek(cc)->kind != TK_IDENT) {
@@ -1790,6 +1810,7 @@ bool sgtcc_parse(Compiler *cc) {
         }
 
         bool is_trap = false;
+        cc->noinit = false;
         CType ty = parse_type(cc, &is_trap);
 
         /* Standalone struct definition: struct Foo { ... }; */
@@ -1885,6 +1906,7 @@ bool sgtcc_parse(Compiler *cc) {
         snprintf(g->name, sizeof(g->name), "%s", name);
         g->ty          = ty;
         g->init_str_id = -1;
+        g->noinit      = cc->noinit;
 
         if (match(cc, TK_ASSIGN)) {
             if (peek(cc)->kind == TK_LBRACE) {
