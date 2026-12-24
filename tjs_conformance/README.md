@@ -42,6 +42,16 @@ python3 tjs_conformance/bignum_conformance.py BIN_DIR --cases 600 --sim tn20k_si
 
 `bignum_clocks.c` は、演算ごとのクロック数を測るプログラムです。
 
+## 50分野の計算時間
+
+`math50_clocks.py` は、`tjs_sgx/samples_c/11`〜`18` を VM とエミュレータで動かし、出力を期待値と比べたうえで、分野ごとのクロック数、V-Heap の使用量、ソフトウェア Bignum の呼び出し回数を表にします。
+
+```bash
+python3 tjs_conformance/math50_clocks.py BIN_DIR tn20k_sim --out /tmp/m50
+```
+
+`--out` には、翻訳した `.tjs` が残ります。結果は `docs/TJS_Math50_Test_Report.md` の3章と6章にあります。
+
 ## 既知の不一致
 
 `known_mismatches.csv` に、理由と直す手順を付けて登録しています。登録した不一致だけを許し、次の場合は失敗にします。

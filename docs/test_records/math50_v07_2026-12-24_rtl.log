@@ -1,0 +1,10 @@
+# python3 tjs_tn20k_soc/tools/tjs_rtl_run.py --expect-dir tjs_sgx/tests/expected S.tjs（シミュレーション、Icarus Verilog）
+# 実行：2026-12-24。trap は最後に処理したトラップの番号で、02（TRAP_DIGIT_LIMIT）はソフトウェア Bignum が引き継いだもの
+  [PASS] 11_advanced_math_8domains: HALTED clocks=1460676 pc=20000029 sp_fp=00000001 trap=00 vheap=1087
+  [PASS] 12_deep_math_6domains: HALTED clocks=11869677 pc=20000029 sp_fp=00000001 trap=02 vheap=3260
+  [PASS] 13_frontier_math_6domains: HALTED clocks=10084676 pc=20000029 sp_fp=00000001 trap=02 vheap=9067
+  [PASS] 14_synthesis_math_6domains: HALTED clocks=3865107 pc=20000029 sp_fp=00000001 trap=02 vheap=3942
+  [PASS] 15_culmination_math_6domains: HALTED clocks=1088986 pc=20000029 sp_fp=00000001 trap=00 vheap=3430
+  [PASS] 16_advanced_frontier_6domains: HALTED clocks=751004 pc=20000029 sp_fp=00000001 trap=00 vheap=747
+  [PASS] 17_exotic_math_6domains: HALTED clocks=941044 pc=20000029 sp_fp=00000001 trap=00 vheap=3359
+  [PASS] 18_grand50_math_6domains: HALTED clocks=4210611 pc=20000029 sp_fp=00000001 trap=02 vheap=6282

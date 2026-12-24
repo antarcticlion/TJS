@@ -1,0 +1,435 @@
+##### tjs_math_lab3
+===========================================================================
+ TJS Advanced Mathematics Lab 3: 8 Domains Where Binary IEEE-754 Falls Short
+===========================================================================
+
+=== [1] SET THEORY: 3-Valued Rough Sets & Balanced-Ternary Cantor Set ===
+  Rough Set A             : +++000---
+  Lower Approx (TLA.DETN) : +++------  (definite members only)
+  Upper Approx (TLA.DETP) : ++++++---  (definite + boundary)
+  Boundary     (Up&-Lo)   : ---+++---  (+ marks exact boundary)
+  Consensus    (A CONS B) : +0000000-
+  [OK] Rough Set Lower Approx via 1-op TLA.DETN
+  [OK] Rough Set Upper Approx via 1-op TLA.DETP
+  [OK] Rough Set Boundary extracted via TLA
+  Rough Set C=0t0+-       : lower -+-, upper ++-  (boundary element in the top trit)
+  [OK] Rough Set with a boundary element in the top trit
+  Cantor C_3 intervals detected by (DETP(n)==n && DETN(n)==n): 8 / 27 (exact 2^3 = 8)
+  [OK] Exact Cantor C_3 set membership via TLA.DETP/DETN == 2^3
+
+=== [2] TOPOLOGY: 3-adic Ultrametric Space Q_3 & Exact Q(i) Orientation ===
+  d_3(x, y)                    = 1/27
+  d_3(y, z)                    = 1/9
+  d_3(x, z) [isosceles!]       = 1/9
+  [OK] Q_3 Strong Triangle Inequality: d_3(x,z) == max(d_3(x,y), d_3(y,z)) == 1/9
+  Boundary P=(47/231, 16/39) on A=(1/7,1/3)..B=(25/77,22/39), eps = 10^-18 i:
+    IEEE-754 double cross(P_on) = +0.000e+00 (NON-ZERO=0 -> false Interior/Exterior!)
+    IEEE-754 double cross(P_in) = +0.000e+00 (10^-18 absorbed -> indistinguishable from P_on: 1!)
+    TJS UGR exact orient        = +0 (boundary=0, P+10^-18i=+1, P-10^-18i=-1)
+  [OK] Exact 3-way topological orientation (0, +1, -1) at 10^-18 scale while double fails
+
+=== [3] DIFFERENTIAL EQUATIONS: Exact Symplectic Cayley Oscillator z'=iz ===
+  After 20 exact Cayley steps (35/37 + 12/37i):
+    TJS UGR |z_20|^2    = 1 (EXACT 0 error, byte_len=23B)
+    IEEE-754 |z_20|^2-1 = 2.220e-16
+  [OK] TJS exact Cayley ODE |z_20|^2 == 1
+    IEEE-754 |z_100k|^2-1 = 5.744e-13 (secular energy drift in binary float!)
+  Stiff ODE y'=-1000(y-1) Implicit Euler (5 steps): exact match 1-(3/1003)^5 = EXACT
+  [OK] Stiff ODE exact rational match 1-(3/1003)^5
+
+=== [4] DYNAMICAL SYSTEMS: Chaos Orbits (3x mod 1 & Arnold's Cat Map) ===
+  Triadic Shift T(x)=3x mod 1 at x0=1/7 (true period 6):
+    IEEE-754 double orbit DESTROYED at step : 33 (error > 0.05; dx_600=0.221010)
+    TJS UGR after 600 steps (100 cycles)    : exact 1/7 = YES (0 error, 1B inline!)
+  [OK] Triadic shift 3x mod 1 exact at step 600 while double collapsed <40
+  Arnold's Cat Map on T^2 at (1/7, 2/7) (true period 8, Lyapunov=+0.9624):
+    IEEE-754 double orbit DESTROYED by step : 40 (dcx_800=0.5359, dcy_800=0.5152)
+    TJS UGR exact period = 8 | after 800 steps (100 cycles): exact (1/7, 2/7) = YES
+  [OK] Arnold's Cat Map exact 8-cycle at step 800 while double destroyed <=40
+
+=== [5] MEASURE THEORY & LEBESGUE: Devil's Staircase & Thomae Function ===
+  Devil's Staircase exact plateaus: c(1/3)=1/2, c(2/3)=1/2, c(1/9)=1/4, c(7/9)=3/4
+  [OK] Devil's Staircase exact endpoint plateaus
+  Cantor C_6 exact Var(mu_6)   = 66430/531441
+  [OK] Cantor C_6 exact Lebesgue-Stieltjes variance == 66430/531441
+  Native Thomae Function f(x) = 1/DEN(x) [2 TJS ops: DEN, INV]:
+    f(1/3  ) = 1/3  (expected 1/3)
+  [OK] Thomae function exact via DEN+INV
+    f(5/7  ) = 1/7  (expected 1/7)
+  [OK] Thomae function exact via DEN+INV
+    f(14/21) = 1/3  (expected 1/3)
+  [OK] Thomae function exact via DEN+INV
+    f(0    ) = 1  (expected 1)
+  [OK] Thomae function exact via DEN+INV
+
+=== [6] PROBABILITY THEORY: Exact Markov Stationary Dist & Gambler's Ruin ===
+  Stationary pi[0]             = 6/23
+  Stationary pi[1]             = 10/23
+  Stationary pi[2]             = 7/23
+  [OK] Markov stationary distribution sum(pi) == 1 EXACT
+  [OK] Markov invariance (pi * P)[j] == pi[j] EXACT
+  [OK] Markov invariance (pi * P)[j] == pi[j] EXACT
+  [OK] Markov invariance (pi * P)[j] == pi[j] EXACT
+  Gambler's Ruin win(p=1/3,k=5) = 1/33
+  [OK] Gambler's Ruin exact 31/1023 == 1/33
+
+=== [7] ABSTRACT ALGEBRA: Hilbert H_8^-1, Z[i] Factorization & Tribble F_27 ===
+  Hilbert Matrix H_12^-1 (condition number ~1.7e16):
+    TJS UGR H_12^-1[6][6]  = 814790975910912 (all 144 entries exact integers: YES!)
+    IEEE-754 double max err = 2.600e+14 (IEEE-754 double TOTAL COLLAPSE!)
+  [OK] Hilbert H_12^-1 exact integers in TJS vs total collapse in double
+  [OK] r^2 == -1 (mod 139969)
+  Gaussian Prime Factorization of NTT prime p=139969 via ugr_gcd(p, r+i):
+    pi = 240+287i  =>  |pi|^2 = 139969 (EXACT!)
+  [OK] ugr_gcd factored p=139969 into Gaussian primes a^2+b^2=139969
+  Single-Byte Tribble Galois Field F_27 = F_3[x]/(x^3-x+1):
+    Multiplicative group order of x = 26 (cyclic C_26!), distributivity=EXACT
+  [OK] Single-byte tribble forms exact finite field F_27
+
+=== [8] NUMBER THEORY: Exact Bernoulli B_0..B_16 & Pell x^2 - 61 y^2 = 1 ===
+  Akiyama-Tanigawa Bernoulli Numbers (B_0..B_24):
+    TJS UGR B_12 = -691/2730          | double B_12 = -0.253114 (true=-0.253114)
+    TJS UGR B_20 = -174611/330        | double B_20 = +5986.641670 (true=-529.124242 -> WRONG!)
+    TJS UGR B_24 = -236364091/2730    | double B_24 = -3.164e+09 (true=-86580.253 -> COMPLETE EXPLOSION!)
+  [OK] Exact Bernoulli B_12 == -691/2730 (irregular prime 691!)
+  [OK] Exact Bernoulli B_20 == -174611/330
+  [OK] Exact Bernoulli B_24 == -236364091/2730
+  [OK] IEEE-754 double explodes by >1e4 at B_24
+  Pell's Equation x^2 - 61 y^2 = 1 (x=1766319049, y=226153980):
+    x^2 = 3119882982860264401 (fits in 14B <= 16B Long Snack!)
+    TJS UGR  x^2 - 61 y^2 = 1 (EXACT!)
+    IEEE-754 x^2 - 61 y^2 = 0.0 (WRONG — exceeds 53-bit mantissa!)
+  [OK] Pell x^2 - 61 y^2 == 1 exact in 1 Long Snack while double fails
+
+=== TJS Math Lab 3 Result: 31 PASSED, 0 FAILED ===
+
+##### tjs_math_lab4
+===========================================================================
+ TJS Advanced Mathematics Lab 4: 6 Deep Domains (Domains 9..14)
+===========================================================================
+
+=== [9] COMPUTATIONAL & PROJECTIVE GEOMETRY: Shewchuk InCircle & Cross-Ratio ===
+  Shewchuk InCircle 4x4 Det on unit circle (A,B,C,D), eps=10^-18:
+    IEEE-754 double: on=-8.882e-16, in=-8.882e-16, out=-8.882e-16 (FAILS co-circular & 10^-18!)
+    TJS UGR exact  : on=+0, in=+1, out=-1 (EXACT Delaunay predicate!)
+  [OK] Exact InCircle 4x4 Det (0, +1, -1) at 10^-18 scale
+  [OK] IEEE-754 double fails InCircle predicate
+  Mobius Cross-Ratio CR(z1..z4)    = 6540429/38912669-52411681/77825338i
+  [OK] Mobius Cross-Ratio CR(f(z)) == CR(z) EXACT
+
+=== [10] COMBINATORICS & SIGNED GRAPHS: Kirchhoff Matrix-Tree & Harary TLA ===
+  Kirchhoff Matrix-Tree Theorem (Petersen Graph, 9x9 cofactor): tau(P) = 2000 (exact 2000)
+  [OK] Petersen Graph spanning trees == 2000
+  Harary Signed Graph 6-Triad Balance via 2x TLA.MUL(e1,e2,e3): +++--0 (+:bal, -:frust, 0:open)
+  [OK] Harary signed graph balance detected in 2 TLA.MUL ops == +++--0
+
+=== [11] ALGEBRAIC TOPOLOGY: Exact Homology of Torus T^2 (Csaszar 7V-21E-14F) ===
+  Torus T^2 Chain Complex (C_2=14 -> C_1=21 -> C_0=7):
+    d_1 * d_2 == 0 non-zero entries : 0 (EXACT chain complex!)
+    Exact Q-ranks: rank(d_1)=6, rank(d_2)=13
+    Betti numbers: (b0, b1, b2) = (1, 2, 1) | Euler chi = 0
+  [OK] Torus T^2 exact homology: (b0,b1,b2)=(1,2,1), chi=0
+
+=== [12] GAME THEORY: Exact Zero-Sum 3x3 Asymmetric Nash Equilibrium ===
+  Row Nash p*[0]                   = 15/37
+  Row Nash p*[1]                   = 31/74
+  Row Nash p*[2]                   = 13/74
+  Exact Game Value v*              = 17/37
+  [OK] Mixed strategy probability p*[i] > 0
+  [OK] Mixed strategy probability p*[i] > 0
+  [OK] Mixed strategy probability p*[i] > 0
+  [OK] sum(p*) == 1 EXACT
+  [OK] Nash indifference (p*^T M)[j] == v* EXACT
+  [OK] Nash indifference (p*^T M)[j] == v* EXACT
+  [OK] Nash indifference (p*^T M)[j] == v* EXACT
+
+=== [13] MATHEMATICAL LOGIC: Kripke Paradox Fixed Point & Bochvar 4-Valued ===
+  Kripke Least Fixed Point (from 0000 in 2 iters): S3=+1, S2=+0, S1=+0 (Truth-Teller), S0=+0 (Liar!)
+  [OK] Kripke 3-valued fixed point: Liar S0 == 0 (grounded gap)
+  4-Valued Distinction: Kleene MAX(+1, 0)=+1 (OK) | Bochvar MAX(+1, NaN)=ERR (st=8)
+  [OK] Kleene MAX(+1,0)==+1 cleanly separated from Bochvar MAX(+1,NaN)==ERR
+
+=== [14] COMPLEX ANALYSIS: Exact SL(2,Z) Modular Reduction on H cap Q(i) ===
+  Initial z0 in H cap Q(i)         = 13/37+1/29i
+  Reduced z_F in Fund. Domain F    = 5397/15685+39701/15685i
+  SL(2,Z) word: 2 S-inversions, 2 T-shifts | g=[5 -2; 3 -1] det=1
+  Exact inverse g^-1(z_F)          = 13/37+1/29i
+  [OK] z_F strictly inside Modular Fundamental Domain F
+  [OK] g^-1(z_F) == z0 EXACT (0 rounding error!)
+
+=== TJS Math Lab 4 Result: 17 PASSED, 0 FAILED ===
+
+##### tjs_math_lab5
+===========================================================================
+ TJS Advanced Mathematics Lab 5: Frontier Domains [15]..[20] (Total 20!)
+===========================================================================
+
+=== [15] CODING THEORY: Perfect Ternary Golay Code [11,6,5]_3 (1x 4B BCT Word!) ===
+  Perfect Golay [11,6,5]_3: 4B BCT codeword=0x02556549 | unique syndromes=243/243
+  Exhaustive 0/1/2-trit error correction: 243 / 243 (100% PERFECT RECOVERY!)
+  [OK] Perfect Ternary Golay [11,6,5]_3 243/243 recovery
+
+=== [16] QUANTUM COMPUTING: Exact Q(i) Unitary Circuit & Qutrit Stabilizers ===
+  12-round 2-Qubit Entangling Circuit (U x S -> CNOT) over Q(i):
+    TJS UGR sum|psi_k|^2 = 1 (EXACT 1!) | Inverse circuit returns |00>: EXACT |00>
+    IEEE-754 double |sum|psi|^2 - 1| = 8.882e-16
+  [OK] Quantum circuit exact unitarity sum|psi_k|^2 == 1
+  [OK] Quantum circuit exact reversibility U^-1 U |00> == |00>
+  Qutrit Weyl-Heisenberg Symplectic Form over F_3: <g1,g2>=-1 (anti-comm), <g1,g3>=0 (commuting!)
+  [OK] Qutrit stabilizer symplectic commutation over F_3
+
+=== [17] LATTICE CRYPTO: Exact Rational LLL (delta=3/4) & Ternary NTRU ===
+  Exact Rational LLL on 4D Knapsack Lattice (scale 10^16 > 2^53, ||b_i||^2 ~ 10^32):
+    IEEE-754 double LLL: claims ||dB0||^2=25.0 (iters=66), TRUE lattice ||b||^2=832411076262748730 (CORRUPTED!)
+    Swaps=44 | Shortest reduced vector b0 = (-1, 1, -2, 0), ||b0||^2 = 6!
+  [OK] Exact rational LLL finds true short vector at 10^16 scale while double corrupts lattice
+  [OK] Exact Lovasz condition verified over Q for all k=1..3
+  NTRU Ternary Ring F_3[x]/(x^7-1): f*f_p == 1 (mod 3) inverse found=EXACT
+  [OK] NTRU balanced-ternary polynomial inverse in F_3[x]/(x^7-1)
+
+=== [18] KNOT THEORY: Exact Alexander Polynomials & Reidemeister Invariance ===
+  Trefoil 3_1 det = Delta(-1)          = 3
+  Figure-8 4_1 det = |Delta(-1)|       = -5
+  Trefoil Delta(i)                     = -1i
+  Figure-8 Delta(i)                    = 3i
+  Trefoil Delta(1/3+1/7i)              = 334/441-1/21i
+  [OK] Knot determinants: det(3_1)=3, |det(4_1)|=5
+  [OK] Alexander polynomials at t=i: -i and 3i
+  [OK] Reidemeister II move invariance exact at t=1/3+1/7i
+
+=== [19] CONTROL THEORY: Exact Routh-Hurwitz Boundary & IIR Response H(i) ===
+  Routh-Hurwitz P(s) = s^4 + 2s^3 + 3s^2 + (2 +/- 10^-18)s + 2:
+    IEEE-754 double s^1[0]: stable_pert=0.0e+00, unstable_pert=0.0e+00 (BLIND to +/-10^-18!)
+    TJS UGR exact   s^1[0]: marginal=+0, +10^-18=+1 (STABLE), -10^-18=-1 (UNSTABLE)
+  [OK] Exact Routh-Hurwitz 3-way stability at +/-10^-18 while double is blind
+  Exact IIR H(e^{j*pi/2}) = H(i)       = 81/146-225/292i
+  Exact |H(i)|^2 (power gain)          = 1053/1168
+  [OK] Exact IIR power gain |H(i)|^2 == 1053/1168
+
+=== [20] CATEGORY THEORY & BILATTICES: 8x8 Yang-Baxter & Belnap FOUR ===
+  8x8 Complex Rational Yang-Baxter (u=1/3+1/7i, v=-2/5+3/11i):
+    Non-zero entries in (LHS - RHS) across 64 complex entries: 0 (EXACT BRAID RELATION!)
+  [OK] 8x8 Yang-Baxter Equation R12(u-v)R13(u)R23(v) == R23(v)R13(u)R12(u-v) EXACT
+  Belnap-Fitting 4-Valued Bilattice FOUR on 2-bit codes {00,01,10,11} (bit operations, not TLA.*):
+    All 64 triples cross-distributive=EXACT, De Morgan & k-isotone negation=EXACT
+  [OK] 2-bit codes with bitwise operations form exact distributive Bilattice FOUR
+
+=== TJS Math Lab 5 Result: 14 PASSED, 0 FAILED ===
+
+##### tjs_math_lab6
+===========================================================================
+ TJS Advanced Mathematics Lab 6: Synthesis Domains [21]..[26] (Total 26!)
+===========================================================================
+
+=== [21] ELLIPTIC CURVES: E: y^2 = x^3 - 2, P=(3,5) [Class B2: O(n^2) Height] ===
+  [2]P: TJS y_bytes= 3B (y^2-x^3+2 == 0 EXACT) | double |y^2-x^3+2| = 3.358e-15
+  [4]P: TJS y_bytes=11B (y^2-x^3+2 == 0 EXACT) | double |y^2-x^3+2| = 1.455e-11
+  [7]P: TJS y_bytes=31B (y^2-x^3+2 == 0 EXACT) | double |y^2-x^3+2| = 2.274e-12
+  [OK] All [1]P..[7]P lie strictly on y^2 = x^3 - 2 (0 error)
+  [OK] Group associativity [3]P + [4]P == [7]P EXACT
+  [OK] Quadratic O(n^2) Neron-Tate canonical height growth confirmed
+
+=== [22] ALGEBRAIC GEOMETRY: Exact Sylvester Resultant & 3-Way Tangency ===
+  Circle x^2+y^2=1 vs Line 3x+4y = 5 +/- 10^-18 (Sylvester Resultant):
+    IEEE-754 double: secant=0.0e+00, disjoint=0.0e+00 (BLIND to +/-10^-18!)
+    TJS UGR exact  : tangent=+0, secant=+1 (2 pts), disjoint=-1 (0 pts)
+  [OK] Exact Sylvester Resultant 3-way tangency at 10^-18 while double is blind
+
+=== [23] CONVEX OPTIMIZATION: Exact Rational Simplex & Strong Duality ===
+  Exact Rational Simplex (4 pivots):
+    Primal x* = (89/41, 50/41, 62/41) | Dual y* = (45/41, 24/41, 11/41)
+    Strong Duality: c^T x* == b^T y* == 765/41 (duality gap == 0 EXACT!)
+  [OK] Exact Simplex optimum 765/41 & 0 duality gap
+  [OK] Exact Simplex primal vector x* == (89/41, 50/41, 62/41)
+
+=== [24] LIE ALGEBRAS & REP. THEORY: 4D Spin-3/2 sl(2) Casimir & Jacobi ===
+  4D Spin-3/2 sl(2, Q(i)): [H,E]=2E, [E,F]=H (EXACT) | Casimir C2 == 15/4 I_4 (EXACT)
+  Complex Q(i) Jacobi Identity [X,[Y,Z]]+[Y,[Z,X]]+[Z,[X,Y]] == 0: 0 non-zero entries
+  [OK] 4D Spin-3/2 sl(2,Q(i)) Casimir 15/4 I_4 & Jacobi == 0
+
+=== [25] ORTHOGONAL POLYNOMIALS: Exact Legendre P_0..P_6 & Gauss Quadrature ===
+  Legendre P_6(0) [exact -5/16]          = -5/16
+  3-pt Gauss-Legendre int(x^4+3x^2+1)    = 22/5
+  7x7 Exact L^2([-1,1]) Orthogonality <P_m,P_n>==(2/(2n+1))d_mn: EXACT (all 49/49!)
+  [OK] Legendre 7x7 L^2 orthogonality & exact 3-pt Gauss quadrature == 22/5
+
+=== [26] STATISTICAL MECHANICS: Spin-1 Blume-Capel (729 States via TLA.MUL) ===
+  Blume-Capel Z_enum (729 TLA states)    = 4256029361/11390625
+  Transfer Matrix Tr(T^6) [3x3]          = 4256029361/11390625
+  [OK] Blume-Capel 729-state TLA.MUL sum == Tr(T^6) == 4256029361/11390625 EXACT
+
+=== TJS Math Lab 6 Result: 9 PASSED, 0 FAILED ===
+
+##### tjs_math_lab7
+===========================================================================
+ TJS Advanced Mathematics Lab 7: Culmination Domains [27]..[32] (Total 32!)
+===========================================================================
+
+=== [27] NUMERICAL ANALYSIS: Wilkinson's Polynomial W_20(x) (15B Long Snack!) ===
+  Wilkinson W_20(x): max coeff size = 14B (<= 16B Long Snack!)
+    TJS UGR exact roots W_20(1..20)==0 : 20 / 20 | W_20'(20) = 121645100408832000 (exact 19!)
+    IEEE-754 double Horner W_20(20)    : -2.719e+10 (max |W_20(k)| = 2.719e+10 -> CATASTROPHIC!)
+  [OK] Wilkinson W_20 all 20 roots == 0 in <=16B Long Snack
+  [OK] Wilkinson W_20'(20) == 19! exact while IEEE-754 double fails by >1e9
+
+=== [28] SPECIAL FUNCTIONS: Diagonal Pade [8/8](i) of e^i (Exact |e^i|^2==1) ===
+  Diagonal Pade [8/8](i) = P_8(i) / conj(P_8(i)):
+    TJS UGR |Pade[8/8](i)|^2       = 1 (EXACT unitarity, 13B/comp!)
+    Distance to transcendental e^i = 1.110e-16 (matches double to machine epsilon!)
+  [OK] Diagonal Pade [8/8](i) exact unitarity == 1 & err < 1e-15
+
+=== [29] HYPERBOLIC GEOMETRY: Poincare Disk D cap Q(i) & Thomas Gyration ===
+  SU(1,1) invariant tanh^2(d_H/2)        = 13/41
+  Thomas Gyration factor gyr[u,v]        = 3723/3965-1364/3965i
+  |gyr[u,v]|^2 == 1 (EXACT rotation!) | Gyroassociativity == EXACT
+  [OK] SU(1,1) hyperbolic distance invariant == 13/41 EXACT
+  [OK] Poincare Disk gyroassociativity & exact unit Thomas precession
+
+=== [30] COMBINATORIAL GAME THEORY: Conway 4 Outcomes & Hackenbush ===
+  Conway Outcomes on TJS 2-bit Trits: {0|0}=*->0x3(N), {0|1}->0x1(L), {-1|0}->0x2(R), {-1|1}->0x0(P)
+  Negation symmetry: -L=0x2(R), -N=0x3(N) | Hackenbush (1/2 + 1/4 - 3/4) = 0 (P-position!)
+  [OK] Conway 4 outcome classes {P,L,R,N} exact 1-to-1 match with TJS 2-bit trits
+  [OK] Conway negation duality & exact Hackenbush zero sum
+
+=== [31] DIFF. GEOMETRY & AUTODIFF: Exact Rational Bezier Circle Curvature ===
+  Rational Bezier Circle z(3/7)          = 20/29+21/29i
+  Exact Jet AD: |z(3/7)|^2 == 1, Curvature kappa^2(3/7) == 1 (ZERO error!)
+  IEEE-754 FD (h=1e-6): |kappa^2 - 1| = 1.315e-04
+  [OK] Exact Dual-Jet AD proves Rational Bezier Circle |z|^2==1 & kappa^2==1
+
+=== [32] MATHEMATICAL FINANCE: Boyle Balanced-Ternary Trinomial Martingale ===
+  Boyle Trinomial Tree (T=6, p=(11/27, 9/27, 7/27), u=5/4, m=1, d=4/5, R=21/20):
+    Exact Call C0 = 30.886024 | Exact Put P0 = 5.507564
+    TJS UGR Put-Call Parity gap  = 0 (EXACT ZERO ARBITRAGE!)
+    IEEE-754 double Parity drift = 3.197e-14
+  [OK] Boyle Trinomial Exact Put-Call Parity C0 - P0 == S0 - K*R^-6
+
+=== TJS Math Lab 7 Result: 9 PASSED, 0 FAILED ===
+
+##### tjs_math_lab8
+===========================================================================
+ TJS Advanced Mathematics Lab 8: Domains [33]..[38] (Total 38 Domains!)
+===========================================================================
+
+=== [33] INTEGER ALGEBRAIC TOPOLOGY: RP^2 Smith Normal Form (Z/2Z Torsion!) ===
+  RP^2 (6V-15E-10F) Chain Complex: d_1*d_2==0 (0 nz)
+  SNF(d_1) diag (r=5): [1,1,1,1,1]
+  SNF(d_2) diag (r=10): [1,1,1,1,1,1,1,1,1,2]  <-- EXACT Z/2Z TORSION!
+  Integral Homology: H_0=Z^1, H_1=Z^0 (+) Z/2Z, H_2=Z^0 | chi=1
+  [OK] RP^2 exact integer SNF detects H_1(RP^2; Z) = Z/2Z torsion
+
+=== [34] 3D ROTATION GROUP SU(2) -> SO(3, Q) over Q(i) ===
+  8-step SU(2) composition: det(U)=|a|^2+|b|^2 == 1 (EXACT!) | R^T R==I_3 (EXACT) | R(-U)==R(U) (EXACT)
+  [OK] SU(2)->SO(3,Q) 8-step composition exact unitarity, orthogonality & double cover
+
+=== [35] COMPLEXITY & 3-SAT: Balanced-Ternary Partial Assignment TLA Solver ===
+  TLA 3-SAT Solver (assignment packed in 2B BCT): 6-var SAT=SAT (model=++++++) | 8-clause UNSAT=UNSAT
+  [OK] Native TLA 3-SAT solver proves SAT model & detects UNSAT conflict
+
+=== [36] ALGEBRAIC NUMBER THEORY: Gauss's Quartic Reciprocity over Z[i] ===
+  Gauss Quartic Reciprocity (pi/la)_4 == (-1)^(((N(pi)-1)/4)((N(la)-1)/4)) (la/pi)_4:
+    Verified across all 15 / 15 primary Gaussian prime pairs in Z[i] (EXACT!)
+  [OK] Gauss Quartic Reciprocity verified across all 15/15 primary prime pairs
+
+=== [37] INFORMATION THEORY & CRYPTO: Ternary Huffman & Shamir (3,5)/F_27 ===
+  7-symbol Ternary Huffman Kraft sum == 1 (EXACT)
+  Shamir (3,5) Secret Sharing over 1B F_27 (secret=0x1A): 10 / 10 subsets EXACT!
+  [OK] Ternary Huffman Kraft==1 & Shamir (3,5) over F_27 10/10 exact Lagrange recovery
+
+=== [38] SPECIAL RELATIVITY: Exact Lorentz Boosts & 10^-18 Light-Cone Causality ===
+  Relativistic Velocity Add: (3/5)(+)(5/13) == 4/5 (EXACT)
+  12 Chained Lorentz Boosts: s^2 = t^2 - x^2 == 91/36 (EXACT 0 drift!)
+  Light-Cone Causality (+/-10^-18 around photon ray 7/3):
+    IEEE-754 double: timelike=0.0e+00, spacelike=0.0e+00 (BLIND -> causality lost!)
+    TJS UGR exact  : null=+0, timelike=+1, spacelike=-1 (EXACT causal cone!)
+  [OK] Exact relativistic velocity addition & 12-boost Minkowski invariant
+  [OK] Exact 3-way Light-Cone causality at 10^-18 while double is blind
+
+=== TJS Math Lab 8 Result: 7 PASSED, 0 FAILED ===
+
+##### tjs_math_lab9
+===========================================================================
+ TJS Advanced Mathematics Lab 9: Domains [39]..[44] (Total 44 Domains!)
+===========================================================================
+
+=== [39] CELESTIAL MECHANICS: Levi-Civita z=w^2 Kepler & Sp(4, Q) ===
+  Levi-Civita z=w^2 Kepler 3-4-5 Ellipse (e=4/5): 10 / 10 steps exact == 1!
+  Symplectic Group Sp(4, Q): M^T J M == J (EXACT, all 16/16 entries exact!)
+  [OK] Levi-Civita Kepler ellipse & Sp(4,Q) symplectic preservation
+
+=== [40] VALIDATED NUMERICS: Exact Q-Interval Arithmetic & 4-Valued TLA ===
+  Validated sqrt(2) Enclosure (5 Heron steps): width = 5.719e-49 (< 10^-20! lo^2 < 2 < hi^2 EXACT!)
+  4-Valued TLA Interval Ordering: (<)=-1, (overlap)=+0, (>)=+1, (empty)=2(ERR)
+  [OK] Validated sqrt(2) rational enclosure strictly < 10^-20
+  [OK] 4-valued TLA interval ordering (-1,0,+1,ERR)
+
+=== [41] SPECTRAL THEORY: Faddeev-LeVerrier CharPoly & Cayley-Hamilton ===
+  Exact det(H_6) = c_6                     = 1/186313420339200000
+  Faddeev-LeVerrier on H_6: TJS Cayley-Hamilton p(H_6)==0 (0 nz!)
+  IEEE-754 double c_6 = -3.857e-17 vs true 5.367e-18 (rel err = 818.7% -> DESTROYED!)
+  [OK] Exact Faddeev-LeVerrier Cayley-Hamilton p(H_6)==0 while double fails >50%
+  Complex 3x3 Q(i) Faddeev-LeVerrier Cayley-Hamilton p(Z)==0: 0 non-zero entries
+  [OK] Complex Q(i) 3x3 Faddeev-LeVerrier Cayley-Hamilton p(Z) == 0 EXACT
+
+=== [42] 3-ADIC ANALYSIS: Native BCT Hensel Lifting sqrt(7) in Z_3 (48t) ===
+  Native BCT Hensel Lifting of sqrt(7) in Z_3 (ZERO divisions!):
+    x (16B Long Snack) = 12158639822826021120412
+    48-trit Z_3 stream = 0t++0+00+0+-0++++-+++-++--++-0--+-00-+0---0+-0+++
+    Valuation v_3(x^2 - 7) = 48 (>= 48 -> EXACT mod 3^48 = 7.98e22!)
+  [OK] 3-adic sqrt(7) lifted to 48 trits (16B Long Snack) with v_3(x^2-7) >= 48
+
+=== [43] RF/CIRCUIT THEORY: 4-Stage LC Ladder, S-Matrix & Smith Chart ===
+  Smith Chart Reflection Gamma == S11      = -333/3965+1156/3965i
+  Transmission S21 (passband)              = 132/793-744/793i
+  Reciprocity det(ABCD)==1 (EXACT) | Lossless |S11|^2+|S21|^2 == 1 | S^dag S off-diag == 0 (EXACT)
+  [OK] 4-stage LC ladder exact reciprocity, lossless S-matrix unitarity & Smith Chart Gamma==S11
+
+=== [44] DISCRETE EXTERIOR CALCULUS: Exact Hodge Decomposition (b1=1 Hole) ===
+  Exact Energy ||f||^2 (Pythagoras)        = 16243/450
+  Harmonic Circulation Energy ||h||^2      = 9248/3375
+  3x Mutual Orthogonality: <g,c>=0, <g,h>=0, <c,h>=0 (EXACT) | div(h)=0 nz, curl(h)=0 nz
+  [OK] Discrete Hodge Decomposition exact orthogonality, Pythagoras & harmonic circulation
+
+=== TJS Math Lab 9 Result: 8 PASSED, 0 FAILED ===
+
+##### tjs_math_lab10
+===========================================================================
+ TJS Advanced Mathematics Lab 10: Domains [45]..[50] (50 DOMAINS COMPLETE!)
+===========================================================================
+
+=== [45] SYMBOLIC INTEGRATION & CAUCHY RESIDUES OVER Q(i) ===
+  Cauchy Res_{z=i} (z^2+3z+5)/(z^4-1)        = -3/4+1i
+  Cauchy Residue Sum (all 4 poles) == 0 (EXACT) | Q(i) Partial Fractions match (EXACT)
+  [OK] Cauchy Residue sum == 0 & exact Q(i) partial fraction reconstruction
+
+=== [46] REAL ALGEBRAIC GEOMETRY: Sturm's Theorem (10^-12 Root Cluster) ===
+  Sturm Chain (len=4) on 10^-12-clustered cubic around x=1/3:
+    TJS Exact Root Counts: [0,1]=3 | cluster=2 | left_half=1 | right_half=1 (100% ISOLATED!)
+    IEEE-754 double expanded p(x_mid) = +1.388e-17 (true=+8.33e-26 -> noise drowns 10^-26 signal!)
+  [OK] Sturm's Theorem isolates 10^-12-separated roots while double polynomial drowns in 10^-16 noise
+
+=== [47] SOCIAL CHOICE THEORY: 3-Valued TLA Condorcet Paradox & Ranking ===
+  4 Parallel Elections Condorcet Cycle Detector [2x TLA.CONS]: +-00 (+:CW, -:CCW, 0:acyclic)
+  Exact Weighted Tournament Scores: A=3/2, B=14/15, C=17/30 | Sum == 3 (EXACT)
+  [OK] 2x TLA.CONS detects Condorcet paradox cycles (+-00) & exact tournament conservation == 3
+
+=== [48] NON-ASSOCIATIVE ALGEBRA: Exact 8D Octonions O_Q (Cayley-Dickson) ===
+  8D Octonions over Q(i)^4:
+    Degen 8-Square Norm N(xy)==N(x)N(y) : EXACT
+    Strict Non-Associativity [x,y,z]!=0 : CONFIRMED
+    Moufang Identity & Alternativity    : Moufang=EXACT, Alternative=EXACT
+  [OK] Exact 8D Octonions: Degen 8-square, non-associativity, Moufang & alternativity
+
+=== [49] CONTINUED FRACTIONS & FAREY: Lagrange CF of sqrt(61) -> Pell! ===
+  Lagrange CF of sqrt(61): period len=11 [7; 1,4,3,1,2,2,1,3,4,1,14] (all 22 det==+/-1: EXACT)
+  Derived Convergent 10 -> x^2 - 61 y^2 = -1 | Convergent 21 -> (1766319049, 226153980), x^2 - 61 y^2 = +1!
+  [OK] Lagrange CF derives fundamental Pell solution (1766319049, 226153980) from scratch
+
+=== [50] QUANTUM FIELD THEORY: Dirac Clifford Cl_{1,3}(Q(i)) & QED Trace ===
+  Exact QED Trace Tr(a/ b/ c/ d/)            = 13209677/396900
+  Clifford {g^mu,g^nu}==2 eta I_4 (16/16: EXACT) | (g5)^2==I_4 & {g5,g^mu}==0 (EXACT)
+  QED 4-Gamma Trace Identity LHS == RHS: EXACT (0 rounding error!)
+  [OK] Dirac Clifford Cl_{1,3}(Q(i)) anticommutation, gamma5 & QED 4-gamma trace identity
+
+=== TJS Math Lab 10 Result: 6 PASSED, 0 FAILED ===
+

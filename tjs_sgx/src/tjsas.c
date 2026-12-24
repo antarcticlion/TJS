@@ -23,13 +23,14 @@
 #define MAX_ARG    56
 #define MAX_FIXUPS 256
 #else
-#define MAX_SYMS   2048
-#define MAX_INSNS  8192
+#define MAX_SYMS   4096
+#define MAX_INSNS  16384
 #define MAX_BYTES  (256 * 1024)
 #define MAX_ARG    128
 #define MAX_FIXUPS 2048
 #endif
 #define MAX_NAME   64
+#define HASH_SIZE  512
 
 typedef enum {
     SYM_CODE = 0,
@@ -75,9 +76,13 @@ typedef struct {
 
     Symbol   syms[MAX_SYMS];
     size_t   nsyms;
+    uint16_t hash_head[HASH_SIZE];      /* Index + 1 of the last symbol with this hash, 0: none */
+    uint16_t hash_next[MAX_SYMS];       /* The one before it */
 
     AsmInsn  insns[MAX_INSNS];
     size_t   ninsns;
+    uint16_t label_at[MAX_INSNS + 1];   /* Index + 1 of a code label at this instruction, 0: none */
+    uint16_t label_next[MAX_SYMS];      /* The next label at the same instruction */
 
     uint8_t  data[MAX_BYTES];
     size_t   data_len;
@@ -132,9 +137,15 @@ static void strip_comment(char *s) {
     }
 }
 
+static size_t sym_hash(const char *name) {
+    uint32_t h = 0;
+    while (*name) h = h * 31u + (unsigned char)*name++;
+    return h % HASH_SIZE;
+}
+
 static Symbol *sym_find(AsmCtx *ctx, const char *name) {
-    for (size_t i = 0; i < ctx->nsyms; i++) {
-        if (strcmp(ctx->syms[i].name, name) == 0) return &ctx->syms[i];
+    for (size_t i = ctx->hash_head[sym_hash(name)]; i != 0; i = ctx->hash_next[i - 1u]) {
+        if (strcmp(ctx->syms[i - 1u].name, name) == 0) return &ctx->syms[i - 1u];
     }
     return NULL;
 }
@@ -150,6 +161,9 @@ static Symbol *sym_add_or_get(AsmCtx *ctx, const char *name, int line_no) {
     s = &ctx->syms[ctx->nsyms++];
     memset(s, 0, sizeof(*s));
     strncpy(s->name, name, MAX_NAME - 1);
+    size_t h = sym_hash(s->name);
+    ctx->hash_next[ctx->nsyms - 1u] = ctx->hash_head[h];
+    ctx->hash_head[h] = (uint16_t)ctx->nsyms;
     return s;
 }
 
@@ -845,7 +859,22 @@ static uint32_t measure_insn(AsmCtx *ctx, AsmInsn *in) {
     return in->op_len;
 }
 
+/* The code labels at instruction i are at pc now; true if one has moved */
+static bool move_labels(AsmCtx *ctx, size_t i, uint32_t pc) {
+    bool moved = false;
+    for (size_t s = ctx->label_at[i]; s != 0; s = ctx->label_next[s - 1u]) {
+        moved = moved || ctx->syms[s - 1u].val != (int64_t)pc;
+        ctx->syms[s - 1u].val = (int64_t)pc;
+    }
+    return moved;
+}
+
 static bool relax_and_emit(AsmCtx *ctx) {
+    for (size_t s = 0; s < ctx->nsyms; s++) {
+        if (ctx->syms[s].kind != SYM_CODE || ctx->syms[s].insn_idx > ctx->ninsns) continue;
+        ctx->label_next[s] = ctx->label_at[ctx->syms[s].insn_idx];
+        ctx->label_at[ctx->syms[s].insn_idx] = (uint16_t)(s + 1u);
+    }
     /* Initialize sizes */
     for (size_t i = 0; i < ctx->ninsns; i++) ctx->insns[i].size = ctx->insns[i].op_len + 1u;
 
@@ -855,15 +884,7 @@ static bool relax_and_emit(AsmCtx *ctx) {
         uint32_t cur_pc = 0;
 
         for (size_t i = 0; i < ctx->ninsns; i++) {
-            /* Update code labels attached to instruction i */
-            for (size_t s = 0; s < ctx->nsyms; s++) {
-                if (ctx->syms[s].kind == SYM_CODE && ctx->syms[s].insn_idx == i) {
-                    if (ctx->syms[s].val != (int64_t)cur_pc) {
-                        ctx->syms[s].val = (int64_t)cur_pc;
-                        changed = true;
-                    }
-                }
-            }
+            if (move_labels(ctx, i, cur_pc)) changed = true;
             ctx->insns[i].pc = cur_pc;
             uint32_t sz = measure_insn(ctx, &ctx->insns[i]);
             if (sz != ctx->insns[i].size) {
@@ -872,15 +893,7 @@ static bool relax_and_emit(AsmCtx *ctx) {
             }
             cur_pc += sz;
         }
-        /* Labels at end of code section */
-        for (size_t s = 0; s < ctx->nsyms; s++) {
-            if (ctx->syms[s].kind == SYM_CODE && ctx->syms[s].insn_idx == ctx->ninsns) {
-                if (ctx->syms[s].val != (int64_t)cur_pc) {
-                    ctx->syms[s].val = (int64_t)cur_pc;
-                    changed = true;
-                }
-            }
-        }
+        if (move_labels(ctx, ctx->ninsns, cur_pc)) changed = true; /* labels at the end of the code */
         if (!changed) break;
     }
 

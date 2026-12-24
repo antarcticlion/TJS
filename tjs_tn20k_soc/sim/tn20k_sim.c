@@ -1271,11 +1271,13 @@ int main(int argc, char **argv) {
     const uint64_t batch_steps = 2000000u;
     int64_t t_start = now_ns();
     s->pace_base_ns = t_start;
+    uint64_t prog_clk = 0, prog_insn = 0; /* at the first instruction of the program: the BootROM is done */
     for (uint64_t step = 0;; step++) {
         if (max_steps == 0u && !s->uart0_live_stdin && uart0_rx_level(s) == s->uart0_rx_w - s->uart0_rx_r)
             max_steps = step + batch_steps; /* No limit while keys or bytes can still come */
         if (max_steps != 0u && step >= max_steps) break;
         soc_step(s);
+        if (prog_clk == 0u && s->core.pc >> 28 == 2u) { prog_clk = s->clk; prog_insn = s->core.insn_cnt; }
         if (real_speed) pace(s);
         if (!s->core.run_en || s->core.halted) break;
     }
@@ -1293,6 +1295,10 @@ int main(int argc, char **argv) {
         double host = (double)(now_ns() - t_start) / 1e9, sim = (double)s->clk / SIM_CLK_HZ;
         fprintf(stderr, "\n[tn20k_sim] %llu instructions, %llu clocks = %.3f ms at 54 MHz (%.3f ms with the UART output)\n",
                 (unsigned long long)s->core.insn_cnt, (unsigned long long)run_clk, (double)run_clk / (SIM_CLK_HZ / 1000u), sim * 1e3);
+        if (prog_clk != 0u)
+            fprintf(stderr, "[tn20k_sim] program alone: %llu instructions, %llu clocks = %.3f ms, V-Heap %u bytes\n",
+                    (unsigned long long)(s->core.insn_cnt - prog_insn), (unsigned long long)(run_clk - prog_clk),
+                    (double)(run_clk - prog_clk) / (SIM_CLK_HZ / 1000u), (unsigned)(s->core.vheap_top - s->core.vheap_base));
         fprintf(stderr, "[tn20k_sim] host time %.3f s, %.2f x real speed", host, host > 0.0 ? sim / host : 0.0);
         if (s->pace_lag_ns > 0) fprintf(stderr, ", host too slow for %.3f s", (double)s->pace_lag_ns / 1e9);
         fprintf(stderr, "\n");

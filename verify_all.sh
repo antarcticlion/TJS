@@ -93,6 +93,9 @@ python3 "$ROOT/tjs_sgx/tests/fuzz_sgtcc.py" "$BIN" --programs 20 --values 1 --se
 echo "=== Software Bignum (include/tjsbig.h on the VM and the emulator vs Python) ==="
 python3 "$ROOT/tjs_conformance/bignum_conformance.py" "$BIN" --cases 600 --sim "$TMPB/tjs_tn20k_sim" --out "$TMPB/bignum"
 
+echo "=== The 50 math domains on the VM and the emulator, with the clocks of each ==="
+python3 "$ROOT/tjs_conformance/math50_clocks.py" "$BIN" "$TMPB/tjs_tn20k_sim" --out "$TMPB/math50"
+
 echo "=== [6/8] ISA Conformance (VM / RTL / tn20k_sim vs independent Python model) ==="
 python3 "$ROOT/tjs_conformance/isa_conformance.py" --build "$TMPB/conformance"
 

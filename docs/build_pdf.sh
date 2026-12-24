@@ -361,7 +361,7 @@ def build_test_report_pdf():
     meta_end = lines.index("---")
     meta = [line.strip() for line in lines[1:meta_end] if line.strip()]
     body = "\n".join(lines[meta_end + 1:])
-    body = re.sub(r"(?m)^(## [45]\. )", PAGE_BREAK + r"\1", body)
+    body = re.sub(r"(?m)^(## [456]\. )", PAGE_BREAK + r"\1", body)
     yaml_header = (
         "---\n"
         f"title: {json.dumps(title, ensure_ascii=False)}\n"
@@ -379,13 +379,15 @@ def build_test_report_pdf():
         2: [18, 82],
         3: [40, 20, 15, 15, 10],
         4: [40, 30, 30],
-        5: [34, 14, 11, 12, 11, 10, 8],
+        5: [28, 12, 9, 10, 9, 12, 12, 8],
         6: [75, 25],
         7: [6, 14, 32, 30, 18],
         8: [6, 14, 8, 7, 35, 23, 7],
+        9: [6, 19, 11, 7, 7, 6, 19, 11, 7, 7],
+        10: [9, 25, 15, 18, 16, 17],
     }
-    sizes = {1: 16, 5: 15, 7: 15, 8: 15}
-    postprocess_tables(docx, widths, sizes)
+    sizes = {1: 16, 3: 15, 4: 14, 5: 14, 7: 15, 8: 15, 9: 14}
+    postprocess_tables(docx, widths, sizes, keep_together={9, 10})
     return docx, HERE / "TJS_Math50_Test_Report.pdf"
 
 jobs = [build_design_pdf(), build_test_report_pdf()]
