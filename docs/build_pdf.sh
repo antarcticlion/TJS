@@ -3,7 +3,8 @@
 #   - design: docs/TLA-VM_Setun-Stream_Architecture_Design{,_en}.pdf
 #   - test:   docs/TJS_Math50_Test_Report{,_en}.pdf
 #   - isa:    docs/TJS_ISA_v07_Reference{,_en}.pdf
-# usage: build_pdf.sh [design | design_en | test | test_en | isa | isa_en]...   (default: all)
+#   - ext:    docs/TJS_sgtcc_Extensions{,_en}.pdf
+# usage: build_pdf.sh [design | design_en | test | test_en | isa | isa_en | ext | ext_en]...   (default: all)
 # Requires: python3 (lxml), pandoc, LibreOffice (soffice), Noto CJK fonts.
 set -euo pipefail
 
@@ -437,8 +438,8 @@ def build_test_report_pdf(en):
     postprocess_tables(docx, widths, sizes, keep_together={9, 10})
     return docx, HERE / f"{name}.pdf"
 
-def build_isa_pdf(en):
-    name = "TJS_ISA_v07_Reference" + pick(en, "", "_en")
+def build_isa_pdf(en, name="TJS_ISA_v07_Reference"):
+    name += pick(en, "", "_en")
     lines = (HERE / f"{name}.md").read_text(encoding="utf-8").splitlines()
     title = lines[0][2:].strip()
     meta_end = lines.index("---")
@@ -447,16 +448,23 @@ def build_isa_pdf(en):
     # Widths follow the header of each table
     weights = {"項目": [14, 86], "命令6": [17, 17, 8, 18, 29, 11], "符号9": [9, 12, 16] * 3, "最上位＼下位": [12] + [10] * 9,
                "最初のバイト": [14, 9, 9, 68], "名前": [16, 12, 34, 14, 24], "方針": [8, 20, 72], "番号": [9, 24, 67], "原因": [20, 14, 20, 46],
-               "表記": [22, 78], "ビット2": [12, 88], "ビット3": [12, 14, 74], "タグ": [12, 88], "値": [30, 70], "最初のバイトの上位 2 ビット": [30, 18, 52], "指示": [38, 62], "命令4": [18, 32, 18, 32], "種類": [16, 50, 34], "番地": [32, 68], "項目3": [28, 36, 36]}
+               "表記": [22, 78], "ビット2": [12, 88], "ビット3": [12, 14, 74], "タグ": [12, 88], "値": [30, 70], "最初のバイトの上位 2 ビット": [30, 18, 52], "指示": [38, 62], "命令4": [18, 32, 18, 32], "種類": [16, 50, 34], "番地": [32, 68], "項目3": [28, 36, 36],
+               # sgtcc guide
+               "拡張": [36, 52, 12], "型3": [40, 34, 26], "型の計算": [16, 40, 44], "式2": [50, 50], "式3": [36, 24, 40], "変換": [32, 68], "書き方": [22, 20, 58],
+               "書き方C99": [28, 28, 44], "定数の名前": [56, 44], "方針2": [22, 78], "設定": [32, 46, 22], "関数4": [40, 11, 17, 32], "関数2": [44, 56], "ファイル": [18, 82], "使えないもの": [58, 42], "翻訳の上限": [40, 24, 36]}
     same = {"Item": "項目", "Instruction": "命令", "Code": "符号", "Top \\ lower": "最上位＼下位", "First byte": "最初のバイト", "Name": "名前", "Policy": "方針",
-            "Number": "番号", "Cause": "原因", "Notation": "表記", "Directive": "指示", "Kind": "種類", "Address": "番地", "Bits": "ビット", "Tag": "タグ", "Value": "値", "Upper 2 bits of the first byte": "最初のバイトの上位 2 ビット"}
+            "Number": "番号", "Cause": "原因", "Notation": "表記", "Directive": "指示", "Kind": "種類", "Address": "番地", "Bits": "ビット", "Tag": "タグ", "Value": "値", "Upper 2 bits of the first byte": "最初のバイトの上位 2 ビット",
+            "Extension": "拡張", "Expression": "式", "Conversion": "変換", "Function": "関数", "File": "ファイル", "Not available": "使えないもの"}
+    special = {("型", "`/`"): "型の計算", ("Type", "`/`"): "型の計算", ("型", "値"): "型3", ("Type", "Values"): "型3", ("名前", "値"): "定数の名前", ("Name", "Value"): "定数の名前",
+               ("書き方", "例"): "書き方", ("Form", "Example"): "書き方", ("書き方", "意味"): "設定", ("Form", "Meaning"): "設定", ("書き方", "C99"): "書き方C99", ("Code", "C99"): "書き方C99",
+               ("方針", "上限を超えたとき"): "方針2", ("Policy", "Beyond the limit"): "方針2", ("方針", "結果"): "方針2", ("Policy", "Result"): "方針2", ("項目", "PC 版"): "翻訳の上限", ("Item", "PC"): "翻訳の上限"}
     widths, sizes, together = {}, {}, set()
     idx = 0
     for k, line in enumerate(lines):
         if re.match(r"\| :?---", line) and lines[k - 1].startswith("|"):
             idx += 1
             head = [c.strip() for c in lines[k - 1].strip("|").split("|")] if "\\" not in lines[k - 1] else ["最上位＼下位"] + [""] * 9
-            key = same.get(head[0], head[0])
+            key = special.get(tuple(head[:2])) or same.get(head[0], head[0])
             widths[idx] = weights.get(f"{key}{len(head)}") or weights.get(key)
             sizes[idx] = {6: 16, 9: 15, 10: 13}.get(len(head), 17)
             if len(head) not in (6, 9):
@@ -464,7 +472,7 @@ def build_isa_pdf(en):
     body = "\n".join(lines)
     body = re.sub(r'<a id="([^"]+)"></a>\n\n(#### .*)', r"\2 {#\1}", body)
     body = body.replace("<br>", " `<w:r><w:br/></w:r>`{=openxml}")  # The space keeps the code spans apart
-    body = re.sub(r"(?m)^(## [4-7]\. |### 6\.5 )", PAGE_BREAK + r"\1", body)
+    body = re.sub(r"(?m)^(## [4-7]\. |### 6\.5 )" if "ISA" in name else r"(?m)^(## 8\. )", PAGE_BREAK + r"\1", body)
     yaml_header = f"---\ntitle: {json.dumps(title, ensure_ascii=False)}\nlang: {pick(en, 'ja-JP', 'en-US')}\n---\n\n"
     md = TMP / f"{name}.md"
     md.write_text(yaml_header + "\n".join(line + "  " if line.startswith("**") else line for line in meta) + "\n\n" + "\n".join(make_toc(lines, en))
@@ -476,7 +484,7 @@ def build_isa_pdf(en):
     postprocess_tables(docx, widths, sizes, keep_together=together, manual=True)
     return docx, HERE / f"{name}.pdf"
 
-BUILD = {"design": build_design_pdf, "test": build_test_report_pdf, "isa": build_isa_pdf}
+BUILD = {"design": build_design_pdf, "test": build_test_report_pdf, "isa": build_isa_pdf, "ext": lambda en: build_isa_pdf(en, "TJS_sgtcc_Extensions")}
 names = sys.argv[4:] or [n + e for n in BUILD for e in ("", "_en")]
 if any(n.removesuffix("_en") not in BUILD for n in names):
     sys.exit(f"usage: build_pdf.sh [{' | '.join(n + e for n in BUILD for e in ('', '_en'))}]...")

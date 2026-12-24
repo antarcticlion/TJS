@@ -4,7 +4,7 @@
 
 分数を丸めずに計算する仮想マシン（VM）を、C コンパイラやアセンブラとともに作り、同じ命令セットを FPGA ボード Tang Nano 20K 向けの Verilog でも実装しています。数値は平衡三進数（各桁が −1・0・+1）で符号化します。
 
-> **English summary**: TJS is a stack VM whose native number type is the exact (Gaussian) rational, encoded in balanced ternary. This repository has the VM, a C99-like compiler, an assembler, a small RTOS, and a Verilog SoC for the Tang Nano 20K with a clock-counting emulator. It also measures where ternary encoding helps and where it does not. Everything so far is verified on a PC and in simulation only; it has not run on real FPGA hardware. The design specification, the instruction set reference manual and the 50-domain test report have English editions (see the table under 文書); the other documents are in Japanese.
+> **English summary**: TJS is a stack VM whose native number type is the exact (Gaussian) rational, encoded in balanced ternary. This repository has the VM, a C99-like compiler, an assembler, a small RTOS, and a Verilog SoC for the Tang Nano 20K with a clock-counting emulator. It also measures where ternary encoding helps and where it does not. Ready-to-run binaries for Linux and Windows are on the [Releases](https://github.com/antarcticlion/TJS/releases) page. Everything so far is verified on a PC and in simulation only; it has not run on real FPGA hardware. The design specification, the instruction set reference manual, the guide to the compiler extensions and the 50-domain test report have English editions (see the table under 文書); the other documents are in Japanese.
 
 ## いまの状態
 
@@ -46,7 +46,21 @@ int main(void) {
 (1/10 + 2/10 == 3/10) = 1
 ```
 
-## 使い方（Linux / WSL2）
+## ビルド済みの配布物
+
+[Releases](https://github.com/antarcticlion/TJS/releases) から、Linux（x86_64）版か Windows（64ビット）版をダウンロードして展開すると、コンパイルの準備なしで使えます。翻訳済みのサンプルと、上の例の `third.c` も入っています。
+
+```sh
+tar xzf tjs-v0.7.0-linux-x86_64.tar.gz
+cd tjs-v0.7.0-linux-x86_64
+bin/sgtcc -Iinclude third.c -o third.tja     # C → アセンブリ
+bin/tjsas third.tja -o third.tjs             # アセンブリ → 実行形式
+bin/tjsvm --stdio third.tjs                  # 実行
+```
+
+macOS などでは、次の節の手順でソースからビルドしてください。
+
+## ソースからの使い方（Linux / WSL2）
 
 必要なもの：gcc、make、python3。RTL シミュレーションには Icarus Verilog（`iverilog`）も使います。
 
@@ -81,7 +95,7 @@ gcc -std=c99 -O2 -I../tjs_sgx/src -I../tjs_rp2350_mculink/include -o tn20k_sim \
 
 | パス | 内容 |
 | :--- | :--- |
-| [`tjs_sgx/`](tjs_sgx/) | VM（`tjsvm`）、アセンブラ（`tjsas`）、逆アセンブラ（`tjsdis`）、C コンパイラ（`sgtcc`）、サンプル。携帯機 sgnano 向けの `.sgx` も作れる |
+| [`tjs_sgx/`](tjs_sgx/) | VM（`tjsvm`）、アセンブラ（`tjsas`）、逆アセンブラ（`tjsdis`）、C コンパイラ（`sgtcc`）、サンプル。携帯機 sgnano 向けの `.sgx` は、SDK との相違の修正が必要（[詳細](tjs_sgx/README.md#ビルドと実行)） |
 | [`tjs_tn20k_soc/`](tjs_tn20k_soc/) | Tang Nano 20K 向けの SoC（1コア）の Verilog、ブート ROM、ファームウェア、エミュレータ `tn20k_sim`、シェル `tjssh` |
 | [`tjs_beatos/`](tjs_beatos/) | リアルタイム OS `TJSBEATOS` |
 | [`tjs_rp2350_mculink/`](tjs_rp2350_mculink/) | RP2350B と TN20K を22ピンでつなぐブリッジ |
@@ -98,6 +112,7 @@ gcc -std=c99 -O2 -I../tjs_sgx/src -I../tjs_rp2350_mculink/include -o tn20k_sim \
 | :--- | :--- |
 | 設計仕様書（日本語：[Markdown](docs/TLA-VM_Setun-Stream_Architecture_Design.md)・[PDF](docs/TLA-VM_Setun-Stream_Architecture_Design.pdf)、English: [Markdown](docs/TLA-VM_Setun-Stream_Architecture_Design_en.md)・[PDF](docs/TLA-VM_Setun-Stream_Architecture_Design_en.pdf)） | 設計、理論（Theory v1.1）、ISA v0.7 の全命令とクロック数、分母の成長と丸めの比較 |
 | 命令リファレンスマニュアル（日本語：[Markdown](docs/TJS_ISA_v07_Reference.md)・[PDF](docs/TJS_ISA_v07_Reference.pdf)、English: [Markdown](docs/TJS_ISA_v07_Reference_en.md)・[PDF](docs/TJS_ISA_v07_Reference_en.pdf)） | ISA v0.7 の命令一覧と、各命令の符号・動作・トラップ・クロック・例 |
+| `sgtcc` 言語拡張ガイド（日本語：[Markdown](docs/TJS_sgtcc_Extensions.md)・[PDF](docs/TJS_sgtcc_Extensions.pdf)、English: [Markdown](docs/TJS_sgtcc_Extensions_en.md)・[PDF](docs/TJS_sgtcc_Extensions_en.pdf)） | C にない拡張（有理数、三値の比較と分岐、丸め、トラップ、組み込み関数）と、C99 と違うところ |
 | 50分野の試験書（日本語：[Markdown](docs/TJS_Math50_Test_Report.md)・[PDF](docs/TJS_Math50_Test_Report.pdf)、English: [Markdown](docs/TJS_Math50_Test_Report_en.md)・[PDF](docs/TJS_Math50_Test_Report_en.pdf)） | 数学・数理物理50分野の試験内容、成績、分野ごとの計算時間 |
 | [三進と二進の比較実験](docs/TJS_Radix_Comparison_Report.md) | 速度、記憶量、丸め、回路規模の比較 |
 | [TN20K のレジスタ一覧](docs/TJS_TN20K_Register_Map.md) | 番地、割り込み、周辺回路のレジスタ |

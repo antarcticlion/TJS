@@ -51,6 +51,8 @@
 
 ### 1. sgnano 向けクロスビルド（arm-none-eabi-gcc + CMake + Ninja）
 
+**いまは、sgnano の実際の SDK ではコンパイルできません**（2026-12-24 に確認）。`src/tjs_hal_sgx.c` は試験用の模擬ヘッダ（`tests/sgx_mock/sgx_api.h`）に合わせてあり、`ra_open`・`read_file`・`key` の引数が SDK と違います。修正した後の手順は次のとおりです。
+
 ```sh
 cmake -S . -B build -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-arm-none-eabi.cmake \
@@ -58,7 +60,7 @@ cmake -S . -B build -G Ninja \
 cmake --build build
 ```
 
-`build/sgx/` に `tjsvm.sgx`, `tjsas.sgx`, `tjsdis.sgx`, `sgtcc.sgx` の 4 本が生成されます。
+`build/sgx/` に `tjsvm.sgx`, `tjsas.sgx`, `tjsdis.sgx`, `sgtcc.sgx` の 4 本ができます。
 
 ### 2. sgnano (`sgsh`) でのセルフコンパイル＆実行例
 
