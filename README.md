@@ -4,7 +4,7 @@
 
 分数を丸めずに計算する仮想マシン（VM）を、C コンパイラやアセンブラとともに作り、同じ命令セットを FPGA ボード Tang Nano 20K 向けの Verilog でも実装しています。数値は平衡三進数（各桁が −1・0・+1）で符号化します。
 
-> **English summary**: TJS is a stack VM whose native number type is the exact (Gaussian) rational, encoded in balanced ternary. This repository has the VM, a C99-like compiler, an assembler, a small RTOS, and a Verilog SoC for the Tang Nano 20K with a clock-counting emulator. It also measures where ternary encoding helps and where it does not. Everything so far is verified on a PC and in simulation only; it has not run on real FPGA hardware. The documents are in Japanese.
+> **English summary**: TJS is a stack VM whose native number type is the exact (Gaussian) rational, encoded in balanced ternary. This repository has the VM, a C99-like compiler, an assembler, a small RTOS, and a Verilog SoC for the Tang Nano 20K with a clock-counting emulator. It also measures where ternary encoding helps and where it does not. Everything so far is verified on a PC and in simulation only; it has not run on real FPGA hardware. The design specification, the instruction set reference manual and the 50-domain test report have English editions (see the table under 文書); the other documents are in Japanese.
 
 ## いまの状態
 
@@ -96,8 +96,9 @@ gcc -std=c99 -O2 -I../tjs_sgx/src -I../tjs_rp2350_mculink/include -o tn20k_sim \
 
 | 文書 | 内容 |
 | :--- | :--- |
-| 設計仕様書（[Markdown](docs/TLA-VM_Setun-Stream_Architecture_Design.md)・[PDF](docs/TLA-VM_Setun-Stream_Architecture_Design.pdf)） | 設計、理論（Theory v1.1）、ISA v0.7 の全命令とクロック数、分母の成長と丸めの比較 |
-| 50分野の試験書（[Markdown](docs/TJS_Math50_Test_Report.md)・[PDF](docs/TJS_Math50_Test_Report.pdf)） | 数学・数理物理50分野の試験内容、成績、分野ごとの計算時間 |
+| 設計仕様書（日本語：[Markdown](docs/TLA-VM_Setun-Stream_Architecture_Design.md)・[PDF](docs/TLA-VM_Setun-Stream_Architecture_Design.pdf)、English: [Markdown](docs/TLA-VM_Setun-Stream_Architecture_Design_en.md)・[PDF](docs/TLA-VM_Setun-Stream_Architecture_Design_en.pdf)） | 設計、理論（Theory v1.1）、ISA v0.7 の全命令とクロック数、分母の成長と丸めの比較 |
+| 命令リファレンスマニュアル（日本語：[Markdown](docs/TJS_ISA_v07_Reference.md)・[PDF](docs/TJS_ISA_v07_Reference.pdf)、English: [Markdown](docs/TJS_ISA_v07_Reference_en.md)・[PDF](docs/TJS_ISA_v07_Reference_en.pdf)） | ISA v0.7 の命令一覧と、各命令の符号・動作・トラップ・クロック・例 |
+| 50分野の試験書（日本語：[Markdown](docs/TJS_Math50_Test_Report.md)・[PDF](docs/TJS_Math50_Test_Report.pdf)、English: [Markdown](docs/TJS_Math50_Test_Report_en.md)・[PDF](docs/TJS_Math50_Test_Report_en.pdf)） | 数学・数理物理50分野の試験内容、成績、分野ごとの計算時間 |
 | [三進と二進の比較実験](docs/TJS_Radix_Comparison_Report.md) | 速度、記憶量、丸め、回路規模の比較 |
 | [TN20K のレジスタ一覧](docs/TJS_TN20K_Register_Map.md) | 番地、割り込み、周辺回路のレジスタ |
 | [V1 の既知の不具合と制限](docs/TJS_V1_Known_Limitations.md) | ブランチ `V1`（ISA v0.6）の制限と避け方 |
