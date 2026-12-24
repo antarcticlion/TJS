@@ -3674,7 +3674,7 @@ main:
 
 ; ( n -- 1 + 1/2 + ... + 1/n )
 harmonic:
-    ENTER 2                 ; variable 0 is n, variable 1 the sum (starts at 0)
+    ENTER 2                 ; variable 0 is n, 1 is the sum (0)
     STORE.L 0
 loop:
     LOAD.L 0
@@ -3747,7 +3747,7 @@ start:
     SET.LIM
     LIT.S 1/31
     LIT.S 1/37
-    ADD                     ; the denominator 1147 does not fit in 2 bytes
+    ADD                     ; 1147 does not fit in 2 bytes
     HALT
 
 handler:
@@ -3840,7 +3840,7 @@ handler:
     STORE.D
     CTX.SET.SP
     CTX.SET.EPC
-    RET.TRAP                ; continue with the task that was waiting
+    RET.TRAP                ; go to the waiting task
 
 .data
 other: .word task_b, 0x200000 ; bank 2, empty stacks

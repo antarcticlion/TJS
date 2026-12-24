@@ -165,6 +165,9 @@ def postprocess_tables(docx_path, width_weights, table_sizes, keep_together=(), 
                             fonts.set(q(f), "Noto Sans Mono CJK JP")
                         style.addnext(fonts)
             if manual:
+                for para in root.iterfind(".//w:body/w:p", NS):
+                    if "".join(para.itertext()) in ("例：", "Example:", "Examples:"):
+                        keep_with_next(para)
                 for code in root.xpath(".//w:body/w:p[w:pPr/w:pStyle/@w:val='SourceCode']", namespaces=NS):
                     if len(code.findall(".//w:br", NS)) < 40:
                         code.find("w:pPr/w:pStyle", NS).addnext(etree.Element(q("keepLines")))
@@ -443,7 +446,7 @@ def build_isa_pdf(en):
     lines = lines[meta_end + 1:]
     # Widths follow the header of each table
     weights = {"項目": [14, 86], "命令6": [17, 17, 8, 18, 29, 11], "符号9": [9, 12, 16] * 3, "最上位＼下位": [12] + [10] * 9,
-               "最初のバイト": [15, 9, 6, 70], "名前": [16, 12, 34, 14, 24], "方針": [8, 20, 72], "番号": [9, 24, 67], "原因": [20, 14, 20, 46],
+               "最初のバイト": [14, 9, 9, 68], "名前": [16, 12, 34, 14, 24], "方針": [8, 20, 72], "番号": [9, 24, 67], "原因": [20, 14, 20, 46],
                "表記": [22, 78], "ビット2": [12, 88], "ビット3": [12, 14, 74], "タグ": [12, 88], "値": [30, 70], "最初のバイトの上位 2 ビット": [30, 18, 52], "指示": [38, 62], "命令4": [18, 32, 18, 32], "種類": [16, 50, 34], "番地": [32, 68], "項目3": [28, 36, 36]}
     same = {"Item": "項目", "Instruction": "命令", "Code": "符号", "Top \\ lower": "最上位＼下位", "First byte": "最初のバイト", "Name": "名前", "Policy": "方針",
             "Number": "番号", "Cause": "原因", "Notation": "表記", "Directive": "指示", "Kind": "種類", "Address": "番地", "Bits": "ビット", "Tag": "タグ", "Value": "値", "Upper 2 bits of the first byte": "最初のバイトの上位 2 ビット"}
@@ -461,7 +464,7 @@ def build_isa_pdf(en):
     body = "\n".join(lines)
     body = re.sub(r'<a id="([^"]+)"></a>\n\n(#### .*)', r"\2 {#\1}", body)
     body = body.replace("<br>", " `<w:r><w:br/></w:r>`{=openxml}")  # The space keeps the code spans apart
-    body = re.sub(r"(?m)^(## [4-7]\. )", PAGE_BREAK + r"\1", body)
+    body = re.sub(r"(?m)^(## [4-7]\. |### 6\.5 )", PAGE_BREAK + r"\1", body)
     yaml_header = f"---\ntitle: {json.dumps(title, ensure_ascii=False)}\nlang: {pick(en, 'ja-JP', 'en-US')}\n---\n\n"
     md = TMP / f"{name}.md"
     md.write_text(yaml_header + "\n".join(line + "  " if line.startswith("**") else line for line in meta) + "\n\n" + "\n".join(make_toc(lines, en))
