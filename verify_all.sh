@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 TMPB="${TJS_TMP_BUILD:-/tmp/tjs_verify_build}"
 mkdir -p "$TMPB"
 
-echo "=== [1/8] TJS SW Toolchain (tjsvm built-in tests, tjsas + tjsdis + sgtcc on 25 samples, random C programs, Math Labs 1-10 + Chaos Tradeoff) ==="
+echo "=== [1/8] TJS SW Toolchain (tjsvm built-in tests, tjsas + tjsdis + sgtcc on 25 samples, random C programs, preprocessor against gcc -E, sgnano versions on a mock firmware, Math Labs 1-10 + Chaos Tradeoff) ==="
 if command -v make >/dev/null 2>&1; then
   (cd "$ROOT/tjs_sgx" && make all mock test)
   BIN="$ROOT/tjs_sgx"
@@ -16,11 +16,18 @@ else
     gcc $FL -o "$TMPB/tjsas"  $CO src/tjs_isa.c src/tjs_hal_host.c src/tjsas.c && \
     gcc $FL -o "$TMPB/tjsdis" $CO src/tjs_isa.c src/tjs_hal_host.c src/tjsdis.c && \
     gcc $FL -o "$TMPB/sgtcc"  $CO src/sgtcc_parse.c src/sgtcc_codegen.c src/tjs_hal_host.c && \
+    MK="$FL -DTJS_TARGET_SGX -Itests/sgx_mock" && MO="$CO src/tjs_hal_sgx.c tests/sgx_mock/sgx_mock_runner.c" && \
+    gcc $MK -o "$TMPB/tjsvm_mock"  $MO src/tjs_vm_app.c && \
+    gcc $MK -o "$TMPB/tjsas_mock"  $MO src/tjs_isa.c src/tjsas.c && \
+    gcc $MK -o "$TMPB/tjsdis_mock" $MO src/tjs_isa.c src/tjsdis.c && \
+    gcc $MK -o "$TMPB/sgtcc_mock"  $MO src/sgtcc_parse.c src/sgtcc_codegen.c && \
     "$TMPB/tjsvm" --test)
   BIN="$TMPB"
 fi
 python3 "$ROOT/tjs_sgx/tests/check_samples.py" "$BIN" --out "$TMPB/samples"
 python3 "$ROOT/tjs_sgx/tests/fuzz_sgtcc.py" "$BIN" --programs 60 --values 1000
+python3 "$ROOT/tjs_sgx/tests/check_preprocessor.py" "$BIN"
+python3 "$ROOT/tjs_sgx/tests/check_sgx_mock.py" "$BIN"
 BM_TJS="$TMPB/samples/10_tn20k_baremetal.tjs"
 
 (cd "$ROOT/tjs_sgx" && for n in "" 2; do gcc -std=c99 -D_POSIX_C_SOURCE=199309L -O2 -Wall -Wextra -Werror -pedantic -Isrc "tests/tjs_math_lab$n.c" src/tjs_bct.c src/tjs_ugr.c src/tjs_vm.c -lm -o "$TMPB/tjs_math_lab$n" && "$TMPB/tjs_math_lab$n" > /dev/null || exit 1; done && echo "  [PASS] tjs_math_lab, tjs_math_lab2 (Domains 1..8) ran to the end")

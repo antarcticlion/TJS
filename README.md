@@ -48,11 +48,11 @@ int main(void) {
 
 ## ビルド済みの配布物
 
-[Releases](https://github.com/antarcticlion/TJS/releases) から、Linux（x86_64）版か Windows（64ビット）版をダウンロードして展開すると、コンパイルの準備なしで使えます。翻訳済みのサンプルと、上の例の `third.c` も入っています。
+[Releases](https://github.com/antarcticlion/TJS/releases) から、Linux（x86_64）版か Windows（64ビット）版をダウンロードして展開すると、コンパイルの準備なしで使えます。翻訳済みのサンプルと、上の例の `third.c` も入っています。携帯機 sgnano 向けの `.sgx` もあります（QEMU で確認、実機は【未測定】）。
 
 ```sh
-tar xzf tjs-v0.7.0-linux-x86_64.tar.gz
-cd tjs-v0.7.0-linux-x86_64
+tar xzf tjs-v0.7.1-linux-x86_64.tar.gz
+cd tjs-v0.7.1-linux-x86_64
 bin/sgtcc -Iinclude third.c -o third.tja     # C → アセンブリ
 bin/tjsas third.tja -o third.tjs             # アセンブリ → 実行形式
 bin/tjsvm --stdio third.tjs                  # 実行
@@ -95,7 +95,7 @@ gcc -std=c99 -O2 -I../tjs_sgx/src -I../tjs_rp2350_mculink/include -o tn20k_sim \
 
 | パス | 内容 |
 | :--- | :--- |
-| [`tjs_sgx/`](tjs_sgx/) | VM（`tjsvm`）、アセンブラ（`tjsas`）、逆アセンブラ（`tjsdis`）、C コンパイラ（`sgtcc`）、サンプル。携帯機 sgnano 向けの `.sgx` は、SDK との相違の修正が必要（[詳細](tjs_sgx/README.md#ビルドと実行)） |
+| [`tjs_sgx/`](tjs_sgx/) | VM（`tjsvm`）、アセンブラ（`tjsas`）、逆アセンブラ（`tjsdis`）、C コンパイラ（`sgtcc`）、サンプル。携帯機 sgnano 向けの `.sgx` もビルドできる（QEMU で確認、実機は【未測定】。[詳細](tjs_sgx/README.md#ビルドと実行)） |
 | [`tjs_tn20k_soc/`](tjs_tn20k_soc/) | Tang Nano 20K 向けの SoC（1コア）の Verilog、ブート ROM、ファームウェア、エミュレータ `tn20k_sim`、シェル `tjssh` |
 | [`tjs_beatos/`](tjs_beatos/) | リアルタイム OS `TJSBEATOS` |
 | [`tjs_rp2350_mculink/`](tjs_rp2350_mculink/) | RP2350B と TN20K を22ピンでつなぐブリッジ |

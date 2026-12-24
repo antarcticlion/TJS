@@ -13,17 +13,20 @@ Compiler *sgtcc_create(void) {
     cc->tokens     = (Token *)calloc(SGTCC_MAX_TOKENS, sizeof(Token));
     cc->nodes      = (AstNode *)calloc(SGTCC_MAX_NODES, sizeof(AstNode));
     cc->strs       = (StrPoolEntry *)calloc(SGTCC_MAX_STRS, sizeof(StrPoolEntry));
-    cc->ginit_pool = (TjsUgr *)calloc(SGTCC_MAX_GINITS, sizeof(TjsUgr));
+    cc->ginit_val  = (int *)calloc(SGTCC_MAX_GINITS, sizeof(int));
+    cc->consts     = (TjsUgr *)calloc(SGTCC_MAX_CONSTS, sizeof(TjsUgr));
     cc->ginit_str  = (int16_t *)calloc(SGTCC_MAX_GINITS, sizeof(int16_t));
     cc->funcs      = (FuncDef *)calloc(SGTCC_MAX_FUNCS, sizeof(FuncDef));
     cc->out        = (char *)malloc(SGTCC_OUT_CAP);
     if (!cc->macros || !cc->tokens || !cc->nodes || !cc->strs ||
-        !cc->ginit_pool || !cc->ginit_str || !cc->funcs || !cc->out) {
+        !cc->ginit_val || !cc->consts || !cc->ginit_str || !cc->funcs || !cc->out) {
         sgtcc_destroy(cc);
         return NULL;
     }
     cc->out_cap     = SGTCC_OUT_CAP;
     cc->nnodes      = 1;
+    cc->nconsts     = 1;
+    tjs_ugr_zero(&cc->consts[0]);
     cc->default_lim = 16;
     cc->default_pol = -1;
     snprintf(cc->prog_name, sizeof(cc->prog_name), "sgtcc_prog");
@@ -36,8 +39,10 @@ void sgtcc_destroy(Compiler *cc) {
     free(cc->tokens);
     free(cc->nodes);
     free(cc->strs);
-    free(cc->ginit_pool);
+    free(cc->ginit_val);
+    free(cc->consts);
     free(cc->ginit_str);
+    for (size_t i = 0; cc->funcs && i < cc->nfuncs; i++) free(cc->funcs[i].locals);
     free(cc->funcs);
     free(cc->out);
     free(cc);
@@ -48,6 +53,26 @@ void sgtcc_add_include_dir(Compiler *cc, const char *dir) {
         snprintf(cc->inc_dirs[cc->ninc_dirs++], sizeof(cc->inc_dirs[0]), "%.*s",
                  (int)(sizeof(cc->inc_dirs[0]) - 1), dir);
     }
+}
+
+static int add_const(Compiler *cc, const TjsUgr *v, int line) {
+    for (int i = 0; i < cc->nconsts; i++) {
+        const TjsUgr *c = &cc->consts[i];
+        if (tjs_int_cmp(&c->nr, &v->nr) == 0 && tjs_int_cmp(&c->ni, &v->ni) == 0 && tjs_int_cmp(&c->d, &v->d) == 0 && c->is_err == v->is_err) return i;
+    }
+    if (cc->nconsts >= SGTCC_MAX_CONSTS) {
+        tjs_io_eprintf("sgtcc: line %d: too many different constants\n", line);
+        cc->errors++;
+        return 0;
+    }
+    cc->consts[cc->nconsts] = *v;
+    return cc->nconsts++;
+}
+
+static int add_const_i64(Compiler *cc, int64_t v, int line) {
+    TjsUgr u;
+    tjs_ugr_from_i64(&u, v, 0, 1);
+    return add_const(cc, &u, line);
 }
 
 int sgtcc_new_node(Compiler *cc, NodeKind kind, int line) {
@@ -146,7 +171,7 @@ static const TypedefEntry *find_typedef(const Compiler *cc, const char *name) {
     return NULL;
 }
 
-/* ---- Lexer & Preprocessor (#include, #ifndef/#ifdef/#else/#endif, Function Macros) ---- */
+/* ---- Lexer & Preprocessor (#include, #if and its kin, #error, macros) ---- */
 
 static bool push_tok(Compiler *cc, Token t) {
     if (cc->ntokens >= SGTCC_MAX_TOKENS - 1) {
@@ -287,7 +312,7 @@ static bool try_read_include(Compiler *cc, const char *hdr, bool is_angle,
     return false;
 }
 
-static void expand_func_macro(const MacroEntry *m, char args[8][128], int nargs,
+static void expand_func_macro(const MacroEntry *m, char (*args)[128], int nargs,
                               char *out, size_t cap) {
     size_t pos = 0;
     const char *p = m->value;
@@ -303,8 +328,11 @@ static void expand_func_macro(const MacroEntry *m, char args[8][128], int nargs,
             for (int k = 0; k < m->nparams; k++) {
                 if (strcmp(id, m->params[k]) == 0) { pidx = k; break; }
             }
-            const char *rep = (pidx >= 0 && pidx < nargs) ? args[pidx] : id;
+            bool sub = pidx >= 0 && pidx < nargs;
+            const char *rep = sub ? args[pidx] : id;
             size_t rlen = strlen(rep);
+            /* - and the argument -3 do not make -- */
+            if (sub && pos > 0 && (out[pos - 1] == '-' || out[pos - 1] == '+') && *rep == out[pos - 1] && pos + 1 < cap) out[pos++] = ' ';
             if (pos + rlen >= cap) rlen = cap - pos - 1;
             memcpy(out + pos, rep, rlen);
             pos += rlen;
@@ -314,6 +342,317 @@ static void expand_func_macro(const MacroEntry *m, char args[8][128], int nargs,
     }
     out[pos] = '\0';
 }
+
+/* ---- #if and #elif: integer constant expressions of 64 bits with a sign ---- */
+
+typedef struct HideSet { const char *name; const struct HideSet *up; } HideSet; /* macros being expanded */
+typedef struct { char args[8][128]; char text[1024]; } PpFrame;
+typedef struct { char *s; size_t n, cap; bool full; } PpText;
+typedef struct { Compiler *cc; const char *p; int line; int depth; bool bad; } PpExpr;
+
+static void pp_put(PpText *t, const char *s, size_t n) {
+    if (t->n + n >= t->cap) { t->full = true; return; }
+    memcpy(t->s + t->n, s, n);
+    t->n += n;
+    t->s[t->n] = '\0';
+}
+
+static const char *pp_blank(const char *p) {
+    while (*p && isspace((unsigned char)*p)) p++;
+    return p;
+}
+
+static const char *pp_word(const char *p) {
+    while (isalnum((unsigned char)*p) || *p == '_') p++;
+    return p;
+}
+
+/* Replaces the macros in p, except in the operand of defined */
+static void pp_expand(Compiler *cc, const char *p, PpText *out, const HideSet *hide, int depth) {
+    while (*p && !out->full) {
+        const char *q = p;
+        if (*p == '\'') { /* a character constant */
+            for (q++; *q && *q != '\''; q++) if (*q == '\\' && q[1]) q++;
+            if (*q) q++;
+            pp_put(out, p, (size_t)(q - p));
+            p = q;
+            continue;
+        }
+        if (isdigit((unsigned char)*p)) { /* the letters of a number are not names */
+            q = pp_word(p);
+            if (*p == '0' && (p[1] == 't' || p[1] == 'T')) while (*q == '+' || *q == '-' || *q == '0' || *q == '_') q++;
+            pp_put(out, p, (size_t)(q - p));
+            p = q;
+            continue;
+        }
+        if (!isalpha((unsigned char)*p) && *p != '_') { pp_put(out, p++, 1); continue; }
+
+        char id[SGTCC_NAME_MAX];
+        q = pp_word(p);
+        size_t n = (size_t)(q - p);
+        if (n >= sizeof(id)) { pp_put(out, p, n); p = q; continue; }
+        memcpy(id, p, n);
+        id[n] = '\0';
+        if (strcmp(id, "defined") == 0) {
+            q = pp_blank(q);
+            if (*q == '(') q = pp_blank(q + 1);
+            q = pp_word(q);
+            pp_put(out, p, (size_t)(q - p));
+            p = q;
+            continue;
+        }
+        const MacroEntry *m = find_macro(cc, id);
+        for (const HideSet *h = hide; m && h; h = h->up) if (strcmp(h->name, id) == 0) m = NULL;
+        const char *a = pp_blank(q);
+        if (!m || (m->is_func && *a != '(')) { pp_put(out, p, n); p = q; continue; }
+        if (depth > 12) { out->full = true; return; }
+
+        HideSet me = { m->name, hide };
+        pp_put(out, " ", 1); /* the text of a macro does not join its neighbors */
+        if (!m->is_func) {
+            pp_expand(cc, m->value, out, &me, depth + 1);
+            pp_put(out, " ", 1);
+            p = q;
+            continue;
+        }
+        PpFrame *f = (PpFrame *)calloc(1, sizeof(*f));
+        if (!f) { out->full = true; return; }
+        PpText arg = { f->args[0], 0, sizeof(f->args[0]), false };
+        int nargs = 0, par = 0;
+        for (a++; *a && !(par == 0 && *a == ')'); a++) {
+            if (*a == ',' && par == 0) {
+                if (++nargs >= 8) { arg.full = true; break; }
+                arg.s = f->args[nargs];
+                arg.n = 0;
+                continue;
+            }
+            par += (*a == '(') - (*a == ')');
+            pp_put(&arg, a, 1);
+        }
+        if (arg.full || *a != ')') out->full = true;
+        else {
+            expand_func_macro(m, f->args, nargs + 1, f->text, sizeof(f->text));
+            pp_expand(cc, f->text, out, &me, depth + 1);
+            pp_put(out, " ", 1);
+            p = a + 1;
+        }
+        free(f);
+    }
+}
+
+static int64_t pp_fail(PpExpr *e, const char *what) {
+    if (!e->bad) {
+        tjs_io_eprintf("sgtcc: line %d: #if: %s\n", e->line, what);
+        e->cc->errors++;
+    }
+    e->bad = true;
+    return 0;
+}
+
+static bool pp_op(PpExpr *e, const char *op) {
+    size_t n = strlen(op);
+    e->p = pp_blank(e->p);
+    if (strncmp(e->p, op, n) != 0) return false;
+    e->p += n;
+    return true;
+}
+
+static int64_t pp_cond(PpExpr *e, bool live);
+
+static int64_t pp_number(PpExpr *e) {
+    char buf[128];
+    size_t n = 0;
+    const char *p = e->p;
+    int64_t v = 0;
+    if (*p == '0' && (p[1] == 't' || p[1] == 'T')) {
+        TjsInt t;
+        buf[n++] = '0'; buf[n++] = 't';
+        for (p += 2; *p == '+' || *p == '-' || *p == '0' || *p == '_'; p++) if (n + 1 < sizeof(buf)) buf[n++] = *p;
+        buf[n] = '\0';
+        if (tjs_int_from_ternary_str(&t, buf) != TJS_OK || !tjs_int_to_i64(&t, &v)) return pp_fail(e, "number out of range");
+    } else {
+        int base = 10;
+        if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) base = 16;
+        if (*p == '0' && (p[1] == 'b' || p[1] == 'B')) base = 2;
+        if (base != 10) p += 2;
+        const char *first = p;
+        for (; *p == '_' || isxdigit((unsigned char)*p); p++) {
+            int d = isdigit((unsigned char)*p) ? *p - '0' : toupper((unsigned char)*p) - 'A' + 10;
+            if (*p == '_') continue;
+            if (d >= base) break;
+            if (v > (INT64_MAX - d) / base) return pp_fail(e, "number out of range");
+            v = v * base + d;
+            n++;
+        }
+        if (n == 0 || p == first) return pp_fail(e, "invalid number");
+    }
+    while (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L') p++;
+    if (isalnum((unsigned char)*p) || *p == '_' || *p == '.') return pp_fail(e, "only integers can be used");
+    e->p = p;
+    return v;
+}
+
+static int64_t pp_unary(PpExpr *e, bool live) {
+    if (e->bad) return 0;
+    if (++e->depth > 32) return pp_fail(e, "expression too deep");
+    int64_t v = 0;
+    e->p = pp_blank(e->p);
+    const char *p = e->p;
+    if ((*p == '+' || *p == '-') && p[1] == *p) {
+        v = pp_fail(e, "++ and -- cannot be used");
+    } else if (pp_op(e, "(")) {
+        v = pp_cond(e, live);
+        if (!pp_op(e, ")")) v = pp_fail(e, "expected ')'");
+    } else if (*p == '!') {
+        e->p++;
+        v = !pp_unary(e, live);
+    } else if (*p == '~') {
+        e->p++;
+        v = ~pp_unary(e, live);
+    } else if (*p == '+') {
+        e->p++;
+        v = pp_unary(e, live);
+    } else if (*p == '-') {
+        e->p++;
+        v = pp_unary(e, live);
+        if (v == INT64_MIN) v = live ? pp_fail(e, "result out of range") : 0;
+        else v = -v;
+    } else if (isdigit((unsigned char)*p)) {
+        v = pp_number(e);
+    } else if (*p == '\'') {
+        v = (unsigned char)p[1];
+        if (p[1] == '\\') {
+            static const char esc[] = "n\nr\rt\t0";
+            const char *k = p[2] ? strchr(esc, p[2]) : NULL;
+            p++;
+            v = k && (k - esc) % 2 == 0 ? k[1] : (unsigned char)p[1];
+        }
+        if (v < 0 || !p[1] || p[2] != '\'') return pp_fail(e, "invalid character constant");
+        e->p = p + 3;
+    } else if (isalpha((unsigned char)*p) || *p == '_') {
+        char id[SGTCC_NAME_MAX];
+        size_t n = (size_t)(pp_word(p) - p);
+        if (n >= sizeof(id)) return pp_fail(e, "name too long");
+        memcpy(id, p, n);
+        id[n] = '\0';
+        e->p = p + n;
+        if (strcmp(id, "defined") == 0) {
+            bool par = pp_op(e, "(");
+            p = pp_blank(e->p);
+            n = (size_t)(pp_word(p) - p);
+            if (n == 0 || n >= sizeof(id) || isdigit((unsigned char)*p)) return pp_fail(e, "expected a name after 'defined'");
+            memcpy(id, p, n);
+            id[n] = '\0';
+            e->p = p + n;
+            v = find_macro(e->cc, id) != NULL;
+            if (par && !pp_op(e, ")")) return pp_fail(e, "expected ')' after 'defined'");
+        } else if (!lookup_builtin_const(id, &v)) {
+            v = 0; /* as in C: a name that is not a macro */
+        }
+    } else {
+        return pp_fail(e, "expected a value");
+    }
+    e->depth--;
+    return v;
+}
+
+/* Binary operators of at least this level; a longer operator stands before its beginning */
+static int64_t pp_binary(PpExpr *e, int min, bool live) {
+    static const struct { char op[4]; int level; } ops[] = {
+        { "<=>", 0 }, { "||", 1 }, { "&&", 2 }, { "==", 6 }, { "!=", 6 }, { "<=", 7 }, { ">=", 7 }, { "<<", 8 }, { ">>", 8 },
+        { "|", 3 }, { "^", 4 }, { "&", 5 }, { "<", 7 }, { ">", 7 }, { "+", 9 }, { "-", 9 }, { "*", 10 }, { "/", 10 }, { "%", 10 }
+    };
+    int64_t a = pp_unary(e, live);
+    while (!e->bad) {
+        size_t k = 0, nops = sizeof(ops) / sizeof(ops[0]);
+        e->p = pp_blank(e->p);
+        while (k < nops && strncmp(e->p, ops[k].op, strlen(ops[k].op)) != 0) k++;
+        if (k == nops) return a;
+        const char *op = ops[k].op;
+        int level = ops[k].level;
+        if (level == 0) return pp_fail(e, "<=> cannot be used");
+        if (level == 9 && e->p[1] == op[0]) return pp_fail(e, "++ and -- cannot be used");
+        if (level < min) return a;
+        e->p += strlen(op);
+        int64_t b = pp_binary(e, level + 1, live && !(level == 1 && a) && !(level == 2 && !a));
+        if (e->bad) return 0;
+        if (level == 1) { a = a || b; continue; }
+        if (level == 2) { a = a && b; continue; }
+        if (!live) { a = 0; continue; }
+        bool over = false;
+        switch (op[0]) {
+            case '|': a |= b; break;
+            case '^': a ^= b; break;
+            case '&': a &= b; break;
+            case '=': a = a == b; break;
+            case '!': a = a != b; break;
+            case '<':
+                if (op[1] != '<') { a = op[1] ? a <= b : a < b; break; }
+                over = b < 0 || b > 62 || a > (INT64_MAX >> b) || a < -(INT64_MAX >> b) - 1;
+                if (!over) a *= (int64_t)1 << b;
+                break;
+            case '>':
+                if (op[1] != '>') { a = op[1] ? a >= b : a > b; break; }
+                over = b < 0;
+                if (b > 63) b = 63;
+                if (!over) a = a < 0 ? ~(~a >> b) : a >> b;
+                break;
+            case '+':
+                over = b > 0 ? a > INT64_MAX - b : a < INT64_MIN - b;
+                if (!over) a += b;
+                break;
+            case '-':
+                over = b > 0 ? a < INT64_MIN + b : a > INT64_MAX + b;
+                if (!over) a -= b;
+                break;
+            case '*':
+                if (a > 0) over = b > 0 ? a > INT64_MAX / b : b < INT64_MIN / a;
+                else if (a < 0) over = b > 0 ? a < INT64_MIN / b : b < INT64_MAX / a;
+                if (!over) a *= b;
+                break;
+            default:
+                if (b == 0) return pp_fail(e, "division by zero");
+                over = a == INT64_MIN && b == -1;
+                if (!over) a = op[0] == '/' ? a / b : a % b;
+                break;
+        }
+        if (over) return pp_fail(e, "result out of range");
+    }
+    return 0;
+}
+
+static int64_t pp_cond(PpExpr *e, bool live) {
+    int64_t c = pp_binary(e, 1, live);
+    if (e->bad || !pp_op(e, "?")) return c;
+    if (++e->depth > 32) return pp_fail(e, "expression too deep");
+    int64_t a = pp_cond(e, live && c);
+    if (!pp_op(e, ":")) return pp_fail(e, "expected ':'");
+    int64_t b = pp_cond(e, live && !c);
+    e->depth--;
+    return c ? a : b;
+}
+
+static bool pp_eval(Compiler *cc, const char *text, int line) {
+    enum { CAP = 2048 };
+    PpExpr e = { cc, NULL, line, 0, false };
+    PpText t = { (char *)calloc(1, CAP), 0, CAP, false };
+    int64_t v = 0;
+    if (t.s) pp_expand(cc, text, &t, NULL, 0);
+    if (!t.s || t.full) pp_fail(&e, "expression too long");
+    else {
+        e.p = t.s;
+        if (!*pp_blank(t.s)) pp_fail(&e, "expression missing");
+        else {
+            v = pp_cond(&e, true);
+            if (!e.bad && *pp_blank(e.p)) pp_fail(&e, "unexpected text after the expression");
+        }
+    }
+    free(t.s);
+    return v != 0 && !e.bad;
+}
+
+typedef struct { bool active, parent, taken, in_else; int line; } PpBlock; /* one open #if, #ifdef or #ifndef */
+#define PP_MAX_BLOCKS 32
 
 static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line, int depth);
 
@@ -338,9 +677,9 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
         return false;
     }
 
-    bool cond_active[16];
-    int  cond_top = 0;
-    cond_active[0] = true;
+    PpBlock blocks[PP_MAX_BLOCKS];
+    int     nblocks = 0;
+    bool    active = true;
 
     size_t i = 0;
     int line = base_line;
@@ -370,60 +709,114 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
         if (c == '#' && at_line_start) {
             i++;
             while (i < len && (src[i] == ' ' || src[i] == '\t')) i++;
-            char dir[512];
+            static char dir[512];
             size_t dn = 0;
+            bool too_long = false;
+            char quote = 0;
+            int dline = line;
             while (i < len && src[i] != '\n') {
-                if (src[i] == '\\' && i + 1 < len && (src[i + 1] == '\n' || src[i + 1] == '\r')) {
+                char ch = src[i];
+                if (ch == '\\' && i + 1 < len && (src[i + 1] == '\n' || src[i + 1] == '\r')) {
                     i++;
-                    if (i < len && src[i] == '\r') i++;
+                    if (src[i] == '\r') i++;
                     if (i < len && src[i] == '\n') { i++; line++; }
                     continue;
                 }
-                if (dn + 1 < sizeof(dir)) dir[dn++] = src[i];
-                i++;
+                if (!quote && ch == '/' && i + 1 < len && src[i + 1] == '/') {
+                    while (i < len && src[i] != '\n') i++;
+                    break;
+                }
+                if (!quote && ch == '/' && i + 1 < len && src[i + 1] == '*') { /* a comment counts as a blank */
+                    i += 2;
+                    while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) {
+                        if (src[i] == '\n') line++;
+                        i++;
+                    }
+                    i = (i + 1 < len) ? i + 2 : len;
+                    ch = ' ';
+                } else {
+                    i++;
+                    if (quote && ch == '\\' && i < len && src[i] != '\n' && src[i] != '\r') {
+                        if (dn + 1 < sizeof(dir)) dir[dn++] = ch;
+                        ch = src[i++];
+                    } else if (quote ? ch == quote : (ch == '"' || ch == '\'')) {
+                        quote = quote ? 0 : ch;
+                    }
+                }
+                if (dn + 1 < sizeof(dir)) dir[dn++] = ch;
+                else too_long = true;
             }
             dir[dn] = '\0';
-            char *cm = strstr(dir, "//");
-            if (cm) *cm = '\0';
-            dn = strlen(dir);
             while (dn > 0 && isspace((unsigned char)dir[dn - 1])) dir[--dn] = '\0';
 
-            /* Conditional compilation directives */
-            if (strncmp(dir, "ifdef", 5) == 0 && (dir[5] == ' ' || dir[5] == '\t')) {
-                const char *p = dir + 6;
-                while (*p && isspace((unsigned char)*p)) p++;
-                char nm[SGTCC_NAME_MAX]; size_t nn = 0;
-                while (*p && (isalnum((unsigned char)*p) || *p == '_') && nn + 1 < sizeof(nm)) nm[nn++] = *p++;
-                nm[nn] = '\0';
-                bool parent = cond_active[cond_top];
-                if (cond_top < 15) cond_active[++cond_top] = parent && (find_macro(cc, nm) != NULL);
+            char word[16];
+            size_t wn = (size_t)(pp_word(dir) - dir);
+            snprintf(word, sizeof(word), "%.*s", (int)(wn < sizeof(word) ? wn : 0), dir);
+            const char *rest = pp_blank(dir + wn);
+
+            /* Conditional compilation: these count in the parts that are left out, too */
+            bool is_if = strcmp(word, "if") == 0, is_ifdef = strcmp(word, "ifdef") == 0, is_ifndef = strcmp(word, "ifndef") == 0;
+            bool is_elif = strcmp(word, "elif") == 0, is_else = strcmp(word, "else") == 0;
+            if (is_if || is_ifdef || is_ifndef) {
+                if (nblocks == PP_MAX_BLOCKS) {
+                    tjs_io_eprintf("sgtcc: line %d: #%s nested too deep (max %d)\n", dline, word, PP_MAX_BLOCKS);
+                    cc->errors++;
+                    return false;
+                }
+                bool on = false;
+                if (active && is_if) {
+                    if (too_long) pp_fail(&(PpExpr){ cc, NULL, dline, 0, false }, "expression too long");
+                    else on = pp_eval(cc, rest, dline);
+                } else if (active) {
+                    char nm[SGTCC_NAME_MAX];
+                    size_t nn = (size_t)(pp_word(rest) - rest);
+                    if (nn == 0 || nn >= sizeof(nm) || isdigit((unsigned char)*rest) || *pp_blank(rest + nn)) {
+                        tjs_io_eprintf("sgtcc: line %d: #%s needs one name\n", dline, word);
+                        cc->errors++;
+                    } else {
+                        memcpy(nm, rest, nn);
+                        nm[nn] = '\0';
+                        on = (find_macro(cc, nm) != NULL) == is_ifdef;
+                    }
+                }
+                blocks[nblocks++] = (PpBlock){ on, active, on, false, dline };
+                active = on;
                 continue;
             }
-            if (strncmp(dir, "ifndef", 6) == 0 && (dir[6] == ' ' || dir[6] == '\t')) {
-                const char *p = dir + 7;
-                while (*p && isspace((unsigned char)*p)) p++;
-                char nm[SGTCC_NAME_MAX]; size_t nn = 0;
-                while (*p && (isalnum((unsigned char)*p) || *p == '_') && nn + 1 < sizeof(nm)) nm[nn++] = *p++;
-                nm[nn] = '\0';
-                bool parent = cond_active[cond_top];
-                if (cond_top < 15) cond_active[++cond_top] = parent && (find_macro(cc, nm) == NULL);
-                continue;
-            }
-            if (strcmp(dir, "else") == 0) {
-                if (cond_top > 0) {
-                    bool parent = cond_active[cond_top - 1];
-                    cond_active[cond_top] = parent && !cond_active[cond_top];
+            if (is_elif || is_else || strcmp(word, "endif") == 0) {
+                PpBlock *bl = nblocks ? &blocks[nblocks - 1] : NULL;
+                if (!bl || (bl->in_else && (is_elif || is_else))) {
+                    tjs_io_eprintf("sgtcc: line %d: #%s without #if\n", dline, word);
+                    cc->errors++;
+                    continue;
+                }
+                if (is_elif) {
+                    bool on = false;
+                    if (bl->parent && !bl->taken) {
+                        if (too_long) pp_fail(&(PpExpr){ cc, NULL, dline, 0, false }, "expression too long");
+                        else on = pp_eval(cc, rest, dline);
+                    }
+                    active = bl->active = on;
+                    bl->taken = bl->taken || on;
+                } else if (is_else) {
+                    active = bl->active = bl->parent && !bl->taken;
+                    bl->in_else = true;
+                } else {
+                    active = bl->parent;
+                    nblocks--;
                 }
                 continue;
             }
-            if (strcmp(dir, "endif") == 0) {
-                if (cond_top > 0) cond_top--;
-                continue;
-            }
 
-            if (!cond_active[cond_top]) continue;
+            if (!active) continue;
 
-            if (strncmp(dir, "pragma", 6) == 0 && (dir[6] == ' ' || dir[6] == '\t')) {
+            if (strcmp(word, "error") == 0) {
+                tjs_io_eprintf("sgtcc: line %d: #error %s\n", dline, rest);
+                cc->errors++;
+                return false;
+            } else if (strcmp(word, "warning") == 0) {
+                tjs_io_eprintf("sgtcc: line %d: #warning %s\n", dline, rest);
+            } else if (strncmp(dir, "pragma", 6) == 0 && (dir[6] == ' ' || dir[6] == '\t')) {
                 int pol = cc->default_pol;
                 handle_pragma(cc, dir + 7, line);
                 if (cc->default_pol == 2 && pol != 2) {
@@ -481,14 +874,21 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                     hdr[hn] = '\0';
                     if (!lex_include(cc, hdr, is_angle, line, depth)) return false;
                 }
+            } else if (dn > 0 && strcmp(word, "line") != 0 && strcmp(word, "pragma") != 0) {
+                tjs_io_eprintf("sgtcc: line %d: invalid preprocessor directive #%s\n", dline, dir);
+                cc->errors++;
             }
             continue;
         }
         at_line_start = false;
 
-        if (!cond_active[cond_top]) {
-            /* Skip inactive #ifdef/#ifndef block */
-            i++;
+        if (!active) { /* a part that is left out; a comment does not start in a string */
+            size_t q = i + 1;
+            if (c == '"' || c == '\'') {
+                while (q < len && src[q] != '\n' && src[q] != c) q += (src[q] == '\\' && q + 1 < len && src[q + 1] != '\n') ? 2 : 1;
+                q = (q < len && src[q] == c) ? q + 1 : i + 1;
+            }
+            i = q;
             continue;
         }
 
@@ -555,7 +955,7 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
             t.kind = TK_INT_LIT;
             t.line = line;
             t.ival = cv;
-            tjs_ugr_from_i64(&t.uval, cv, 0, 1);
+            t.uval = add_const_i64(cc, cv, line);
             push_tok(cc, t);
             continue;
         }
@@ -563,6 +963,7 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
         /* Numeric literals */
         if (isdigit((unsigned char)c)) {
             Token t; memset(&t, 0, sizeof(t));
+            static TjsUgr val; /* static: lex_buffer calls itself, and the stack of an SGX has 32 KB */
             t.line = line;
 
             if (c == '0' && i + 1 < len && (src[i + 1] == 't' || src[i + 1] == 'T')) {
@@ -586,11 +987,12 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                     cc->errors++;
                     return false;
                 }
-                tjs_ugr_zero(&t.uval);
-                if (is_imag) t.uval.ni = ti;
-                else         t.uval.nr = ti;
+                tjs_ugr_zero(&val);
+                if (is_imag) val.ni = ti;
+                else         val.nr = ti;
                 if (is_q || is_imag) t.kind = TK_UGR_LIT;
                 else { t.kind = TK_INT_LIT; tjs_int_to_i64(&ti, &t.ival); }
+                t.uval = add_const(cc, &val, line);
                 push_tok(cc, t);
                 continue;
             }
@@ -610,7 +1012,8 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                 t.ival = (int64_t)hv;
                 char dbuf[32];
                 snprintf(dbuf, sizeof(dbuf), "%llu", (unsigned long long)hv);
-                tjs_ugr_parse(&t.uval, dbuf);
+                tjs_ugr_parse(&val, dbuf);
+                t.uval = add_const(cc, &val, line);
                 push_tok(cc, t);
                 continue;
             }
@@ -627,12 +1030,13 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                 t.ival = (int64_t)bv;
                 char dbuf[32];
                 snprintf(dbuf, sizeof(dbuf), "%llu", (unsigned long long)bv);
-                tjs_ugr_parse(&t.uval, dbuf);
+                tjs_ugr_parse(&val, dbuf);
+                t.uval = add_const(cc, &val, line);
                 push_tok(cc, t);
                 continue;
             }
 
-            char int_part[128], frac_part[128];
+            static char int_part[128], frac_part[128];
             size_t in_n = 0, fr_n = 0;
             bool has_dot = false;
             while (i < len && (isdigit((unsigned char)src[i]) || src[i] == '_')) {
@@ -660,7 +1064,7 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
             }
 
             if (has_dot || is_q || is_imag) {
-                char num_s[260], den_s[140];
+                static char num_s[260], den_s[140];
                 snprintf(num_s, sizeof(num_s), "%s%s", int_part, frac_part);
                 den_s[0] = '1';
                 for (size_t k = 0; k < fr_n && k + 2 < sizeof(den_s); k++) den_s[k + 1] = '0';
@@ -668,20 +1072,21 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                 TjsInt ni_val, d_val;
                 tjs_int_from_dec_str(&ni_val, num_s);
                 tjs_int_from_dec_str(&d_val, den_s);
-                tjs_ugr_zero(&t.uval);
-                if (is_imag) t.uval.ni = ni_val;
-                else         t.uval.nr = ni_val;
-                t.uval.d = d_val;
-                tjs_ugr_normalize(&t.uval);
+                tjs_ugr_zero(&val);
+                if (is_imag) val.ni = ni_val;
+                else         val.nr = ni_val;
+                val.d = d_val;
+                tjs_ugr_normalize(&val);
                 t.kind = TK_UGR_LIT;
             } else {
                 TjsInt ti;
                 tjs_int_from_dec_str(&ti, int_part);
-                tjs_ugr_zero(&t.uval);
-                t.uval.nr = ti;
+                tjs_ugr_zero(&val);
+                val.nr = ti;
                 tjs_int_to_i64(&ti, &t.ival);
                 t.kind = TK_INT_LIT;
             }
+            t.uval = add_const(cc, &val, line);
             push_tok(cc, t);
             continue;
         }
@@ -706,11 +1111,12 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                 while (i < len && (src[i] == ' ' || src[i] == '\t')) i++;
                 if (i < len && src[i] == '(') {
                     i++;
-                    char margs[8][128];
+                    PpFrame *f = (PpFrame *)calloc(1, sizeof(*f)); /* the stack of an SGX has 32 KB */
+                    if (!f) { cc->errors++; return false; }
+                    bool cut = false;
                     int nmargs = 0;
                     int pdepth = 0;
                     size_t apos = 0;
-                    memset(margs, 0, sizeof(margs));
                     while (i < len) {
                         char ch = src[i++];
                         if (ch == '\n') line++;
@@ -725,11 +1131,17 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                         }
                         if (ch == '(') pdepth++;
                         if (ch == ')') pdepth--;
-                        if (nmargs < 8 && apos + 1 < 128) margs[nmargs][apos++] = ch;
+                        if (nmargs < 8 && apos + 1 < sizeof(f->args[0])) f->args[nmargs][apos++] = ch;
+                        else cut = true;
                     }
-                    char expanded[1024];
-                    expand_func_macro(me, margs, nmargs, expanded, sizeof(expanded));
-                    if (!lex_buffer(cc, expanded, strlen(expanded), line, depth + 1)) return false;
+                    expand_func_macro(me, f->args, nmargs, f->text, sizeof(f->text));
+                    if (cut || strlen(f->text) + 1 >= sizeof(f->text)) {
+                        tjs_io_eprintf("sgtcc: line %d: macro '%s': text too long\n", line, id);
+                        cc->errors++;
+                    }
+                    bool ok = lex_buffer(cc, f->text, strlen(f->text), line, depth + 1);
+                    free(f);
+                    if (!ok) return false;
                     continue;
                 }
                 i = save_i;
@@ -741,7 +1153,7 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
                 t.kind = TK_INT_LIT;
                 t.line = line;
                 t.ival = bcv;
-                tjs_ugr_from_i64(&t.uval, bcv, 0, 1);
+                t.uval = add_const_i64(cc, bcv, line);
                 push_tok(cc, t);
                 continue;
             }
@@ -819,6 +1231,11 @@ static bool lex_buffer(Compiler *cc, const char *src, size_t len, int base_line,
         }
         i++;
         push_tok(cc, t);
+    }
+    if (nblocks > 0) {
+        tjs_io_eprintf("sgtcc: line %d: #if without #endif\n", blocks[nblocks - 1].line);
+        cc->errors++;
+        return false;
     }
     return true;
 }
@@ -1029,7 +1446,9 @@ static int fold_unary(Compiler *cc, int op, int child, int line) {
     if (op == '+') return child;
     if (op == '-' && is_const_num(cc, child)) {
         AstNode *cn = &cc->nodes[child];
-        tjs_ugr_neg(&cn->uval, &cn->uval);
+        TjsUgr neg;
+        tjs_ugr_neg(&neg, &cc->consts[cn->uval]);
+        cn->uval = add_const(cc, &neg, line);
         if (cn->kind == ND_INT_LIT) cn->ival = -cn->ival;
         return child;
     }
@@ -1060,29 +1479,30 @@ static int fold_binary(Compiler *cc, TokKind op, int lhs, int rhs, int line) {
         (op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH)) {
         TjsUgr out;
         TjsStatus st = TJS_ERR_ILLEGAL;
+        const TjsUgr *l = &cc->consts[cc->nodes[lhs].uval], *r = &cc->consts[cc->nodes[rhs].uval];
         if (rt.base == TY_UGR) {
-            if      (op == TK_PLUS)  st = tjs_ugr_add(&out, &cc->nodes[lhs].uval, &cc->nodes[rhs].uval);
-            else if (op == TK_MINUS) st = tjs_ugr_sub(&out, &cc->nodes[lhs].uval, &cc->nodes[rhs].uval);
-            else if (op == TK_STAR)  st = tjs_ugr_mul(&out, &cc->nodes[lhs].uval, &cc->nodes[rhs].uval);
-            else if (op == TK_SLASH) st = tjs_ugr_div(&out, &cc->nodes[lhs].uval, &cc->nodes[rhs].uval);
+            if      (op == TK_PLUS)  st = tjs_ugr_add(&out, l, r);
+            else if (op == TK_MINUS) st = tjs_ugr_sub(&out, l, r);
+            else if (op == TK_STAR)  st = tjs_ugr_mul(&out, l, r);
+            else if (op == TK_SLASH) st = tjs_ugr_div(&out, l, r);
             if (st == TJS_OK) {
                 int id = sgtcc_new_node(cc, ND_UGR_LIT, line);
                 cc->nodes[id].ty   = rt;
-                cc->nodes[id].uval = out;
+                cc->nodes[id].uval = add_const(cc, &out, line);
                 return id;
             }
         } else if (rt.base == TY_INT) {
-            if      (op == TK_PLUS)  st = tjs_ugr_add(&out, &cc->nodes[lhs].uval, &cc->nodes[rhs].uval);
-            else if (op == TK_MINUS) st = tjs_ugr_sub(&out, &cc->nodes[lhs].uval, &cc->nodes[rhs].uval);
-            else if (op == TK_STAR)  st = tjs_ugr_mul(&out, &cc->nodes[lhs].uval, &cc->nodes[rhs].uval);
+            if      (op == TK_PLUS)  st = tjs_ugr_add(&out, l, r);
+            else if (op == TK_MINUS) st = tjs_ugr_sub(&out, l, r);
+            else if (op == TK_STAR)  st = tjs_ugr_mul(&out, l, r);
             else if (op == TK_SLASH) {
                 tjs_ugr_zero(&out);
-                st = tjs_int_divmod_trunc(&cc->nodes[lhs].uval.nr, &cc->nodes[rhs].uval.nr, &out.nr, NULL);
+                st = tjs_int_divmod_trunc(&l->nr, &r->nr, &out.nr, NULL);
             }
             if (st == TJS_OK) {
                 int id = sgtcc_new_node(cc, ND_INT_LIT, line);
                 cc->nodes[id].ty   = rt;
-                cc->nodes[id].uval = out;
+                cc->nodes[id].uval = add_const(cc, &out, line);
                 tjs_int_to_i64(&out.nr, &cc->nodes[id].ival);
                 return id;
             }
@@ -1269,7 +1689,7 @@ static int parse_unary(Compiler *cc) {
         int id = sgtcc_new_node(cc, ND_INT_LIT, line);
         cc->nodes[id].ival    = sz;
         cc->nodes[id].ty.base = TY_INT;
-        tjs_ugr_from_i64(&cc->nodes[id].uval, sz, 0, 1);
+        cc->nodes[id].uval    = add_const_i64(cc, sz, line);
         return id;
     }
 
@@ -1456,7 +1876,7 @@ static int parse_init_list(Compiler *cc, int *out_count) {
 
 static VarSym *add_local_var(Compiler *cc, const char *name, CType ty, int line) {
     FuncDef *fn = cc->cur_func;
-    if (!fn || fn->nlocals >= 120) {
+    if (!fn || fn->nlocals >= SGTCC_MAX_LOCALS || !fn->locals) {
         tjs_io_eprintf("sgtcc: line %d: too many locals in '%s'\n", line, fn ? fn->name : "?");
         cc->errors++;
         return NULL;
@@ -1755,7 +2175,7 @@ static int parse_stmt(Compiler *cc) {
     return id;
 }
 
-/* Flatten a constant initializer list into cc->ginit_pool */
+/* Flatten a constant initializer list into cc->ginit_val */
 static void flatten_global_init(Compiler *cc, int node_id, int line) {
     if (node_id <= 0) return;
     AstNode *n = &cc->nodes[node_id];
@@ -1772,14 +2192,14 @@ static void flatten_global_init(Compiler *cc, int node_id, int line) {
     }
     cc->ginit_str[cc->nginit] = -1;
     if (n->kind == ND_INT_LIT || n->kind == ND_UGR_LIT) {
-        cc->ginit_pool[cc->nginit++] = n->uval;
+        cc->ginit_val[cc->nginit++] = n->uval;
     } else if (n->kind == ND_STR_LIT) {
         cc->ginit_str[cc->nginit] = (int16_t)n->str_id;
-        tjs_ugr_zero(&cc->ginit_pool[cc->nginit++]);
+        cc->ginit_val[cc->nginit++] = 0;
     } else {
         tjs_io_eprintf("sgtcc: line %d: global initializer element must be constant\n", line);
         cc->errors++;
-        tjs_ugr_zero(&cc->ginit_pool[cc->nginit++]);
+        cc->ginit_val[cc->nginit++] = 0;
     }
 }
 
@@ -1880,12 +2300,16 @@ bool sgtcc_parse(Compiler *cc) {
             cc->cur_func  = fn;
             cc->cur_scope = 0;
             fn->nlocals   = 0;
+            free(fn->locals);
+            fn->locals    = (VarSym *)calloc(SGTCC_MAX_LOCALS, sizeof(VarSym));
             for (int p = 0; p < fn->nparams; p++) {
                 add_local_var(cc, fn->param_name[p], fn->param_ty[p], line);
             }
             fn->body_node = parse_block(cc);
             fn->defined   = true;
             cc->cur_func  = NULL;
+            VarSym *fit   = (VarSym *)realloc(fn->locals, sizeof(VarSym) * (size_t)(fn->nlocals ? fn->nlocals : 1));
+            if (fit) fn->locals = fit;
             continue;
         }
 
@@ -1927,7 +2351,7 @@ bool sgtcc_parse(Compiler *cc) {
                     if (g->ty.arr_len < 0) g->ty.arr_len = (int32_t)cc->strs[in->str_id].len + 1;
                 } else if (in->kind == ND_INT_LIT || in->kind == ND_UGR_LIT) {
                     g->has_init = true;
-                    g->init_ugr = in->uval;
+                    g->init_val = in->uval;
                 } else {
                     tjs_io_eprintf("sgtcc: line %d: global initializer must be constant\n", line);
                     cc->errors++;

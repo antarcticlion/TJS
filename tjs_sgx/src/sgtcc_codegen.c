@@ -205,7 +205,7 @@ static void gen_as(Compiler *cc, int id, CType to) {
             int64_t lo = ctype_is_unsigned(to) ? 0 : bits == 64 ? INT64_MIN : -((int64_t)1 << (bits - 1));
             int64_t hi = bits == 64 ? INT64_MAX : ((int64_t)1 << (ctype_is_unsigned(to) ? bits : bits - 1)) - 1;
             int64_t v;
-            if (tjs_int_to_i64(&n->uval.nr, &v) && v >= lo && v <= hi) { gen_expr(cc, id); return; }
+            if (tjs_int_to_i64(&cc->consts[n->uval].nr, &v) && v >= lo && v <= hi) { gen_expr(cc, id); return; }
         }
     }
     gen_expr(cc, id);
@@ -375,7 +375,7 @@ static void gen_operand(Compiler *cc, int id, TokKind op, CType ty) {
 static bool is_small(Compiler *cc, int id) {
     const AstNode *n = &cc->nodes[id];
     int64_t v;
-    if (n->kind == ND_INT_LIT) return tjs_int_to_i64(&n->uval.nr, &v) && v > -INT32_MAX && v < INT32_MAX;
+    if (n->kind == ND_INT_LIT) return tjs_int_to_i64(&cc->consts[n->uval].nr, &v) && v > -INT32_MAX && v < INT32_MAX;
     return n->ty.base == TY_TRIT || (ctype_is_fixed(n->ty) && ctype_bit_width(n->ty) <= 32);
 }
 
@@ -463,7 +463,7 @@ static void gen_rhs_op(Compiler *cc, TokKind op, CType ty, int lhs, int rhs, int
     emit_binop(cc, op, ty, lhs, rhs, line);
 }
 
-static bool is_zero_lit(const AstNode *n) { return (n->kind == ND_INT_LIT || n->kind == ND_UGR_LIT) && tjs_int_is_zero(&n->uval.nr) && tjs_int_is_zero(&n->uval.ni); }
+static bool is_zero_lit(Compiler *cc, const AstNode *n) { return (n->kind == ND_INT_LIT || n->kind == ND_UGR_LIT) && tjs_int_is_zero(&cc->consts[n->uval].nr) && tjs_int_is_zero(&cc->consts[n->uval].ni); }
 
 /* Jump to the label if the condition is `sense`, else go on */
 static void gen_jump(Compiler *cc, int id, int lbl, bool sense) {
@@ -490,7 +490,7 @@ static void gen_jump(Compiler *cc, int id, int lbl, bool sense) {
         /* Complex values have no CMP */
         CType ta = cc->nodes[n->a].ty, tb = cc->nodes[n->b].ty;
         bool word = ctype_is_word(ta) || ctype_is_word(tb), ugr = ctype_is_ugr(ta) || ctype_is_ugr(tb);
-        if (is_zero_lit(&cc->nodes[n->b])) gen_expr(cc, n->a);
+        if (is_zero_lit(cc, &cc->nodes[n->b])) gen_expr(cc, n->a);
         else if (word) { gen_as(cc, n->a, T_W32_TY); gen_as(cc, n->b, T_W32_TY); emit_word_op(cc, "XOR"); }
         else { gen_expr(cc, n->a); gen_expr(cc, n->b); emit(cc, ugr ? "    SUB\n" : "    CMP\n"); }
         emit(cc, "    %s L%d\n", (op == TK_EQ) == sense ? "BR.Z" : "BR.NZ", lbl);
@@ -502,7 +502,7 @@ static void gen_jump(Compiler *cc, int id, int lbl, bool sense) {
         for (int i = 0; i < 3; i++) to[i] = on[i] == sense ? lbl : l_next;
         gen_expr(cc, n->a);
         if (ctype_is_word(cc->nodes[n->a].ty)) emit(cc, "    BCT.FROM.W32\n");
-        if (!is_zero_lit(&cc->nodes[n->b])) {
+        if (!is_zero_lit(cc, &cc->nodes[n->b])) {
             gen_expr(cc, n->b);
             if (ctype_is_word(cc->nodes[n->b].ty)) emit(cc, "    BCT.FROM.W32\n");
             emit(cc, "    CMP\n");
@@ -696,7 +696,7 @@ static void gen_expr(Compiler *cc, int id) {
     switch (n->kind) {
         case ND_INT_LIT:
         case ND_UGR_LIT:
-            emit_ugr_lit(cc, &n->uval);
+            emit_ugr_lit(cc, &cc->consts[n->uval]);
             return;
 
         case ND_STR_LIT:
@@ -1131,7 +1131,7 @@ static int mem_size(const Compiler *cc, const VarSym *v) {
 }
 
 static void place_locals(Compiler *cc, FuncDef *fn, int room) {
-    int order[128], n = fn->nlocals;
+    int order[SGTCC_MAX_LOCALS], n = fn->nlocals;
     for (int i = 0; i < n; i++) { /* the most used first */
         int j = i;
         for (; j > 0 && fn->locals[order[j - 1]].weight < fn->locals[i].weight; j--) order[j] = order[j - 1];
@@ -1355,9 +1355,9 @@ static void emit_data(Compiler *cc, int dyn_bytes) {
         if (g->ginit_len > cells) gen_error(cc, 0, "too many initializers", g->name);
         if (g->ginit_len > 0) {
             for (; k < g->ginit_len && k < cells; k++)
-                emit_cell(cc, g, cell_type(cc, g->ty, k), &cc->ginit_pool[g->ginit_off + k], cc->ginit_str[g->ginit_off + k]);
+                emit_cell(cc, g, cell_type(cc, g->ty, k), &cc->consts[cc->ginit_val[g->ginit_off + k]], cc->ginit_str[g->ginit_off + k]);
         } else if (g->has_init) {
-            emit_cell(cc, g, g->ty, g->init_str_id >= 0 ? &zero : &g->init_ugr, g->init_str_id);
+            emit_cell(cc, g, g->ty, g->init_str_id >= 0 ? &zero : &cc->consts[g->init_val], g->init_str_id);
             k = 1;
         }
         if (cells > k) emit(cc, "    .space %d\n", 8 * (cells - k));
@@ -1378,8 +1378,8 @@ static void emit_data(Compiler *cc, int dyn_bytes) {
         ct.arr_len = 0;
         emit(cc, "%s:\n", lbl);
         for (int k = 0; k < g->ginit_len && k < size; k++)
-            emit(cc, "    .byte %u\n", (unsigned)(const_int(cc, g, &cc->ginit_pool[g->ginit_off + k], ct) & 0xFF));
-        if (g->is_byte) emit(cc, "    .byte %u\n", g->has_init ? (unsigned)(const_int(cc, g, &g->init_ugr, ct) & 0xFF) : 0u);
+            emit(cc, "    .byte %u\n", (unsigned)(const_int(cc, g, &cc->consts[cc->ginit_val[g->ginit_off + k]], ct) & 0xFF));
+        if (g->is_byte) emit(cc, "    .byte %u\n", g->has_init ? (unsigned)(const_int(cc, g, &cc->consts[g->init_val], ct) & 0xFF) : 0u);
         else if (size > g->ginit_len) emit(cc, "    .space %d\n", size - g->ginit_len);
     }
     emit(cc, "\n.bss\n");

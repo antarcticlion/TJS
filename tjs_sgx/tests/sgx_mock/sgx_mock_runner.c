@@ -1,20 +1,23 @@
-#include "sgx_api.h"
+#include <sgx_api.h> /* that of -I, not always the one beside this file */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 /*
- * Host SGX Firmware Mock Runner
- * Environment controls for automated verification:
- *   SGX_MOCK_PIPE=1          -> simulate SGX_RUN_PIPE & stdout_is_tty() == false
- *   SGX_MOCK_FILER=1         -> simulate SGX_RUN_FILER (press-any-key returns immediately)
+ * Runs a program of TJS as the firmware of sgnano does. The results have the meaning of the SDK.
+ *   SGX_MOCK_PIPE=1          -> standard input and output are pipes
+ *   SGX_MOCK_PIPE_OUT=1      -> only the output is a pipe, the input is the terminal
+ *   SGX_MOCK_FILER=1         -> started from the filer
  *   SGX_MOCK_STOP_AFTER=<N>  -> return stop_requested()==true after N polls
  *   SGX_MOCK_AUDIT=1         -> print ABI call audit summary to stderr on exit
+ * Keys come from the standard input as from the UART; after its end every key is Enter.
  */
 
+int sgx_main(const sgx_api_t *api, int argc, char **argv);
+
 static int  g_mode_calls = 0;
-static uint32_t g_last_mode = 999u;
+static int  g_last_mode = 999;
 static int  g_fb_release_calls = 0;
 static int  g_ra_opens = 0;
 static int  g_write_files = 0;
@@ -22,25 +25,22 @@ static int  g_stop_polls = 0;
 static int  g_stop_after = 0;
 static int  g_run_ctx = SGX_RUN_SHELL;
 static bool g_is_tty = true;
+static bool g_pipe_in = false;
+static int  g_open_files = 0;
 
-#define MAX_MOCK_FDS 16
-static FILE *g_fds[MAX_MOCK_FDS];
-
-static void mock_term_write(const char *s, int len) {
-    if (len > 0) (void)fwrite(s, 1, (size_t)len, stdout);
+static void mock_term_write(const char *s, unsigned n) {
+    if (n > 0) (void)fwrite(s, 1, n, stdout);
     fflush(stdout);
 }
 
-static void mock_term_write_err(const char *s, int len) {
-    if (len > 0) (void)fwrite(s, 1, (size_t)len, stderr);
+static void mock_term_write_err(const char *s, unsigned n) {
+    if (n > 0) (void)fwrite(s, 1, n, stderr);
     fflush(stderr);
 }
 
-static int mock_term_getline(char *buf, int max_len) {
-    if (!fgets(buf, max_len, stdin)) return -1;
-    size_t n = strlen(buf);
-    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
-    return (int)n;
+static unsigned mock_term_getline(char *buf, unsigned max) {
+    if (max < 2u || !fgets(buf, (int)max, stdin)) return 0;
+    return (unsigned)strlen(buf);
 }
 
 static int mock_vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
@@ -58,10 +58,10 @@ static bool mock_stop_requested(void) {
     return (g_stop_after > 0 && g_stop_polls >= g_stop_after);
 }
 
-static int mock_set_mode(uint32_t mode) {
+static const char *mock_set_mode(int mode) {
     g_mode_calls++;
     g_last_mode = mode;
-    return 0;
+    return NULL;
 }
 
 static int mock_fb_release(void) {
@@ -69,84 +69,69 @@ static int mock_fb_release(void) {
     return 0;
 }
 
-static int mock_key(void) {
-    return '\n'; /* Immediately satisfy press-any-key in automated tests */
+static int mock_key(bool wait) {
+    (void)wait;
+    int c = getchar();
+    return (c == EOF || c == '\n') ? (SGX_KEY_ENTER | SGX_KEY_UART) : (c | SGX_KEY_UART);
 }
 
-static int mock_read_file(const char *path, void *buf, int max_len) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return -1;
-    size_t n = fread(buf, 1, (size_t)max_len, fp);
-    fclose(fp);
-    return (int)n;
-}
-
-static int mock_write_file(const char *path, const void *buf, int len) {
+static int mock_write_file(const char *path, const void *src, uint32_t len) {
     FILE *fp = fopen(path, "wb");
-    if (!fp) return -1;
-    size_t n = (len > 0) ? fwrite(buf, 1, (size_t)len, fp) : 0;
-    fclose(fp);
-    if ((int)n != len) return -1;
+    if (!fp) return SGX_EIO;
+    size_t n = (len > 0) ? fwrite(src, 1, len, fp) : 0;
+    if (fclose(fp) != 0 || n != len) return SGX_EIO;
     g_write_files++;
-    return len;
+    return SGX_OK;
 }
 
-static int mock_ra_open(const char *path) {
-    for (int i = 0; i < MAX_MOCK_FDS; i++) {
-        if (!g_fds[i]) {
-            g_fds[i] = fopen(path, "rb");
-            if (!g_fds[i]) return -1;
-            g_ra_opens++;
-            return i;
-        }
-    }
-    return -1;
+static sgx_file_t *mock_ra_open(const char *path, int *err) {
+    FILE *fp = (g_open_files < 8) ? fopen(path, "rb") : NULL;
+    if (err) *err = fp ? SGX_OK : SGX_ENOENT;
+    if (fp) { g_ra_opens++; g_open_files++; }
+    return (sgx_file_t *)(void *)fp;
 }
 
-static uint32_t mock_ra_size(int fd) {
-    if (fd < 0 || fd >= MAX_MOCK_FDS || !g_fds[fd]) return 0;
-    fseek(g_fds[fd], 0, SEEK_END);
-    long sz = ftell(g_fds[fd]);
-    fseek(g_fds[fd], 0, SEEK_SET);
+static uint32_t mock_ra_size(sgx_file_t *f) {
+    FILE *fp = (FILE *)(void *)f;
+    long sz = (fseek(fp, 0, SEEK_END) == 0) ? ftell(fp) : 0;
     return (sz > 0) ? (uint32_t)sz : 0u;
 }
 
-static int mock_ra_read(int fd, uint32_t off, void *buf, uint32_t len) {
-    if (fd < 0 || fd >= MAX_MOCK_FDS || !g_fds[fd]) return -1;
-    fseek(g_fds[fd], (long)off, SEEK_SET);
-    return (int)fread(buf, 1, (size_t)len, g_fds[fd]);
+static int mock_ra_read(sgx_file_t *f, uint32_t offset, void *dst, uint32_t len) {
+    FILE *fp = (FILE *)(void *)f;
+    if (fseek(fp, (long)offset, SEEK_SET) != 0) return SGX_EIO;
+    return (fread(dst, 1, len, fp) == len) ? SGX_OK : SGX_EIO;
 }
 
-static int mock_ra_close(int fd) {
-    if (fd < 0 || fd >= MAX_MOCK_FDS || !g_fds[fd]) return -1;
-    fclose(g_fds[fd]);
-    g_fds[fd] = NULL;
-    return 0;
+static void mock_ra_close(sgx_file_t *f) {
+    fclose((FILE *)(void *)f);
+    g_open_files--;
 }
 
 static const char *mock_strerror(int err) {
-    (void)err;
-    return "mock I/O error";
+    return (err == SGX_ENOENT) ? "not found" : "I/O error";
 }
 
-static int  mock_run_context(void) { return g_run_ctx; }
+static unsigned mock_run_context(void) { return (unsigned)g_run_ctx; }
 static bool mock_stdout_is_tty(void) { return g_is_tty; }
 
-static int mock_stdin_read(void *buf, int max_len) {
-    return (int)fread(buf, 1, (size_t)max_len, stdin);
+static int mock_stdin_read(void *buf, uint32_t max) {
+    return g_pipe_in ? (int)fread(buf, 1, max, stdin) : -1;
 }
 
 int main(int argc, char **argv) {
     const char *e_pipe  = getenv("SGX_MOCK_PIPE");
+    const char *e_pout  = getenv("SGX_MOCK_PIPE_OUT");
     const char *e_filer = getenv("SGX_MOCK_FILER");
     const char *e_stop  = getenv("SGX_MOCK_STOP_AFTER");
     const char *e_audit = getenv("SGX_MOCK_AUDIT");
 
-    if (e_pipe && strcmp(e_pipe, "1") == 0) { g_run_ctx = SGX_RUN_PIPE; g_is_tty = false; }
+    if (e_pipe && strcmp(e_pipe, "1") == 0) { g_run_ctx = SGX_RUN_PIPE; g_is_tty = false; g_pipe_in = true; }
+    if (e_pout && strcmp(e_pout, "1") == 0) { g_run_ctx = SGX_RUN_PIPE; g_is_tty = false; }
     if (e_filer && strcmp(e_filer, "1") == 0) { g_run_ctx = SGX_RUN_FILER; g_is_tty = true; }
     if (e_stop) g_stop_after = atoi(e_stop);
 
-    sgx_api_t api;
+    static sgx_api_t api;
     memset(&api, 0, sizeof(api));
     api.abi_major      = SGX_ABI_MAJOR;
     api.abi_minor      = SGX_ABI_MINOR;
@@ -161,7 +146,6 @@ int main(int argc, char **argv) {
     api.set_mode       = mock_set_mode;
     api.fb_release     = mock_fb_release;
     api.key            = mock_key;
-    api.read_file      = mock_read_file;
     api.write_file     = mock_write_file;
     api.ra_open        = mock_ra_open;
     api.ra_size        = mock_ra_size;
@@ -175,9 +159,9 @@ int main(int argc, char **argv) {
     int rc = sgx_main(&api, argc, argv);
 
     if (e_audit && strcmp(e_audit, "1") == 0) {
-        fprintf(stderr, "[SGX_AUDIT] rc=%d mode_calls=%d last_mode=%u fb_release=%d ra_opens=%d writes=%d stop_polls=%d\n",
-                rc, g_mode_calls, (unsigned)g_last_mode, g_fb_release_calls,
-                g_ra_opens, g_write_files, g_stop_polls);
+        fprintf(stderr, "[SGX_AUDIT] rc=%d mode_calls=%d last_mode=%d fb_release=%d ra_opens=%d still_open=%d writes=%d stop_polls=%d\n",
+                rc, g_mode_calls, g_last_mode, g_fb_release_calls,
+                g_ra_opens, g_open_files, g_write_files, g_stop_polls);
     }
     return rc;
 }

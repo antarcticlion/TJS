@@ -51,7 +51,7 @@
 
 ### 1. sgnano 向けクロスビルド（arm-none-eabi-gcc + CMake + Ninja）
 
-**いまは、sgnano の実際の SDK ではコンパイルできません**（2026-12-24 に確認）。`src/tjs_hal_sgx.c` は試験用の模擬ヘッダ（`tests/sgx_mock/sgx_api.h`）に合わせてあり、`ra_open`・`read_file`・`key` の引数が SDK と違います。修正した後の手順は次のとおりです。
+sgnano のソース一式（SDK は `sdk/sgx`、ABI 5.51 で確認）が必要です。
 
 ```sh
 cmake -S . -B build -G Ninja \
@@ -61,6 +61,11 @@ cmake --build build
 ```
 
 `build/sgx/` に `tjsvm.sgx`, `tjsas.sgx`, `tjsdis.sgx`, `sgtcc.sgx` の 4 本ができます。
+
+実機での動作は【未測定】です。代わりに、できた `.sgx`（ARM の機械語）を QEMU の Cortex-M33 で動かし、サンプル25本の翻訳・アセンブル・逆アセンブル・実行が PC 版と同じ結果になることを確かめています（`シミュレーション`、2026-12-24、手順は「4. 試験」）。ファームウェアの代わりは試験用のローダーで、画面の表示とキーボードは確かめていません。
+
+- **メモリ**：スタックは 32 KB のうち、`tjsvm` が最大 16 KB、`sgtcc` が 13 KB を使います。ヒープは上限 4 MB のうち、`tjsvm` が 3.8 MB、`sgtcc` が 2.4 MB です（`シミュレーション`、サンプル25本と `--test`）。
+- **ソフトウェア Bignum**：sgnano 版の `sgtcc` は組み込みません。サンプルの `12`・`13`・`14`・`18`・`19` は `TRAP_DIGIT_LIMIT` で止まります。
 
 ### 2. sgnano (`sgsh`) でのセルフコンパイル＆実行例
 
@@ -85,7 +90,12 @@ make all mock test samples samples_c
 ```sh
 python3 tests/check_samples.py . [--sim tn20k_sim]   # サンプル25本の出力を、V1 の出力（tests/expected）と比べる
 python3 tests/fuzz_sgtcc.py . [--sim tn20k_sim]      # 乱数の C プログラムを gcc と、数値の読み書きを Python の fractions と比べる
+python3 tests/check_preprocessor.py .                # #if などの条件つき翻訳を gcc -E と比べる
+python3 tests/check_sgx_mock.py .                    # sgnano 版を、PC 上の模擬ファームウェアで動かす（make mock が必要）
+python3 tests/sgx_qemu/check.py . build/sgx /path/to/sgnano   # .sgx を QEMU で動かす（qemu-system-arm が必要）
 python3 ../tjs_conformance/bignum_conformance.py . [--sim tn20k_sim]   # ソフトウェア Bignum を Python の fractions と比べる
 ```
+
+模擬ファームウェアは、`make mock SGX_INC=/path/to/sgnano/sdk/sgx/include` で SDK 自身のヘッダを使えます。SDK の関数の型が変わると、ここでエラーになります。
 
 `samples_c` の `12`・`13`・`14`・`18`・`19` は99トリットを超える計算を含み、ソフトウェア Bignum を使います。

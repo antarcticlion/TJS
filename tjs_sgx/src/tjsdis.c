@@ -78,7 +78,7 @@ static bool symmap_is_target(const SymMap *sm, uint32_t pc) {
 static void format_code_target(const SymMap *sm, uint32_t target_pc, char *buf, size_t cap) {
     const char *nm = symmap_find(sm, TJS_SYM_CODE, target_pc);
     if (nm) snprintf(buf, cap, "%s", nm);
-    else    snprintf(buf, cap, "L_%04X", target_pc);
+    else    snprintf(buf, cap, "L_%04X", (unsigned)target_pc);
 }
 
 /* Pre-scan code section using Single BCT Stream Reader to discover all branch targets */
@@ -257,7 +257,7 @@ static void disassemble_code(const uint8_t *code, size_t code_size, const SymMap
                     u = get_le32(code + sr.pos);
                     sr.pos += 4;
                 }
-                snprintf(asm_text, sizeof(asm_text), "%-10s 0x%08X", ent->mnemonic, u);
+                snprintf(asm_text, sizeof(asm_text), "%-10s 0x%08X", ent->mnemonic, (unsigned)u);
                 for (uint8_t kind = TJS_SYM_CODE; kind <= TJS_SYM_DATA && !comment[0]; kind++) {
                     const char *nm = symmap_find(sm, kind, u - TJS_SDRAM_BASE);
                     if (nm) snprintf(comment, sizeof(comment), "%s", nm);
@@ -281,7 +281,7 @@ static void disassemble_code(const uint8_t *code, size_t code_size, const SymMap
                 char tbuf[80];
                 format_code_target(sm, tgt, tbuf, sizeof(tbuf));
                 snprintf(asm_text, sizeof(asm_text), "%-10s %s", ent->mnemonic, tbuf);
-                snprintf(comment, sizeof(comment), "rel=%+lld -> 0x%04X", (long long)rel, tgt);
+                snprintf(comment, sizeof(comment), "rel=%+lld -> 0x%04X", (long long)rel, (unsigned)tgt);
             } else if (ent->opd == TJS_OPD_REL3) {
                 int64_t r0 = 0, r1 = 0, r2 = 0;
                 tjs_sr_read_int64(&sr, &r0);

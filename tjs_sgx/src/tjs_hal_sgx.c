@@ -7,8 +7,9 @@
 #include <stdio.h>
 
 /*
- * sgnano RP2350B SGX Backend (SGX ABI 5.47)
+ * sgnano RP2350B SGX Backend (compiles with the SDK of ABI 5.51)
  * Guards optional newer ABI fields by both (abi_major/abi_minor) and api->size.
+ * The file functions of the SDK return 0 or an error above 0, not a number of bytes.
  */
 
 static const sgx_api_t *g_api = NULL;
@@ -23,7 +24,7 @@ static size_t   g_outlen = 0;
 static char     g_inbuf[512];
 static size_t   g_inlen  = 0;
 static size_t   g_inpos  = 0;
-static bool     g_ineof  = false;
+static bool     g_ineof  = false; /* Ctrl-D on the terminal */
 
 static bool     g_sgx_screen_mode = false;
 static bool     g_sgx_show_panel  = false;
@@ -52,7 +53,7 @@ void tjs_sysio_shutdown(void) {
 
 void tjs_io_flush(void) {
     if (g_outlen > 0 && SGX_HAS_FIELD(g_api, term_write)) {
-        g_api->term_write(g_outbuf, (int)g_outlen);
+        g_api->term_write(g_outbuf, (unsigned)g_outlen);
     }
     g_outlen = 0;
 }
@@ -61,7 +62,7 @@ void tjs_io_write_out(const char *s, size_t len) {
     if (!SGX_HAS_FIELD(g_api, term_write) || len == 0) return;
     if (len >= SGX_OUTBUF_CAP) {
         tjs_io_flush();
-        g_api->term_write(s, (int)len);
+        g_api->term_write(s, (unsigned)len);
         return;
     }
     if (g_outlen + len > SGX_OUTBUF_CAP) {
@@ -78,9 +79,9 @@ void tjs_io_write_err(const char *s, size_t len) {
     if (!g_api || len == 0) return;
     tjs_io_flush();
     if (abi_at_least(3, 5) && SGX_HAS_FIELD(g_api, term_write_err)) {
-        g_api->term_write_err(s, (int)len);
+        g_api->term_write_err(s, (unsigned)len);
     } else if (SGX_HAS_FIELD(g_api, term_write)) {
-        g_api->term_write(s, (int)len);
+        g_api->term_write(s, (unsigned)len);
     }
 }
 
@@ -147,105 +148,77 @@ uint32_t tjs_io_time_ms(void) {
     return now - g_sgx_t0_ms;
 }
 
+/* One byte of a pipe or file: 1 = read, 0 = its end, -1 = the input is the terminal */
+static int piped_getc(char *c) {
+    return (abi_at_least(5, 43) && SGX_HAS_FIELD(g_api, stdin_read)) ? g_api->stdin_read(c, 1u) : -1;
+}
+
+/* A line of the terminal with its '\n'. 0 = Ctrl-D */
+static size_t term_line(char *buf, size_t cap) {
+    return SGX_HAS_FIELD(g_api, term_getline) ? g_api->term_getline(buf, (unsigned)cap) : 0u;
+}
+
 int tjs_io_getline(char *buf, size_t cap) {
-    if (!g_api || cap == 0) return -1;
+    if (!g_api || cap < 2) return -1;
     tjs_io_flush();
     if (tjs_io_stop_requested()) return -1;
 
-    if (abi_at_least(5, 43) && SGX_HAS_FIELD(g_api, stdin_read) && !tjs_io_stdout_is_tty()) {
-        size_t pos = 0;
-        while (pos + 1 < cap) {
-            char c = 0;
-            int r = g_api->stdin_read(&c, 1);
-            if (r <= 0) {
-                if (pos == 0) return -1;
-                break;
-            }
-            if (c == '\r') continue;
-            if (c == '\n') break;
-            buf[pos++] = c;
+    char c = 0;
+    int r = piped_getc(&c);
+    size_t n = 0;
+    if (r < 0) {
+        n = term_line(buf, cap);
+        if (n == 0) return -1;
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+    } else {
+        if (r == 0) return -1;
+        for (; r > 0 && c != '\n'; r = piped_getc(&c)) {
+            if (c != '\r') buf[n++] = c;
+            if (n + 1 >= cap) break;
         }
-        buf[pos] = '\0';
-        return (int)pos;
     }
-
-    if (SGX_HAS_FIELD(g_api, term_getline)) {
-        int r = g_api->term_getline(buf, (int)cap);
-        if (r < 0) return -1;
-        size_t n = strlen(buf);
-        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
-        return (int)n;
-    }
-    return -1;
+    buf[n] = '\0';
+    return (int)n;
 }
 
 bool tjs_io_read_file(const char *path, uint8_t **out_buf, size_t *out_size,
                       char *err_buf, size_t err_cap) {
     *out_buf  = NULL;
     *out_size = 0;
-    if (!g_api) return false;
-
-    if (SGX_HAS_FIELD(g_api, ra_open) && SGX_HAS_FIELD(g_api, ra_size) &&
-        SGX_HAS_FIELD(g_api, ra_read) && SGX_HAS_FIELD(g_api, ra_close)) {
-        int fd = g_api->ra_open(path);
-        if (fd < 0) {
-            if (err_buf) {
-                const char *es = SGX_HAS_FIELD(g_api, strerror) ? g_api->strerror(fd) : "open failed";
-                snprintf(err_buf, err_cap, "cannot open '%s' (%s)", path, es);
-            }
-            return false;
-        }
-        uint32_t fsz = g_api->ra_size(fd);
-        uint8_t *buf = (uint8_t *)malloc((size_t)fsz + 1u);
-        if (!buf) {
-            g_api->ra_close(fd);
-            if (err_buf) snprintf(err_buf, err_cap, "out of PSRAM reading '%s' (%uB)", path, (unsigned)fsz);
-            return false;
-        }
-        uint32_t got = 0;
-        while (got < fsz) {
-            uint32_t chunk = fsz - got;
-            if (chunk > 32768u) chunk = 32768u;
-            int r = g_api->ra_read(fd, got, buf + got, chunk);
-            if (r <= 0) {
-                g_api->ra_close(fd);
-                free(buf);
-                if (err_buf) snprintf(err_buf, err_cap, "read error on '%s'", path);
-                return false;
-            }
-            got += (uint32_t)r;
-        }
-        g_api->ra_close(fd);
-        buf[fsz] = '\0';
-        *out_buf  = buf;
-        *out_size = (size_t)fsz;
-        return true;
+    if (!SGX_HAS_FIELD(g_api, ra_open) || !SGX_HAS_FIELD(g_api, ra_size) ||
+        !SGX_HAS_FIELD(g_api, ra_read) || !SGX_HAS_FIELD(g_api, ra_close)) {
+        if (err_buf) snprintf(err_buf, err_cap, "no file read API available");
+        return false;
     }
-
-    if (SGX_HAS_FIELD(g_api, read_file)) {
-        size_t cap = 262144u;
-        uint8_t *buf = (uint8_t *)malloc(cap + 1u);
-        if (!buf) {
-            if (err_buf) snprintf(err_buf, err_cap, "out of PSRAM reading '%s'", path);
-            return false;
-        }
-        int r = g_api->read_file(path, buf, (int)cap);
-        if (r < 0) {
-            free(buf);
-            if (err_buf) {
-                const char *es = SGX_HAS_FIELD(g_api, strerror) ? g_api->strerror(r) : "read failed";
-                snprintf(err_buf, err_cap, "cannot read '%s' (%s)", path, es);
-            }
-            return false;
-        }
-        buf[r] = '\0';
-        *out_buf  = buf;
-        *out_size = (size_t)r;
-        return true;
+    int err = 0;
+    sgx_file_t *f = g_api->ra_open(path, &err);
+    if (!f) {
+        if (err_buf) snprintf(err_buf, err_cap, "cannot open '%s' (%s)", path, SGX_HAS_FIELD(g_api, strerror) ? g_api->strerror(err) : "open failed");
+        return false;
     }
-
-    if (err_buf) snprintf(err_buf, err_cap, "no file read API available");
-    return false;
+    uint32_t fsz = g_api->ra_size(f);
+    uint8_t *buf = (uint8_t *)malloc((size_t)fsz + 1u);
+    if (!buf) {
+        g_api->ra_close(f);
+        if (err_buf) snprintf(err_buf, err_cap, "out of PSRAM reading '%s' (%uB)", path, (unsigned)fsz);
+        return false;
+    }
+    for (uint32_t got = 0; got < fsz && err == 0;) {
+        uint32_t chunk = fsz - got;
+        if (chunk > 32768u) chunk = 32768u;
+        err = g_api->ra_read(f, got, buf + got, chunk);
+        got += chunk;
+    }
+    g_api->ra_close(f);
+    if (err != 0) {
+        free(buf);
+        if (err_buf) snprintf(err_buf, err_cap, "cannot read '%s' (%s)", path, SGX_HAS_FIELD(g_api, strerror) ? g_api->strerror(err) : "read failed");
+        return false;
+    }
+    buf[fsz] = '\0';
+    *out_buf  = buf;
+    *out_size = (size_t)fsz;
+    return true;
 }
 
 bool tjs_io_write_file(const char *path, const uint8_t *buf, size_t size,
@@ -254,8 +227,8 @@ bool tjs_io_write_file(const char *path, const uint8_t *buf, size_t size,
         if (err_buf) snprintf(err_buf, err_cap, "no file write API available");
         return false;
     }
-    int r = g_api->write_file(path, buf, (int)size);
-    if (r < 0) {
+    int r = g_api->write_file(path, buf, (uint32_t)size);
+    if (r != 0) {
         if (err_buf) {
             const char *es = SGX_HAS_FIELD(g_api, strerror) ? g_api->strerror(r) : "write failed";
             snprintf(err_buf, err_cap, "cannot write '%s' (%s)", path, es);
@@ -267,6 +240,14 @@ bool tjs_io_write_file(const char *path, const uint8_t *buf, size_t size,
 
 static void sgx_vm_putc(void *ctx, int ch) { (void)ctx; tjs_io_putc(ch); }
 
+/* The next key as a byte, Enter as '\n'. -1 = none */
+static int key_byte(void) {
+    int k = g_api->key(false);
+    if (k <= 0) return -1;
+    k &= ~SGX_KEY_UART;
+    return k == SGX_KEY_ENTER ? '\n' : (k & 0xFF);
+}
+
 static int sgx_vm_getc(void *ctx) {
     (void)ctx;
     tjs_io_flush();
@@ -275,26 +256,21 @@ static int sgx_vm_getc(void *ctx) {
     if (g_sgx_screen_mode && SGX_HAS_FIELD(g_api, key)) {
         for (;;) {
             if (tjs_io_stop_requested()) return -1;
-            int k = g_api->key();
-            if (k > 0) return k;
+            int k = key_byte();
+            if (k >= 0) return k;
             if (SGX_HAS_FIELD(g_api, sleep_us)) g_api->sleep_us(2000u);
         }
     }
 
-    if (abi_at_least(5, 43) && SGX_HAS_FIELD(g_api, stdin_read) && !tjs_io_stdout_is_tty()) {
-        char c = 0;
-        int r = g_api->stdin_read(&c, 1);
-        return (r > 0) ? (int)(unsigned char)c : -1;
-    }
+    char c = 0;
+    int r = piped_getc(&c);
+    if (r >= 0) return (r > 0) ? (int)(unsigned char)c : -1;
 
     if (g_inpos >= g_inlen) {
         if (g_ineof) return -1;
-        int n = tjs_io_getline(g_inbuf, sizeof(g_inbuf) - 2u);
-        if (n < 0) { g_ineof = true; return -1; }
-        g_inbuf[n]     = '\n';
-        g_inbuf[n + 1] = '\0';
-        g_inlen = (size_t)n + 1u;
         g_inpos = 0;
+        g_inlen = term_line(g_inbuf, sizeof(g_inbuf));
+        if (g_inlen == 0) { g_ineof = true; return -1; }
     }
     return (int)(unsigned char)g_inbuf[g_inpos++];
 }
@@ -343,7 +319,7 @@ void tjs_io_leave_vm_mode(TjsIoMode resolved_mode, bool wait_key_on_exit) {
             tjs_io_puts("[Press any key to return]\n");
             tjs_io_flush();
             while (!tjs_io_stop_requested()) {
-                if (g_api->key() > 0) break;
+                if (key_byte() >= 0) break;
                 if (SGX_HAS_FIELD(g_api, sleep_us)) g_api->sleep_us(5000u);
             }
         }

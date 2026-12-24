@@ -6,6 +6,7 @@ SGTCC   = src/sgtcc_parse.c src/sgtcc_codegen.c
 HOSTHAL = src/tjs_hal_host.c
 SGXHAL  = src/tjs_hal_sgx.c
 MOCK    = tests/sgx_mock/sgx_mock_runner.c
+SGX_INC = tests/sgx_mock# or sdk/sgx/include of sgnano
 
 all: tjsvm tjsas tjsdis sgtcc
 
@@ -25,16 +26,16 @@ sgtcc: $(CORE) $(SGTCC) $(HOSTHAL)
 mock: tjsvm_mock tjsas_mock tjsdis_mock sgtcc_mock
 
 tjsvm_mock: $(CORE) $(SGXHAL) src/tjs_vm_app.c $(MOCK)
-	$(CC) $(CFLAGS) -DTJS_TARGET_SGX -Itests/sgx_mock -o $@ $(CORE) $(SGXHAL) src/tjs_vm_app.c $(MOCK)
+	$(CC) $(CFLAGS) -DTJS_TARGET_SGX -I$(SGX_INC) -o $@ $(CORE) $(SGXHAL) src/tjs_vm_app.c $(MOCK)
 
 tjsas_mock: $(CORE) $(ISA) $(SGXHAL) src/tjsas.c $(MOCK)
-	$(CC) $(CFLAGS) -DTJS_TARGET_SGX -Itests/sgx_mock -o $@ $(CORE) $(ISA) $(SGXHAL) src/tjsas.c $(MOCK)
+	$(CC) $(CFLAGS) -DTJS_TARGET_SGX -I$(SGX_INC) -o $@ $(CORE) $(ISA) $(SGXHAL) src/tjsas.c $(MOCK)
 
 tjsdis_mock: $(CORE) $(ISA) $(SGXHAL) src/tjsdis.c $(MOCK)
-	$(CC) $(CFLAGS) -DTJS_TARGET_SGX -Itests/sgx_mock -o $@ $(CORE) $(ISA) $(SGXHAL) src/tjsdis.c $(MOCK)
+	$(CC) $(CFLAGS) -DTJS_TARGET_SGX -I$(SGX_INC) -o $@ $(CORE) $(ISA) $(SGXHAL) src/tjsdis.c $(MOCK)
 
 sgtcc_mock: $(CORE) $(SGTCC) $(SGXHAL) $(MOCK)
-	$(CC) $(CFLAGS) -DTJS_TARGET_SGX -Itests/sgx_mock -o $@ $(CORE) $(SGTCC) $(SGXHAL) $(MOCK)
+	$(CC) $(CFLAGS) -DTJS_TARGET_SGX -I$(SGX_INC) -o $@ $(CORE) $(SGTCC) $(SGXHAL) $(MOCK)
 
 test: all
 	./tjsvm --test

@@ -21,6 +21,7 @@
  *   - Input and output are C code in include/tjsio.h (UART0)
  */
 
+/* The heap of an SGX has at most 4 MB */
 #ifdef TJS_TARGET_SGX
 #define SGTCC_MAX_TOKENS   6144
 #define SGTCC_MAX_NODES    4096
@@ -31,6 +32,7 @@
 #define SGTCC_MAX_STRUCTS  32
 #define SGTCC_MAX_TYPEDEFS 64
 #define SGTCC_MAX_GINITS   512
+#define SGTCC_MAX_CONSTS   1024
 #define SGTCC_OUT_CAP      (192 * 1024)
 #else
 #define SGTCC_MAX_TOKENS   32768
@@ -42,10 +44,12 @@
 #define SGTCC_MAX_STRUCTS  64
 #define SGTCC_MAX_TYPEDEFS 128
 #define SGTCC_MAX_GINITS   2048
+#define SGTCC_MAX_CONSTS   16384
 #define SGTCC_OUT_CAP      (1024 * 1024)
 #endif
 
 #define SGTCC_NAME_MAX     48
+#define SGTCC_MAX_LOCALS   120
 #define SGTCC_MAX_KONSTS   256
 #define SGTCC_LIB_CELLS    16   /* Local cells that a library may use (--lib); the program has the rest */
 #define SGTCC_MAX_FIELDS   24
@@ -177,7 +181,7 @@ typedef struct {
     int     line;
     char    text[64];
     int64_t ival;
-    TjsUgr  uval;
+    int     uval;           /* Index into cc->consts */
     int     str_id;
 } Token;
 
@@ -222,7 +226,7 @@ typedef struct {
     int      op;
 
     int64_t  ival;
-    TjsUgr   uval;
+    int      uval;          /* Index into cc->consts */
     int      str_id;
     char     name[SGTCC_NAME_MAX];
 
@@ -256,10 +260,10 @@ typedef struct {
     bool       is_byte;     /* A char whose address is taken: one byte in memory */
     bool       noinit;      /* __noinit: in .bss */
     bool       has_init;
-    TjsUgr     init_ugr;
+    int        init_val;    /* Index into cc->consts */
     int        init_str_id;
-    int        ginit_off;   /* Index into cc->ginit_pool for array/struct init */
-    int        ginit_len;   /* Number of cells initialized in cc->ginit_pool */
+    int        ginit_off;   /* Index into cc->ginit_val for array/struct init */
+    int        ginit_len;   /* Number of cells initialized in cc->ginit_val */
 } VarSym;
 
 typedef struct {
@@ -272,7 +276,7 @@ typedef struct {
     bool   defined;
     int    body_node;
     int    nlocals;
-    VarSym locals[128];
+    VarSym *locals;           /* SGTCC_MAX_LOCALS while it is being parsed, then nlocals */
     /* Set by the code generator */
     bool   in_main, in_trap;  /* Reachable from main / from a trap handler */
     bool   dynamic;           /* Recursive, or in both: the frame is allocated at each call */
@@ -320,6 +324,10 @@ typedef struct Compiler {
     TypedefEntry typedefs[SGTCC_MAX_TYPEDEFS];
     size_t       ntypedefs;
 
+    /* Values of the constants, each once; [0] is 0 */
+    TjsUgr  *consts;
+    int      nconsts;
+
     /* Tokens */
     Token   *tokens;
     size_t   ntokens;
@@ -334,7 +342,7 @@ typedef struct Compiler {
     size_t        nstrs;
 
     /* Global array/struct initializer pool */
-    TjsUgr  *ginit_pool;
+    int     *ginit_val;     /* Index into cc->consts */
     int16_t *ginit_str;     /* String whose address is the value, or -1 */
     size_t   nginit;
 

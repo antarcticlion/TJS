@@ -583,12 +583,15 @@ bin/sgtcc --lib -Iinclude include/tjsio.h -o tjsio.tja
 | `int`, `unsigned int` | Has a width | Has no width and does not wrap |
 | `double` | Floating-point number | Exact rational number |
 | `sizeof(int)` | Number of bytes | Number of cells (1) |
+| `010` | 8 (octal) | 10 (decimal) |
 | `bool b = 5;` | Becomes 1 | Stays 5 |
 | `%` on `ugr` | Not allowed | Balanced remainder |
 
 ### 11.2 Not available
 
-**Beware of `#if` and `#elif`**: they give no error, and their condition is ignored. Code inside `#if 0` is compiled too. For conditional compilation, use only `#ifdef`, `#ifndef` and `#else`.
+**Beware of `sgtcc` in v0.7.0**: it ignores the condition of `#if` and `#elif` without an error. This is fixed in v0.7.1.
+
+The preprocessor has `#if`, `#elif`, `#ifdef`, `#ifndef`, `#else`, `#endif` and `#error` as in C99. The expression of `#if` is calculated with signed 64-bit integers, and an overflow is an error. Constants that are not integers, such as `1.5` and `1q`, are not allowed. There is no `#` (make a string) or `##` (join).
 
 The following give an error at compile time.
 
@@ -619,7 +622,7 @@ The following give an error at compile time.
 | Structures | 64 | 32 |
 | Software bignum | Available | Not available (gives a warning and compiles without it) |
 
-On both, a name has up to 47 characters, a string 255 bytes, a structure 24 members, a function 16 parameters and a macro 8 parameters. The part of a string beyond 255 bytes is dropped without an error.
+On both, a name has up to 47 characters, a string 255 bytes, a structure 24 members, a function 16 parameters and a macro 8 parameters. An argument of a macro has up to 127 characters, and the text it expands to 1,022. Up to 32 `#if` and up to 12 macro expansions can be nested. The part of a string beyond 255 bytes is dropped without an error.
 
 ## 12. How this guide was checked
 

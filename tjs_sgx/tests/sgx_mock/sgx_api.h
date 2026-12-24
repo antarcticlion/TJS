@@ -2,9 +2,9 @@
 #define SGX_API_H
 
 /*
- * Host-side Mock Header matching sgnano SGX ABI 5.47 subset used by TJS.
- * Allows compiling and executing the exact `-DTJS_TARGET_SGX` + `tjs_hal_sgx.c`
- * code path through `sgx_main()` on Linux/WSL2 before flashing to RP2350B.
+ * The part of the SGX ABI of sgnano that TJS uses, for tests on a PC. The types, the constants and the meaning of the
+ * results are those of the SDK (checked with ABI 5.51), but the table has fewer entries, so nothing compiled with this
+ * header runs on sgnano. `make mock SGX_INC=/path/to/sgnano/sdk/sgx/include` compiles the same tests with the SDK itself.
  */
 
 #include <stdint.h>
@@ -13,16 +13,16 @@
 #include <stdarg.h>
 
 #define SGX_ABI_MAJOR 5u
-#define SGX_ABI_MINOR 47u
+#define SGX_ABI_MINOR 51u
 
-#define SGX_MODE_OFF         0u
-#define SGX_MODE_TEXT        1u
-#define SGX_MODE_TEXT_FB     2u
+enum { SGX_MODE_OFF = 0, SGX_MODE_TEXT = 1, SGX_MODE_TEXT_FB = 2 };
+enum { SGX_RUN_FILER = 0, SGX_RUN_SHELL = 1, SGX_RUN_PIPE = 2, SGX_RUN_CHILD = 3, SGX_RUN_POPUP = 4 };
+enum { SGX_OK = 0, SGX_ENOENT = 1, SGX_EIO = 9 }; /* errors are above 0 */
 
-#define SGX_RUN_SHELL        0
-#define SGX_RUN_FILER        1
-#define SGX_RUN_PIPE         2
-#define SGX_RUN_POPUP        3
+#define SGX_KEY_ENTER 0x0D
+#define SGX_KEY_UART  0x10000 /* added to a key that came from the UART */
+
+typedef struct sgx_file sgx_file_t;
 
 typedef struct sgx_api {
     uint16_t abi_major;
@@ -30,34 +30,31 @@ typedef struct sgx_api {
     uint32_t size;
 
     /* Console & timing */
-    void     (*term_write)(const char *s, int len);
-    void     (*term_write_err)(const char *s, int len);
-    int      (*term_getline)(char *buf, int max_len);
-    int      (*vsnprintf)(char *buf, size_t size, const char *fmt, va_list ap);
+    void     (*term_write)(const char *s, unsigned n);
+    void     (*term_write_err)(const char *s, unsigned n);
+    unsigned (*term_getline)(char *buf, unsigned max); /* with "\n"; 0 = Ctrl-D */
+    int      (*vsnprintf)(char *buf, size_t n, const char *fmt, va_list ap);
     uint32_t (*ms)(void);
     void     (*sleep_us)(uint32_t us);
     bool     (*stop_requested)(void);
 
     /* Display & input */
-    int      (*set_mode)(uint32_t mode);
+    const char *(*set_mode)(int mode); /* NULL = done, otherwise the reason why not */
     int      (*fb_release)(void);
-    int      (*key)(void);
+    int      (*key)(bool wait); /* -1 = none */
 
-    /* Storage */
-    int      (*read_file)(const char *path, void *buf, int max_len);
-    int      (*write_file)(const char *path, const void *buf, int len);
-    int      (*ra_open)(const char *path);
-    uint32_t (*ra_size)(int fd);
-    int      (*ra_read)(int fd, uint32_t off, void *buf, uint32_t len);
-    int      (*ra_close)(int fd);
+    /* Storage: 0 = done, otherwise an error above 0 */
+    int      (*write_file)(const char *path, const void *src, uint32_t len);
+    sgx_file_t *(*ra_open)(const char *path, int *err);
+    int      (*ra_read)(sgx_file_t *f, uint32_t offset, void *dst, uint32_t len);
+    uint32_t (*ra_size)(sgx_file_t *f);
+    void     (*ra_close)(sgx_file_t *f);
     const char *(*strerror)(int err);
 
     /* ABI 5.11 & 5.43 context / pipe I/O */
-    int      (*run_context)(void);
-    int      (*stdin_read)(void *buf, int max_len);
+    unsigned (*run_context)(void);
+    int      (*stdin_read)(void *buf, uint32_t max); /* bytes, 0 = the end, -1 = not a pipe or file */
     bool     (*stdout_is_tty)(void);
 } sgx_api_t;
-
-int sgx_main(const sgx_api_t *api, int argc, char **argv);
 
 #endif /* SGX_API_H */
