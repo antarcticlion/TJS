@@ -6,7 +6,7 @@ so variant T can only be built from the older sources."""
 import re, subprocess, sys, pathlib
 from concurrent.futures import ThreadPoolExecutor
 HERE = pathlib.Path(__file__).resolve().parent
-BASE = "5685661"
+BASE = "b05f76e"
 SRC = None   # set by main(): OUTDIR/base_src
 RB = HERE / "src"
 VAR = {"T": "-DRB_T", "B1": "-DRB_B1", "T20": "-DRB_T20 -DRB_WORD", "B2": "-DRB_B2 -DRB_WORD", "G": "-DRB_B2 -DRB_G -DRB_WORD",

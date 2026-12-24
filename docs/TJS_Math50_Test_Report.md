@@ -3,7 +3,7 @@
 **著者・署名**: 南極 獅子 / Gemini Neon / Claude Opus / TJS project  
 **試験書の版**: 1.3  
 **試験実施日**: 2026年12月24日  
-**対象**: コミット `65bcc17` に、`tjsas` の探索の高速化とエミュレータの時間表示を加えた版（翻訳結果と動作は同じ）、ISA v0.7、Theory v1.1
+**対象**: コミット `39464a5` に、`tjsas` の探索の高速化とエミュレータの時間表示を加えた版（翻訳結果と動作は同じ）、ISA v0.7、Theory v1.1
 
 ---
 
@@ -11,10 +11,10 @@
 
 | 版 | 対象 | ホスト試験 | VM 試験 | 記録 |
 | :---: | :--- | :---: | :---: | :--- |
-| 1.0 | TJS v2.6（コミット `b41b6be`）、ISA v0.5、Theory v1.0 | 100/100 | 57/57 | `docs/test_records/math50_2026-12-23_*.log` |
-| 1.1 | コミット `c7998fb`、ISA v0.6、Theory v1.1 | 101/101 | 57/57 | `docs/test_records/math50_v06_2026-12-23_*.log` |
+| 1.0 | TJS v2.6（コミット `5142e95`）、ISA v0.5、Theory v1.0 | 100/100 | 57/57 | `docs/test_records/math50_2026-12-23_*.log` |
+| 1.1 | コミット `1ec05c8`、ISA v0.6、Theory v1.1 | 101/101 | 57/57 | `docs/test_records/math50_v06_2026-12-23_*.log` |
 | 1.2 | ホスト VM の内部形式を変更した版、ISA v0.6、Theory v1.1 | 101/101 | 57/57 | `docs/test_records/math50_t20_2026-12-23_*.log` |
-| 1.3 | コミット `65bcc17` に道具の改良を加えた版、ISA v0.7、Theory v1.1 | 101/101 | 57/57 | `docs/test_records/math50_v07_2026-12-24_*.log` |
+| 1.3 | コミット `39464a5` に道具の改良を加えた版、ISA v0.7、Theory v1.1 | 101/101 | 57/57 | `docs/test_records/math50_v07_2026-12-24_*.log` |
 
 版 1.1 では、全試験をやり直した。`DETP`・`DETN` に幅を渡すように M01 の試験を直し、最上位の要素が境界にある例を 1 項目加えた。M20 の表示文を直した。ほかの試験の内容と測定値は同じである。
 
@@ -53,7 +53,7 @@ gcc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Isrc tests/tjs_math_labN.c \
 ./tjsvm --stats --stdio /tmp/S.tjs
 ```
 
-TN20K の試験と時間の測定（`tjs_project/` で実行。`SIM` は `tn20k_sim` の場所）：
+TN20K の試験と時間の測定（リポジトリの最上位で実行。`SIM` は `tn20k_sim` の場所）：
 
 ```sh
 python3 tjs_conformance/math50_clocks.py tjs_sgx SIM --out /tmp/m50

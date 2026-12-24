@@ -11,7 +11,7 @@ TjsStatus rb_ugr_round_radix(TjsUgr *out, const TjsUgr *a, uint32_t k); /* round
 #define tjs_ugr_round_t   rb_ugr_round_radix
 #endif
 /* The VM reloads its own values with tjs_ugr_decode_stored. Plain variants reduce there as the VM did when the
- * comparison was measured (up to commit c745919); the "f" variants do not, like the VM since then. */
+ * comparison was measured (up to commit 8785cea); the "f" variants do not, like the VM since then. */
 #if defined(RB_WORD)
 #define tjs_ugr_decode_stream rb_unused_decode
 #endif

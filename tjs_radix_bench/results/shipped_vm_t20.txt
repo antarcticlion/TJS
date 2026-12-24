@@ -1,4 +1,4 @@
-# compare_vms.py: 旧 = コミット 5685661 の VM（BCT）、新 = 20トリット語の VM。9 巡、gcc 11.4.0 -O2、x86_64 WSL2、2026-12-23
+# compare_vms.py: 旧 = コミット b05f76e の VM（BCT）、新 = 20トリット語の VM。9 巡、gcc 11.4.0 -O2、x86_64 WSL2、2026-12-23
 program                          reps   old ms   new ms  old/new            IQR
 d1_bisect                           3    40.00     6.67     6.00    5.50- 6.25
 d2_crc32                            1   120.00    80.00     1.62    1.35- 1.71
@@ -15,7 +15,7 @@ t4_tla                             10     8.00     5.00     1.75    1.42- 2.00
 05_mandelbrot80                     1   300.00   130.00     2.31    2.04- 2.59
 13_frontier_math_6domains           1    90.00    70.00     1.29    1.06- 2.20
 
-# ヒープに書いた累計バイト数とヒープ割当の回数（新旧の VM に計数を加えて実行。旧 = コミット 5685661）
+# ヒープに書いた累計バイト数とヒープ割当の回数（新旧の VM に計数を加えて実行。旧 = コミット b05f76e）
 program                      old_bytes new_bytes  new/old  old_allocs  new_allocs
 11_advanced_math_8domains         1137      1036     0.91         108          58
 12_deep_math_6domains             3395      3024     0.89         154         127
