@@ -7,7 +7,8 @@ FMT = {"T": "T", "B1": "B1", "T20": "T20", "B2": "B2", "G": "B2", "T20p": "T20",
 (B / "progs").mkdir(exist_ok=True); bad = 0
 for p, f in EXP.items():
     e = f(); res = []; insns = set()
-    subprocess.run([B / "tools/sgtcc", f"-I{HERE.parent}/tjs_sgx/include", HERE / f"progs/{p}.c", "-o", B / f"progs/{p}.tja"], check=True, capture_output=True)
+    # no -I: this sgtcc is as old as BASE in build.py and has its library built in, today's headers are not for it
+    subprocess.run([B / "tools/sgtcc", HERE / f"progs/{p}.c", "-o", B / f"progs/{p}.tja"], check=True, capture_output=True)
     for v, fm in FMT.items():
         o = B / f"progs/{p}.{fm}.tjs"
         a = subprocess.run([B / "tools/tjsas", B / f"progs/{p}.tja", "-o", o], env={**os.environ, "RB_FORMAT": fm}, capture_output=True, text=True)
