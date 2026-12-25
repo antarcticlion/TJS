@@ -6,6 +6,8 @@
 
 > **English summary**: TJS is a stack VM whose native number type is the exact (Gaussian) rational, encoded in balanced ternary. This repository has the VM, a C99-like compiler, an assembler, a small RTOS, and a Verilog SoC for the Tang Nano 20K with a clock-counting emulator. It also measures where ternary encoding helps and where it does not. Ready-to-run binaries for Linux and Windows are on the [Releases](https://github.com/antarcticlion/TJS/releases) page. Everything so far is verified on a PC and in simulation only; it has not run on real FPGA hardware. The design specification, the instruction set reference manual, the guide to the compiler extensions and the 50-domain test report have English editions (see the table under 文書); the other documents are in Japanese.
 
+> **開発中版**：RISC型3進CPU/SoC（V3）を [`V3` ブランチ](https://github.com/antarcticlion/TJS/tree/V3) で公開しています。シミュレーションだけで確かめたもので、実機では未検証です。 / A development version of a RISC-type ternary CPU and SoC (V3) is in the [`V3` branch](https://github.com/antarcticlion/TJS/tree/V3); simulation only, not run on hardware.
+
 ## いまの状態
 
 | 項目 | 状態 |
