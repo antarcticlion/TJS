@@ -1,0 +1,11 @@
+// Tang Nano 20K (GW2AR-LV18QN88C8/I7) timing constraints (27 MHz oscillator)
+create_clock -name clk_27m -period 37.037 -waveform {0 18.518} [get_ports {clk_27m}]
+set_false_path -from [get_ports {rst_btn}]
+set_false_path -from [get_ports {btn_user}]
+set_false_path -from [get_ports {uart_rx}]
+set_false_path -to   [get_ports {uart_tx}]
+set_false_path -to   [get_ports {sd_cs_n}]
+set_false_path -to   [get_ports {sd_mosi}]
+set_false_path -to   [get_ports {sd_sck}]
+set_false_path -from [get_ports {sd_miso}]
+set_false_path -to   [get_ports {led_n[*]}]

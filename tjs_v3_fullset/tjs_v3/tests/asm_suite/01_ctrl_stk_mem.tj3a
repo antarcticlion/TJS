@@ -1,0 +1,182 @@
+.name "isa_01_ctrl_stk_mem"
+.data
+msg_ok:
+    .ascii "M:"
+mem_word:
+    .word 0
+mem_tribs:
+    .word 0
+    .word 0
+.text
+    ; NOP + ENTER/LEAVE + LIT.P1/0/N1/S/ERR + LOAD.L/STORE.L
+    NOP
+    ENTER 4
+    LIT.P1
+    STORE.L 0          ; L0 = +1
+    LIT.0
+    STORE.L 1          ; L1 = 0
+    LIT.N1
+    STORE.L 2          ; L2 = -1
+    LIT.ERR
+    IS.ERR             ; +1
+    STORE.L 3          ; L3 = +1
+
+    ; Stack ops: DUP, OVER, SWAP, ROT, DROP, DEPTH
+    LIT.S 10           ; [10]
+    LIT.S 20           ; [10, 20]
+    DUP                ; [10, 20, 20]
+    DROP               ; [10, 20]
+    OVER               ; [10, 20, 10]
+    ROT                ; [20, 10, 10]
+    SWAP               ; [20, 10, 10] -> swap top2: [20, 10, 10]
+    LIT.S 30           ; [20, 10, 10, 30]
+    SWAP               ; [20, 10, 30, 10]
+    DROP               ; [20, 10, 30]
+    DEPTH              ; [20, 10, 30, 3]
+    SYS SYS_PUTI       ; prints 3
+    SYS SYS_PUTI       ; prints 30
+    SYS SYS_PUTI       ; prints 10
+    SYS SYS_PUTI       ; prints 20
+    SYS SYS_NL
+
+    ; R-Stack ops: R.PUSH, R.PEEK, R.POP
+    LIT.S 777
+    R.PUSH
+    R.PEEK             ; 777
+    R.POP              ; 777
+    ADD                ; 1554
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; Branches: BR3 (all 3 arms), BR.Z (taken & not-taken), BR.NZ (taken & not-taken), JMP
+    LOAD.L 2           ; -1
+    BR3 b3_neg, b3_fail, b3_fail
+b3_neg:
+    LOAD.L 1           ; 0
+    BR3 b3_fail, b3_zero, b3_fail
+b3_zero:
+    LOAD.L 0           ; +1
+    BR3 b3_fail, b3_fail, b3_pos
+b3_pos:
+    LOAD.L 0           ; +1 -> BR.Z not taken
+    BR.Z b3_fail
+    LOAD.L 1           ; 0  -> BR.Z taken
+    BR.Z bz_ok
+b3_fail:
+    LIT.S 9999
+    SYS SYS_EXIT
+bz_ok:
+    LOAD.L 1           ; 0  -> BR.NZ not taken
+    BR.NZ b3_fail
+    LOAD.L 2           ; -1 -> BR.NZ taken
+    BR.NZ bnz_ok
+    JMP b3_fail
+bnz_ok:
+    JMP jmp_ok
+    HALT
+jmp_ok:
+
+    ; CALL / RET + CALL.IND / JMP.IND
+    LIT.S 12
+    CALL add_five      ; 17
+    LIT.S mul_three
+    CALL.IND           ; 51
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    LIT.S after_jmp_ind
+    JMP.IND
+    HALT
+after_jmp_ind:
+
+    ; Memory: STORE.W / LOAD.W + STORE.T / LOAD.T (all 4 sub-tribbles in word 0 & word 1)
+    LIT.S -12345
+    LIT.S mem_word
+    STORE.W
+    LIT.S mem_word
+    LOAD.W
+    SYS SYS_PUTI       ; -12345
+    SYS SYS_NL
+
+    ; Write tribbles 0..3 into mem_tribs[0] (word addr = mem_tribs, tribble addr = mem_tribs * 4 + k)
+    LIT.S 0t10T        ; 8
+    LIT.S mem_tribs
+    LIT.S 4
+    MUL
+    STORE.T            ; sub 0 = 0t10T (8)
+    LIT.S 0tT11        ; -5
+    LIT.S mem_tribs
+    LIT.S 4
+    MUL
+    LIT.P1
+    ADD
+    STORE.T            ; sub 1 = 0tT11 (-5)
+    LIT.S 0t111        ; 13
+    LIT.S mem_tribs
+    LIT.S 4
+    MUL
+    LIT.S 2
+    ADD
+    STORE.T            ; sub 2 = 0t111 (13)
+    LIT.S 0tTTT        ; -13
+    LIT.S mem_tribs
+    LIT.S 4
+    MUL
+    LIT.S 3
+    ADD
+    STORE.T            ; sub 3 = 0tTTT (-13)
+
+    ; Read back sub-tribbles 0..3 and print
+    LIT.S msg_ok
+    SYS SYS_PUTS
+    LIT.S mem_tribs
+    LIT.S 4
+    MUL
+    LOAD.T
+    SYS SYS_PUTT       ; 10T
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S mem_tribs
+    LIT.S 4
+    MUL
+    LIT.P1
+    ADD
+    LOAD.T
+    SYS SYS_PUTT       ; T11
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S mem_tribs
+    LIT.S 4
+    MUL
+    LIT.S 2
+    ADD
+    LOAD.T
+    SYS SYS_PUTT       ; 111
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S mem_tribs
+    LIT.S 4
+    MUL
+    LIT.S 3
+    ADD
+    LOAD.T
+    SYS SYS_PUTT       ; TTT
+    SYS SYS_NL
+
+    ; SYS_GETC (returns -1 when no HAL)
+    SYS SYS_GETC
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    LEAVE
+    HALT
+
+add_five:
+    LIT.S 5
+    ADD
+    RET
+
+mul_three:
+    LIT.S 3
+    MUL
+    RET

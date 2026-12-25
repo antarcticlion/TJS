@@ -1,0 +1,81 @@
+.name "soft_rational"
+.text
+    ; Exact rational H(10) = 1/1 + 1/2 + ... + 1/10 = 7381 / 2520 using DIVL reduction
+    ENTER 5
+    LIT.0
+    STORE.L 0          ; num = 0
+    LIT.P1
+    STORE.L 1          ; den = 1
+    LIT.P1
+    STORE.L 2          ; k = 1
+
+h_loop:
+    LOAD.L 2
+    LIT.S 10
+    CMP
+    BR3 h_step, h_step, h_done
+
+h_step:
+    LOAD.L 0
+    LOAD.L 2
+    MUL
+    LOAD.L 1
+    ADD
+    STORE.L 3          ; new_num
+
+    LOAD.L 1
+    LOAD.L 2
+    MUL
+    STORE.L 4          ; new_den
+
+    LOAD.L 3
+    LOAD.L 4
+    CALL gcd_fn        ; (-- g)
+    DUP
+    LOAD.L 3
+    SWAP
+    DIVL               ; new_num / g
+    STORE.L 0
+    LOAD.L 4
+    SWAP
+    DIVL               ; new_den / g
+    STORE.L 1
+
+    LOAD.L 2
+    LIT.P1
+    ADD
+    STORE.L 2
+    JMP h_loop
+
+h_done:
+    LOAD.L 0
+    SYS SYS_PUTI
+    LIT.S 47           ; '/'
+    SYS SYS_PUTC
+    LOAD.L 1
+    SYS SYS_PUTI
+    SYS SYS_NL
+    LEAVE
+    HALT
+
+gcd_fn:
+    ENTER 2
+    STORE.L 1
+    STORE.L 0
+glp:
+    LOAD.L 1
+    BR.Z gret
+    LOAD.L 0
+    LOAD.L 1
+    DIVMOD
+    SWAP
+    DROP
+    LOAD.L 1
+    STORE.L 0
+    STORE.L 1
+    JMP glp
+gret:
+    LOAD.L 0
+    ABS
+    LEAVE
+    RET

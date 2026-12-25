@@ -1,0 +1,78 @@
+.name "multiword24"
+.data
+res_lo: .word 0
+res_hi: .word 0
+.text
+    ; Compute sum_{k=1}^{100} k^2 * 1000 = 338,350,000 (24-trit 2-word accumulator!)
+    ENTER 6
+    LIT.0
+    STORE.L 0          ; acc_lo = 0
+    LIT.0
+    STORE.L 1          ; acc_hi = 0
+    LIT.P1
+    STORE.L 2          ; k = 1
+
+loop24:
+    LOAD.L 2
+    LIT.S 100
+    CMP
+    BR3 do_step, do_step, done24
+
+do_step:
+    LOAD.L 2
+    DUP
+    MUL                ; k*k
+    LIT.S 1000
+    MUL2               ; (-- t_lo t_hi)
+    STORE.L 4          ; t_hi
+    STORE.L 3          ; t_lo
+
+    ; 24-trit add via ADD.C
+    LOAD.L 0
+    LOAD.L 3
+    LIT.0
+    ADD.C              ; (-- new_lo cout)
+    SWAP
+    STORE.L 0
+    LOAD.L 1
+    LOAD.L 4
+    ROT                ; (-- acc_hi t_hi cout)
+    ADD.C              ; (-- new_hi cout2)
+    DROP
+    STORE.L 1
+
+    LOAD.L 2
+    LIT.P1
+    ADD
+    STORE.L 2
+    JMP loop24
+
+done24:
+    LOAD.L 0
+    LIT.S res_lo
+    STORE.W
+    LOAD.L 1
+    LIT.S res_hi
+    STORE.W
+
+    LIT.S res_hi
+    LOAD.W
+    SYS SYS_PUTI
+    SYS SYS_NL
+    LIT.S res_lo
+    LOAD.W
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; Test MADD: 200000 * 150000 + (-123456)
+    LIT.S 200000
+    LIT.S 150000
+    LIT.S -123456
+    MADD               ; (-- lo hi)
+    SYS SYS_PUTI       ; hi
+    SYS SYS_NL
+    SYS SYS_PUTI       ; lo
+    SYS SYS_NL
+
+    LEAVE
+    HALT

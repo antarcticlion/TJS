@@ -1,0 +1,85 @@
+.name "alias_nested"
+.data
+preset_arith:
+    .alias_table ADD, SUB, MUL, DUP, SWAP, LOAD.L, STORE.L, LIT.P1
+preset_tla:
+    .alias_table TLA.ADD3, TLA.MUL, SHL.T1, SHR.T1, DUP, LOAD.L, STORE.L
+save_buf_all:
+    .space 27
+save_buf_one:
+    .word 0
+.text
+    LIT.S preset_arith
+    ALIAS.POPALL
+
+    ; (10 + 5) * (10 - 3) = 105 via 1-byte aliases
+    LIT.S 10
+    LIT.S 5
+    @111               ; ADD -> 15
+    LIT.S 10
+    LIT.S 3
+    @110               ; SUB -> 7
+    @11T               ; MUL -> 105
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; Nested callee saves all 27 aliases via PUSHALL, swaps to TLA preset, restores via POPALL
+    CALL callee_tla
+    SYS SYS_PUTT
+    SYS SYS_NL
+
+    ; Caller's @111 is still ADD
+    LIT.S 100
+    LIT.S 23
+    @111               ; 123
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; Swap @111 (ADD) <-> @110 (SUB)
+    ALIAS.SWAP 111, 110
+    LIT.S 50
+    LIT.S 8
+    @111               ; SUB -> 42
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; Save single slot 111 (SUB) to memory, remap to MUL, restore via POP
+    LIT.S save_buf_one
+    ALIAS.PUSH 111
+    ALIAS.MAP 111, MUL
+    LIT.S 6
+    LIT.S 7
+    @111               ; MUL -> 42
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    LIT.S save_buf_one
+    ALIAS.POP 111
+    LIT.S 50
+    LIT.S 8
+    @111               ; restored SUB -> 42
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; ALIAS.UNMAP -> @111 becomes NOP
+    ALIAS.UNMAP
+    LIT.S 99
+    @111               ; NOP
+    SYS SYS_PUTI       ; 99
+    SYS SYS_NL
+
+    HALT
+
+callee_tla:
+    LIT.S save_buf_all
+    ALIAS.PUSHALL
+    LIT.S preset_tla
+    ALIAS.POPALL
+    LIT.S 0t11T0
+    LIT.S 0t1T1T
+    @111               ; TLA.ADD3 -> 0tT00T
+    LIT.S 0t1111
+    @110               ; TLA.MUL -> 0t1001
+    LIT.S save_buf_all
+    ALIAS.POPALL
+    RET

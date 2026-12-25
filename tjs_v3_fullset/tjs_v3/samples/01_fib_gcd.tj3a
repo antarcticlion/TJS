@@ -1,0 +1,80 @@
+.name "fib_gcd"
+.text
+    ; Compute Fibonacci(25) = 75025 (fits in 12-trit +/-265720)
+    ENTER 4
+    LIT.0
+    STORE.L 0          ; a = 0
+    LIT.P1
+    STORE.L 1          ; b = 1
+    LIT.S 25
+    STORE.L 2          ; n = 25
+
+fib_loop:
+    LOAD.L 2
+    BR.Z fib_done
+    LOAD.L 0
+    LOAD.L 1
+    ADD
+    STORE.L 3          ; tmp = a + b
+    LOAD.L 1
+    STORE.L 0          ; a = b
+    LOAD.L 3
+    STORE.L 1          ; b = tmp
+    LOAD.L 2
+    LIT.P1
+    SUB
+    STORE.L 2          ; n--
+    JMP fib_loop
+
+fib_done:
+    LOAD.L 0
+    SYS SYS_PUTI       ; prints 75025
+    SYS SYS_NL
+    LOAD.L 0
+    SYS SYS_PUTT       ; prints balanced ternary of 75025
+    SYS SYS_NL
+
+    ; Euclidean GCD(196608, 147456) = 49152 and GCD(231000, 161700) = 23100
+    LIT.S 196608
+    LIT.S 147456
+    CALL gcd
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    LIT.S 231000
+    LIT.S 161700
+    CALL gcd
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; Exact 3-trit DIVL: 231000 / 23100 = 10
+    LIT.S 231000
+    LIT.S 23100
+    DIVL
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    LEAVE
+    HALT
+
+gcd:
+    ENTER 2
+    STORE.L 1          ; b
+    STORE.L 0          ; a
+gcd_loop:
+    LOAD.L 1
+    BR.Z gcd_ret
+    LOAD.L 0
+    LOAD.L 1
+    DIVMOD             ; (-- q r)
+    SWAP
+    DROP               ; keep r
+    LOAD.L 1
+    STORE.L 0          ; a = b
+    STORE.L 1          ; b = r
+    JMP gcd_loop
+gcd_ret:
+    LOAD.L 0
+    ABS
+    LEAVE
+    RET

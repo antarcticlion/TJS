@@ -1,0 +1,35 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <Device name="GW2AR-18C" pn="GW2AR-LV18QN88C8/I7">gw2ar18c-000</Device>
+    <FileList>
+        <File path="rtl/tjs3_tn20_pkg.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_sp_bsram.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_bct_conv.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_alu12.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_alias_bsram.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_uart.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_wb_timer.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_wb_gpio.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_wb_uart.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_wb_sysctrl.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_wb_spi.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_wb_intercon.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_uart_loader.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_core_tn20.v" type="file.verilog" enable="1"/>
+        <File path="rtl/tjs3_top_tn20.v" type="file.verilog" enable="1"/>
+        <File path="constraints/tangnano20k.cst" type="file.cst" enable="1"/>
+        <File path="constraints/tangnano20k.sdc" type="file.sdc" enable="1"/>
+    </FileList>
+    <OptionList>
+        <Option type="include_path" value="rtl"/>
+        <Option type="top_module" value="tjs3_top_tn20"/>
+        <Option type="verilog_language" value="verilog-2001"/>
+        <Option type="use_sspi_as_gpio" value="0"/>
+        <Option type="use_mspi_as_gpio" value="0"/>
+        <Option type="use_done_as_gpio" value="1"/>
+        <Option type="use_ready_as_gpio" value="1"/>
+    </OptionList>
+</Project>

@@ -1,0 +1,66 @@
+.name "isa_03_trap_ctx"
+.data
+saved_sp_word:
+    .word 0
+.text
+    ; Verify GET.TH before install (-1), install handler via SET.TH, verify GET.TH == trap_handler
+    GET.TH
+    SYS SYS_PUTI       ; -1
+    SYS SYS_NL
+
+    IRQ.DIS
+    LIT.S trap_handler
+    SET.TH
+    GET.TH
+    LIT.S trap_handler
+    CMP                ; 0 (exact match!)
+    SYS SYS_PUTI       ; 0
+    SYS SYS_NL
+    IRQ.EN
+
+    ; Push a sentinel value (111) onto Bank 1 D-Stack, then raise TRAP 7!
+    ; The Bank 0 handler will inspect EPC/SP/CAUSE, patch Bank 1 TOS to 777 via CTX.SET.RET,
+    ; set EPC to after_trap, restore SP via CTX.SET.SP, and execute RET.TRAP!
+    LIT.S 111
+    TRAP 7
+    ; Never executed because handler advances EPC to after_trap:
+    LIT.S 9999
+    SYS SYS_EXIT
+
+after_trap:
+    ; Bank 1 TOS should now be 777 (written by Bank 0 CTX.SET.RET)!
+    SYS SYS_PUTI       ; 777
+    SYS SYS_NL
+    HALT
+
+trap_handler:
+    ; Running in Bank 0!
+    ; 1. Read CAUSE (0xF0 + 7 = 247)
+    CTX.GET.CAUSE
+    SYS SYS_PUTI       ; 247
+    LIT.S 44
+    SYS SYS_PUTC
+
+    ; 2. Read EPC and check it is > 0
+    CTX.GET.EPC
+    LIT.0
+    CMP                ; +1
+    SYS SYS_PUTI       ; 1
+    SYS SYS_NL
+
+    ; 3. Read SP pack via CTX.GET.SP, save to memory, reload and pass to CTX.SET.SP
+    CTX.GET.SP
+    LIT.S saved_sp_word
+    STORE.W
+    LIT.S saved_sp_word
+    LOAD.W
+    CTX.SET.SP
+
+    ; 4. Patch interrupted Bank 1 TOS from 111 -> 777 via CTX.SET.RET
+    LIT.S 777
+    CTX.SET.RET
+
+    ; 5. Advance resume EPC to after_trap via CTX.SET.EPC and return via RET.TRAP
+    LIT.S after_trap
+    CTX.SET.EPC
+    RET.TRAP

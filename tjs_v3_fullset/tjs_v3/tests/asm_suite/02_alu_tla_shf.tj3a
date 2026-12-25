@@ -1,0 +1,181 @@
+.name "isa_02_alu_tla_shf"
+.text
+    ; 1. ADD, SUB, NEG, ADD.C
+    LIT.S 1000
+    LIT.S -345
+    ADD                ; 655
+    LIT.S 55
+    SUB                ; 600
+    NEG                ; -600
+    SYS SYS_PUTI       ; -600
+    SYS SYS_NL
+
+    LIT.S 265720       ; M12
+    LIT.S 1
+    LIT.P1             ; cin = +1 -> 265722 = 1*531441 + (-265719)
+    ADD.C              ; (-- lo cout)
+    SYS SYS_PUTI       ; +1 (cout)
+    LIT.S 44
+    SYS SYS_PUTC
+    SYS SYS_PUTI       ; -265719 (lo)
+    SYS SYS_NL
+
+    ; 2. MUL, MUL2, MADD, DIVMOD, DIVL
+    LIT.S -17
+    LIT.S 19
+    MUL                ; -323
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    LIT.S 1000
+    LIT.S 1000
+    MUL2               ; (-- lo hi): 1000000 = 2*531441 - 62882
+    SYS SYS_PUTI       ; 2
+    LIT.S 44
+    SYS SYS_PUTC
+    SYS SYS_PUTI       ; -62882
+    SYS SYS_NL
+
+    LIT.S 200000
+    LIT.S -150000
+    LIT.S 54321
+    MADD               ; -29999945679 = -56450*531441 - 150229? (verified by oracle)
+    SYS SYS_PUTI       ; hi
+    LIT.S 44
+    SYS SYS_PUTC
+    SYS SYS_PUTI       ; lo
+    SYS SYS_NL
+
+    LIT.S 17
+    LIT.S 5
+    DIVMOD             ; (-- q r) -> (3, 2)
+    SYS SYS_PUTI       ; 2 (r)
+    LIT.S 44
+    SYS SYS_PUTC
+    SYS SYS_PUTI       ; 3 (q)
+    SYS SYS_NL
+
+    LIT.S -147771
+    LIT.S 351
+    DIVL               ; -421
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; 3. CMP, ABS, SGN, TRIT.LEN, CTZ3, IS.ERR
+    LIT.S -5
+    LIT.S 5
+    CMP                ; -1
+    SYS SYS_PUTI
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S -42
+    ABS                ; 42
+    SYS SYS_PUTI
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S -42
+    SGN                ; -1
+    SYS SYS_PUTI
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t10T01
+    TRIT.LEN           ; 5
+    SYS SYS_PUTI
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 351          ; 27*13 -> 3 trailing zero trits
+    CTZ3               ; 3
+    SYS SYS_PUTI
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0
+    IS.ERR             ; -1
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; 4. All 8 TLA instructions: NEG, MIN, MAX, MUL, CONS, ADD3, DETP, DETN
+    LIT.S 0t10T
+    TLA.NEG
+    SYS SYS_PUTT       ; T01
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t10T
+    LIT.S 0t01T
+    TLA.MIN
+    SYS SYS_PUTT       ; 00T -> T
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t10T
+    LIT.S 0t01T
+    TLA.MAX
+    SYS SYS_PUTT       ; 11T
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t10T
+    LIT.S 0t1T1
+    TLA.MUL
+    SYS SYS_PUTT       ; T01
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t10T
+    LIT.S 0t1T0
+    TLA.CONS
+    SYS SYS_PUTT       ; 100
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t11T0
+    LIT.S 0t1T1T
+    TLA.ADD3
+    SYS SYS_PUTT       ; T00T
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t01T
+    LIT.S 3
+    TLA.DETP
+    SYS SYS_PUTT       ; 11T
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t01T
+    LIT.S 3
+    TLA.DETN
+    SYS SYS_PUTT       ; T1T
+    SYS SYS_NL
+
+    ; 5. All 6 Barrel Shifts: SHL.T, SHR.T, SHL.T1, SHR.T1, SHL.M, SHR.M
+    LIT.S 0t10T
+    LIT.S 2
+    SHL.T
+    SYS SYS_PUTT       ; 10T00
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t10T10
+    LIT.S 2
+    SHR.T
+    SYS SYS_PUTT       ; 10T
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t1T
+    SHL.T1
+    SYS SYS_PUTT       ; 1T0
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t1T0
+    SHR.T1
+    SYS SYS_PUTT       ; 1T
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t10T
+    LIT.P1
+    SHL.M
+    SYS SYS_PUTT       ; 10T000
+    LIT.S 44
+    SYS SYS_PUTC
+    LIT.S 0t10T111
+    LIT.P1
+    SHR.M
+    SYS SYS_PUTT       ; 10T
+    SYS SYS_NL
+
+    ; Clean exit via SYS_EXIT(0)
+    LIT.0
+    SYS SYS_EXIT

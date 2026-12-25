@@ -1,0 +1,113 @@
+.name "f3_tla_kernel"
+.data
+vec_a:
+    .word 0t10T10T10T10T
+    .word 0t1100TT1100TT
+    .word 0tT10T10T10T10
+    .word 0t01T01T01T01T
+    .word 0t1T1T1T1T1T1T
+    .word 0tTT0110TT0110
+    .word 0t100T100T100T
+    .word 0t0T100T100T10
+vec_b:
+    .word 0tT01T01T01T01
+    .word 0t1T01T01T01T0
+    .word 0t011T0011T001
+    .word 0t101010101010
+    .word 0tT11T00T11T00
+    .word 0t0011TT0011TT
+    .word 0t111000TTT111
+    .word 0tT0T0T0T0T0T0
+.text
+    ; 40 rounds of carry-free F3 vector mixing (TLA.ADD3, TLA.MUL, SHL.T1, SHR.T1)
+    ENTER 5
+    LIT.0
+    STORE.L 0          ; acc = 0
+    LIT.0
+    STORE.L 1          ; round = 0
+
+round_loop:
+    LOAD.L 1
+    LIT.S 40
+    CMP
+    BR3 r_body, r_done, r_done
+
+r_body:
+    LIT.0
+    STORE.L 2          ; i = 0
+inner_loop:
+    LOAD.L 2
+    LIT.S 8
+    CMP
+    BR3 i_body, i_done, i_done
+
+i_body:
+    LIT.S vec_a
+    LOAD.L 2
+    ADD
+    LOAD.W
+    STORE.L 3          ; va
+
+    LIT.S vec_b
+    LOAD.L 2
+    ADD
+    LOAD.W
+    STORE.L 4          ; vb
+
+    LOAD.L 3
+    LOAD.L 4
+    TLA.ADD3
+    LOAD.L 3
+    SHL.T1
+    LOAD.L 4
+    SHR.T1
+    TLA.MUL
+    TLA.ADD3
+    LOAD.L 0
+    TLA.ADD3
+    STORE.L 0
+
+    LOAD.L 3
+    LOAD.L 0
+    SHR.T1
+    TLA.ADD3
+    LIT.S vec_a
+    LOAD.L 2
+    ADD
+    STORE.W
+
+    LOAD.L 2
+    LIT.P1
+    ADD
+    STORE.L 2
+    JMP inner_loop
+
+i_done:
+    LOAD.L 1
+    LIT.P1
+    ADD
+    STORE.L 1
+    JMP round_loop
+
+r_done:
+    LOAD.L 0
+    SYS SYS_PUTT
+    SYS SYS_NL
+    LOAD.L 0
+    SYS SYS_PUTI
+    SYS SYS_NL
+
+    ; Explicit-width DETP / DETN on top-trit-zero rough set 0t01T (w=3)
+    LIT.S 0t01T
+    LIT.S 3
+    TLA.DETP
+    SYS SYS_PUTT
+    SYS SYS_NL
+    LIT.S 0t01T
+    LIT.S 3
+    TLA.DETN
+    SYS SYS_PUTT
+    SYS SYS_NL
+
+    LEAVE
+    HALT

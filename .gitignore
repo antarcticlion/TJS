@@ -20,3 +20,7 @@ tjs_beatos/test_tjs_beatos_smp
 tjs_tn20k_soc/tn20k_sim
 __pycache__/
 *.pyc
+
+# V3 build outputs (tjs_v3_fullset)
+tjs_v3_fullset/tjs_v3/build/
+tjs_v3_fullset/tjs_v3_tn20/build_*/

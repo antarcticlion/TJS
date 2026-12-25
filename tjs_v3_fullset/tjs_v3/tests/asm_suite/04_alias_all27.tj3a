@@ -1,0 +1,119 @@
+.name "isa_04_alias_all27"
+.data
+preset_27:
+    .alias_table LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, LIT.P1, ADD
+save_all:
+    .space 27
+save_one:
+    .word 0
+.text
+    ; Load preset_27: slots 0..25 (111..TT0) = LIT.P1, slot 26 (TTT) = ADD
+    LIT.S preset_27
+    ALIAS.POPALL
+
+    ; Invoke EVERY SINGLE ONE of the 27 1-tribble alias slots (@111 .. @TTT)!
+    ; Sum 26 ones via @111..@TT0 + @TTT (ADD) -> 26!
+    LIT.0
+    @111
+    @TTT
+    @110
+    @TTT
+    @11T
+    @TTT
+    @101
+    @TTT
+    @100
+    @TTT
+    @10T
+    @TTT
+    @1T1
+    @TTT
+    @1T0
+    @TTT
+    @1TT
+    @TTT
+    @011
+    @TTT
+    @010
+    @TTT
+    @01T
+    @TTT
+    @001
+    @TTT
+    @000
+    @TTT
+    @00T
+    @TTT
+    @0T1
+    @TTT
+    @0T0
+    @TTT
+    @0TT
+    @TTT
+    @T11
+    @TTT
+    @T10
+    @TTT
+    @T1T
+    @TTT
+    @T01
+    @TTT
+    @T00
+    @TTT
+    @T0T
+    @TTT
+    @TT1
+    @TTT
+    @TT0
+    @TTT
+    SYS SYS_PUTI       ; 26
+    SYS SYS_NL
+
+    ; Test ALIAS.PUSHALL (preserves current table!), ALIAS.SWAP, ALIAS.PUSH, ALIAS.MAP, ALIAS.POP, ALIAS.UNMAP
+    LIT.S save_all
+    ALIAS.PUSHALL
+
+    ; Swap @111 (LIT.P1) <-> @TTT (ADD)
+    ALIAS.SWAP 111, TTT
+    LIT.S 10
+    @TTT               ; LIT.P1 -> 1
+    @111               ; ADD -> 11
+    SYS SYS_PUTI       ; 11
+    SYS SYS_NL
+
+    ; Push slot 111 (ADD) to save_one, map 111 to SUB, run it, pop back ADD
+    LIT.S save_one
+    ALIAS.PUSH 111
+    ALIAS.MAP 111, SUB
+    LIT.S 50
+    LIT.S 8
+    @111               ; SUB -> 42
+    SYS SYS_PUTI       ; 42
+    SYS SYS_NL
+
+    LIT.S save_one
+    ALIAS.POP 111
+    LIT.S 50
+    LIT.S 8
+    @111               ; ADD -> 58
+    SYS SYS_PUTI       ; 58
+    SYS SYS_NL
+
+    ; ALIAS.UNMAP resets all 27 slots to NOP
+    ALIAS.UNMAP
+    LIT.S 99
+    @111               ; NOP
+    @TTT               ; NOP
+    SYS SYS_PUTI       ; 99
+    SYS SYS_NL
+
+    ; Restore original preset_27 from save_all via ALIAS.POPALL
+    LIT.S save_all
+    ALIAS.POPALL
+    LIT.S 100
+    @111               ; LIT.P1
+    @TTT               ; ADD -> 101
+    SYS SYS_PUTI       ; 101
+    SYS SYS_NL
+
+    HALT
