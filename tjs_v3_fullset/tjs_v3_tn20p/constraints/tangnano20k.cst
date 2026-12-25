@@ -1,0 +1,46 @@
+// Tang Nano 20K (GW2AR-LV18QN88C8/I7) Verified Physical Pin Constraints
+//   - Clock: 27 MHz onboard crystal on Pin 4 (MS5351 CLK0=10, CLK1=11, CLK2=13)
+//   - Buttons: S1 (Pin 88 = reset) & S2 (Pin 87 = user) are ACTIVE-HIGH (PULL_MODE=DOWN)
+//   - BL616 USB-UART: TX=Pin 69, RX=Pin 70
+//   - Onboard TF/SD Card (SPI mode): CS=81, MOSI/CMD=82, SCK=83, MISO/DAT0=84
+//   - Onboard 6 LEDs: Pins 15..20 (active-LOW)
+
+IO_LOC  "clk_27m"   4;
+IO_PORT "clk_27m"   IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+IO_LOC  "rst_btn"   88;
+IO_PORT "rst_btn"   IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+IO_LOC  "btn_user"  87;
+IO_PORT "btn_user"  IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+IO_LOC  "uart_rx"   70;
+IO_PORT "uart_rx"   IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+IO_LOC  "uart_tx"   69;
+IO_PORT "uart_tx"   IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+
+IO_LOC  "sd_cs_n"   81;
+IO_PORT "sd_cs_n"   IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+
+IO_LOC  "sd_mosi"   82;
+IO_PORT "sd_mosi"   IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+
+IO_LOC  "sd_sck"    83;
+IO_PORT "sd_sck"    IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+
+IO_LOC  "sd_miso"   84;
+IO_PORT "sd_miso"   IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+IO_LOC  "led_n[0]"  15;
+IO_LOC  "led_n[1]"  16;
+IO_LOC  "led_n[2]"  17;
+IO_LOC  "led_n[3]"  18;
+IO_LOC  "led_n[4]"  19;
+IO_LOC  "led_n[5]"  20;
+IO_PORT "led_n[0]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "led_n[1]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "led_n[2]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "led_n[3]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "led_n[4]"  IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "led_n[5]"  IO_TYPE=LVCMOS33 DRIVE=8;
