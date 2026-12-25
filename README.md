@@ -1,5 +1,9 @@
 # TJS (Ternary Junction Streamer)
 
+> **このブランチ（`V3`）は、RISC型3進CPU/SoC の開発中版です。** V3 は [`tjs_v3_fullset/`](tjs_v3_fullset/) にあります。内容は予告なく変わります。動作はシミュレーションで確かめたもので、**実機では動かしていません（未検証）**。このほかのフォルダは `V2` と同じです。
+>
+> **This branch (`V3`) is a development version of a RISC-type ternary CPU and SoC.** It is in [`tjs_v3_fullset/`](tjs_v3_fullset/), may change without notice, and has been run only in simulation, not on hardware. The other folders are the same as in `V2`.
+
 **厳密有理数を第一級の型とする VM の設計と、三進符号化の損得の測定**を主題とするプロジェクトです。
 
 分数を丸めずに計算する仮想マシン（VM）を、C コンパイラやアセンブラとともに作り、同じ命令セットを FPGA ボード Tang Nano 20K 向けの Verilog でも実装しています。数値は平衡三進数（各桁が −1・0・+1）で符号化します。
@@ -13,6 +17,7 @@
 | ホスト PC 上の VM と道具（ISA v0.7） | 動作する |
 | TN20K の SoC（Verilog） | RTL シミュレーションで動作する。**実機では動かしていない（未検証）** |
 | Gowin EDA での合成、最大動作周波数 | 【未測定】。回路規模は GW2AR-18 の LUT の約72%（`見積もり`、yosys） |
+| V3：RISC型3進CPU/SoC（**開発中版**） | VM・アセンブラ・C コンパイラは動作する。CPU と SoC は RTL シミュレーションで動作する。**実機では動かしていない（未検証）** |
 | RP2350B ブリッジ、AG32 アクセラレータ | 模擬環境の試験とシミュレーションだけ。実機では未検証 |
 
 文書では、数値に `実測`、`シミュレーション`、`計算`、`見積もり`、`未検証`、【未測定】の種別を付けています。
@@ -97,6 +102,7 @@ gcc -std=c99 -O2 -I../tjs_sgx/src -I../tjs_rp2350_mculink/include -o tn20k_sim \
 | :--- | :--- |
 | [`tjs_sgx/`](tjs_sgx/) | VM（`tjsvm`）、アセンブラ（`tjsas`）、逆アセンブラ（`tjsdis`）、C コンパイラ（`sgtcc`）、サンプル。携帯機 sgnano 向けの `.sgx` もビルドできる（QEMU で確認、実機は【未測定】。[詳細](tjs_sgx/README.md#ビルドと実行)） |
 | [`tjs_tn20k_soc/`](tjs_tn20k_soc/) | Tang Nano 20K 向けの SoC（1コア）の Verilog、ブート ROM、ファームウェア、エミュレータ `tn20k_sim`、シェル `tjssh` |
+| [`tjs_v3_fullset/`](tjs_v3_fullset/) | **開発中版**。RISC型3進CPU/SoC（V3-ISA v3.0）の VM、アセンブラ、逆アセンブラ、C コンパイラ `sgtcc3`、Tang Nano 20K 向けの Verilog 2種類（最初の版と、パイプライン版） |
 | [`tjs_beatos/`](tjs_beatos/) | リアルタイム OS `TJSBEATOS` |
 | [`tjs_rp2350_mculink/`](tjs_rp2350_mculink/) | RP2350B と TN20K を22ピンでつなぐブリッジ |
 | [`tjs_ag32_rtl/`](tjs_ag32_rtl/) | AGM AG32 向けアクセラレータの Verilog（初期の版。Theory v1.0） |
@@ -125,10 +131,11 @@ PDF は `docs/build_pdf.sh` で作り直せます（pandoc、LibreOffice、Noto 
 
 | ブランチ | ISA | 内容 |
 | :--- | :---: | :--- |
+| `V3` | V3-ISA v3.0 | RISC型3進CPU/SoC の**開発中版**。V1・V2 とは命令セットも CPU の設計も違うので、`V2` の内容と並べて置いてある |
 | `V2` | v0.7 | 開発中の版。VM と TN20K の仕様をそろえた |
 | `V1` | v0.6 | VM と TN20K の仕様が一部異なる版 |
 
-ISA の版が違う `.tjs` は読み込みません。
+ISA の版が違う `.tjs` は読み込みません。V3 の実行形式は `.tj3` で、`.tjs` との互換はありません。
 
 ## ライセンス
 
