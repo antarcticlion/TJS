@@ -75,7 +75,7 @@ module tjs3_wb_uart #(
     assign ldr_rx_data  = phy_rx_data;
 
     /* Mask RX/TX from core while bootloader owns the UART */
-    assign sys_tx_ready = !ldr_active && phy_tx_ready;
+    assign sys_tx_ready = !ldr_active && phy_tx_ready && !phy_tx_valid; /* the PHY turns busy one clock after tx_valid */
     assign sys_rx_valid = !ldr_active && phy_rx_valid && !ldr_rx_ack;
     assign sys_rx_data  = phy_rx_data;
     assign rx_pend_o    = !ldr_active && phy_rx_valid;

@@ -394,6 +394,7 @@ module tjs3_core_tn20 #(
     localparam ST_SYS_PUTT    = 6'd30;
     localparam ST_WB_WAIT     = 6'd31;
     localparam ST_HALTED      = 6'd32;
+    localparam ST_FETCH_FAULT = 6'd33;
 
     reg [5:0]  state;
     reg        ram_wait; /* 1-cycle BSRAM registered-address latency latch */
@@ -692,7 +693,7 @@ module tjs3_core_tn20 #(
                     end else if (pc >= code_limit) begin
                         fault_pc <= pc;
                         saved_sp <= sp;
-                        do_raise_trap(`TJS3_TRAP_ILLEGAL);
+                        state    <= ST_FETCH_FAULT; /* fault_pc and saved_sp are valid one clock later */
                     end else begin
                         fault_pc  <= pc;
                         saved_sp  <= sp;
@@ -1906,6 +1907,7 @@ module tjs3_core_tn20 #(
                     end
                 end
 
+                ST_FETCH_FAULT: do_raise_trap(`TJS3_TRAP_ILLEGAL);
                 ST_HALTED: halted <= 1'b1;
                 default:   state  <= ST_FETCH_B0;
             endcase

@@ -109,7 +109,7 @@ module tjs3_uart_loader #(
     /* Hold core in reset whenever loader is active OR during reboot pulse */
     assign core_rst_n_o = rst_n && !ldr_active && (state != ST_REBOOT);
 
-    wire rx_fresh = rx_valid && !rx_prev_ack;
+    wire rx_fresh = rx_valid && !rx_ack && !rx_prev_ack; /* rx_valid is still 1 in the clock where rx_ack is 1 */
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
