@@ -48,7 +48,7 @@
 
 1命令あたりのクロックは、67本の平均で約12.4です。
 
-回路規模（`見積もり`、yosys 0.72 の `synth_gowin`、SoC 全体、LUT1～4 と ALU の合計）は **15,744** で、GW2AR-18 の 20,736 の 75.9% です。`../docs/TN20_Circuit_Design.md` にある見積もり（3,200～4,800）より大きな値です。最も大きいのはコアで、トラップの処理が約100か所に展開されることが主な原因です。小さくした版は `../../tjs_v3_tn20p` にあります。
+回路規模（`見積もり`、yosys 0.72 の `synth_gowin`、SoC 全体、LUT1～4 と ALU の合計）は、不具合3件の修正後で **15,557**、GW2AR-18 の 20,736 の 75.0% です（修正前は 15,744、75.9%）。`../docs/TN20_Circuit_Design.md` にある見積もり（3,200～4,800）より大きな値です。最も大きいのはコアで、トラップの処理が約100か所に展開されることが主な原因です。小さくした版は `../../tjs_v3_tn20p` にあります。
 
 ## 使い方
 
@@ -61,3 +61,14 @@ YOSYS=yosys CXXRTL_INC=<yosys の share>/include/backends/cxxrtl/runtime ./run_y
 - `RTL_DIR` を付けると、`../rtl` の代わりに、そのフォルダの RTL を試験します。
 - 不具合3がある RTL を試験するときは、環境変数 `V3_STALE=1` を付けると、参照モデルも同じ動作になります。
 - yosys の FSM 抽出は、この設計では内部の検査で止まります（`consteval.h:136`）。このため、合成では `fsm_encoding` を `none` にします。付属の `synth_yosys_tn20.sh` にはこの回避策が入っていません。
+- WASM 版の yosys（YoWASP、`pip install yowasp-yosys`）では、最後の合成が `call stack exhausted` で止まることがあります。WASM の既定のスタックが足りないためで、回路の誤りではありません（組み合わせ回路の輪は、yosys の `scc` で 0個）。次の内容を `yosys_deep.py` に保存し、`python3 yosys_deep.py "$@"` を実行するシェルスクリプトを `YOSYS` に指定すると、最後まで通ります。
+
+```python
+import sys, wasmtime
+class Config(wasmtime.Config):
+    def __init__(self):
+        super().__init__(); self.max_wasm_stack = 1900 << 10     # 2 MB 未満にする
+wasmtime.Config = Config
+from yowasp_yosys import run_yosys
+sys.exit(run_yosys(sys.argv[1:]))
+```

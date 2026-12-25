@@ -125,7 +125,7 @@ SoC 全体です。割合は、LUT1～4 と ALU の合計を GW2AR-18 の 20,736
 
 | 版 | 合成の方法 | LUT＋ALU | 割合 |
 | :--- | :--- | ---: | ---: |
-| 元の版 | `synth_gowin` | 15,744 | 75.9% |
+| 元の版（不具合3件の修正後） | `synth_gowin` | 15,557 | 75.0% |
 | この版 | `synth_gowin`（元の版と同じ） | 8,229 | 39.7% |
 | この版 | `synth_gowin -family gw2a -nowidelut`（`synth.sh`） | 7,424 | 35.8% |
 
