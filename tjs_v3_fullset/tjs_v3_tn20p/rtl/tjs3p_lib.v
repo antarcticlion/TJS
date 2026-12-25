@@ -18,7 +18,18 @@ module tjs3p_ram #(parameter W = 24, parameter A = 8) (
     always @(posedge clk) if (re) rd <= mem[ra];
 endmodule
 
-/* The same with one write enable for each byte (32 bit) */
+/* Block ROM of bytes, filled from a file of hexadecimal bytes, read data one clock later */
+module tjs3p_rom #(parameter A = 14, parameter HEX = "") (
+    input  wire         clk,
+    input  wire [A-1:0] ra,
+    output reg  [7:0]   rd
+);
+    (* syn_romstyle = "block_rom", rom_style = "block" *) reg [7:0] mem [0:(1<<A)-1];
+    initial if (HEX != "") $readmemh(HEX, mem);
+    always @(posedge clk) rd <= mem[ra];
+endmodule
+
+/* The same as tjs3p_ram with one write enable for each byte (32 bit) */
 module tjs3p_ram_be #(parameter A = 8) (
     input  wire         clk,
     input  wire [3:0]   we,

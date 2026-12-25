@@ -3,7 +3,7 @@
  *
  *   core -> instruction cache 1 KB / data cache 1 KB -> Wishbone B4, 32 bit -> SDRAM 8 MB        0x000000 code, 0x400000 data words
  *                                                                           -> fast memory       0x800000 data words 65536 ...
- *   UART loader -------------------------------------^                      -> peripherals       0xF00000 data words 61440 .. 61695, not cached
+ *   boot ROM/UART loader ----------------------------^                      -> peripherals       0xF00000 data words 61440 .. 61695, not cached
  *
  * The peripherals are those of ../../tjs_v3_tn20/rtl (SysCtrl, Timer, GPIO, UART, SPI) with the same registers.
  */
@@ -11,7 +11,9 @@ module tjs3p_top #(
     parameter FAST_AW    = 14,
     parameter UART_BAUD  = 115200,
     parameter SDRAM_INIT = 5400,
-    parameter DATA_AW    = 16
+    parameter DATA_AW    = 16,
+    parameter BOOT_AW    = 14,          /* boot ROM of 2^14 bytes for one .tj3 file */
+    parameter BOOT_HEX   = ""           /* made by tools/tj3_to_boot.py; "": no ROM, wait for the UART */
 ) (
     input  wire        clk_27m,
     input  wire        rst_btn,
@@ -40,7 +42,7 @@ module tjs3p_top #(
     assign IO_sdram_dq = dq_oe ? dq_o : 32'hZZZZZZZZ;
     assign O_sdram_clk = ~clk_27m;
     assign O_sdram_cke = 1'b1;
-    tjs3p_soc #(.FAST_AW(FAST_AW), .UART_BAUD(UART_BAUD), .SDRAM_INIT(SDRAM_INIT), .DATA_AW(DATA_AW)) u_soc (
+    tjs3p_soc #(.FAST_AW(FAST_AW), .UART_BAUD(UART_BAUD), .SDRAM_INIT(SDRAM_INIT), .DATA_AW(DATA_AW), .BOOT_AW(BOOT_AW), .BOOT_HEX(BOOT_HEX)) u_soc (
         .clk(clk_27m), .rst_btn(rst_btn), .btn_user(btn_user), .uart_rx(uart_rx), .uart_tx(uart_tx), .sd_cs_n(sd_cs_n), .sd_mosi(sd_mosi), .sd_sck(sd_sck), .sd_miso(sd_miso), .led_n(led_n),
         .sd_cmd({O_sdram_cs_n, O_sdram_ras_n, O_sdram_cas_n, O_sdram_wen_n}), .sd_dqm(O_sdram_dqm), .sd_a(O_sdram_addr), .sd_ba(O_sdram_ba), .sd_dq_o(dq_o), .sd_dq_oe(dq_oe), .sd_dq_i(IO_sdram_dq));
 endmodule
@@ -50,7 +52,9 @@ module tjs3p_soc #(
     parameter FAST_AW    = 14,
     parameter UART_BAUD  = 115200,
     parameter SDRAM_INIT = 5400,
-    parameter DATA_AW    = 16
+    parameter DATA_AW    = 16,
+    parameter BOOT_AW    = 14,
+    parameter BOOT_HEX   = ""
 ) (
     input  wire        clk,
     input  wire        rst_btn,
@@ -118,7 +122,7 @@ module tjs3p_soc #(
         .clk(clk), .rst_n(core_rst_n), .irq_ext(irq), .code_limit(code_limit), .irq_ack(irq_ack), .halted(halted), .exit_code(exit_code), .last_trap(last_trap), .pc(pc), .cur_bank(cur_bank), .start(start),
         .tx_valid(tx_valid), .tx_data(tx_data), .tx_ready(tx_ready), .rx_valid(rx_valid), .rx_data(rx_data), .rx_ack(rx_ack), .insn_cnt(insn_cnt), .alias_hit_cnt(alias_hit_cnt),
         .wb_cyc_o(c_cyc), .wb_stb_o(), .wb_we_o(c_we), .wb_adr_o(c_adr), .wb_sel_o(c_sel), .wb_dat_o(c_dat), .wb_cti_o(c_cti), .wb_dat_i(m_rd), .wb_ack_i(m_ack), .wb_err_i(p_err));
-    tjs3p_loader #(.DATA_AW(DATA_AW)) u_loader (
+    tjs3p_loader #(.DATA_AW(DATA_AW), .BOOT_AW(BOOT_AW), .BOOT_HEX(BOOT_HEX)) u_loader (
         .clk(clk), .rst_n(rst_n), .rx_valid(lrx_valid), .rx_data(lrx_data), .rx_ack(lrx_ack), .tx_valid(ltx_valid), .tx_data(ltx_data), .tx_ready(ltx_ready),
         .active(ldr_active), .core_rst_n(core_rst_n), .code_limit(code_limit), .ok(ldr_ok), .err(ldr_err),
         .wb_stb_o(l_stb), .wb_adr_o(l_adr), .wb_sel_o(l_sel), .wb_dat_o(l_dat), .wb_ack_i(m_ack & ldr_active));

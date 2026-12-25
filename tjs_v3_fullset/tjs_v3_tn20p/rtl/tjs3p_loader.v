@@ -1,11 +1,12 @@
 /*
- * tjs3p_loader.v - UART loader for .tj3 files, writing through the Wishbone bus (Verilog-2001)
+ * tjs3p_loader.v - loads .tj3 files from the boot ROM or the UART, writing through the Wishbone bus (Verilog-2001)
  * The protocol is that of tjs3_uart_loader.v: AA 55 AA 55, then the file; the answer is "OK\n" or "ER\n".
  * Smaller than that one: the header is checked word by word in one shift register, and the CRC-32 takes one bit for each clock.
- * After power-on there is no program in the SDRAM, so the core stays in reset until a program has been loaded.
+ * After a reset the loader takes the file in the boot ROM (2^BOOT_AW bytes; no ROM if BOOT_HEX is "") and starts it without an answer on the UART.
+ * If the ROM holds no valid file, the core stays in reset until a program has come through the UART.
  * A file with a bad header leaves the old program in place; a failure after that keeps the core in reset.
  */
-module tjs3p_loader #(parameter CODE_BYTES = 262144, parameter DATA_AW = 16, parameter TMO_W = 25) (
+module tjs3p_loader #(parameter CODE_BYTES = 262144, parameter DATA_AW = 16, parameter TMO_W = 25, parameter BOOT_AW = 14, parameter BOOT_HEX = "") (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        rx_valid,
@@ -37,9 +38,21 @@ module tjs3p_loader #(parameter CODE_BYTES = 262144, parameter DATA_AW = 16, par
     reg [7:0]  cs;
     reg        run, bad;
     assign core_rst_n = rst_n & run & !active;
-    wire fresh = rx_valid & !rx_ack & (cb == 4'd0) & !wb_stb_o;
+    /* the boot ROM takes the place of the UART after a reset: a new byte is there two clocks after the last one was taken */
+    localparam ROM = BOOT_HEX != "";
+    reg        rom, rom_v;
+    wire [7:0] rom_d;
+    wire [7:0] d = rom ? rom_d : rx_data;
+    wire fresh = (rom ? rom_v : rx_valid & !rx_ack) & (cb == 4'd0) & !wb_stb_o;
     wire take  = fresh & (st == HDR | st == CODE | st == DATA);
-    wire [31:0] w = {rx_data, sh[31:8]};
+    generate if (BOOT_HEX != "") begin : g_rom
+        reg [BOOT_AW-1:0] ra;
+        always @(posedge clk or negedge rst_n) if (!rst_n) ra <= {BOOT_AW{1'b0}}; else if (take & rom) ra <= ra + 1'b1;
+        tjs3p_rom #(.A(BOOT_AW), .HEX(BOOT_HEX)) u_rom (.clk(clk), .ra(ra), .rd(rom_d));
+    end else begin : g_none
+        assign rom_d = 8'd0;
+    end endgenerate
+    wire [31:0] w = {d, sh[31:8]};
     wire w4 = take & (n[1:0] == 2'd3);
     wire [19:0] n1 = n + 20'd1;
     wire fb = crc[0] ^ cs[0];
@@ -47,14 +60,14 @@ module tjs3p_loader #(parameter CODE_BYTES = 262144, parameter DATA_AW = 16, par
     wire chk = (n[5:2] == 4'd0) | (n[5:2] == 4'd1) | (n[5:2] == 4'd3) | (n[5:2] == 4'd4) | (n[5:2] == 4'd6);
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            st <= IDLE; sync <= 2'd0; rp <= 2'd0; tmo <= {TMO_W{1'b0}}; n <= 20'd0; sh <= 32'd0; crc <= 32'd0; want <= 32'd0; csz <= 20'd0; dsz <= {(DATA_AW+1){1'b0}}; cb <= 4'd0; cs <= 8'd0;
-            run <= 1'b0; bad <= 1'b0; rx_ack <= 1'b0; tx_valid <= 1'b0; tx_data <= 8'd0; active <= 1'b0; code_limit <= 20'd0; ok <= 1'b0; err <= 1'b0;
+            st <= ROM ? HDR : IDLE; rom <= ROM; rom_v <= 1'b0; sync <= 2'd0; rp <= 2'd0; tmo <= {TMO_W{1'b0}}; n <= 20'd0; sh <= 32'd0; crc <= 32'hFFFFFFFF; want <= 32'd0; csz <= 20'd0; dsz <= {(DATA_AW+1){1'b0}}; cb <= 4'd0; cs <= 8'd0;
+            run <= 1'b0; bad <= 1'b0; rx_ack <= 1'b0; tx_valid <= 1'b0; tx_data <= 8'd0; active <= ROM; code_limit <= 20'd0; ok <= 1'b0; err <= 1'b0;
             wb_stb_o <= 1'b0; wb_adr_o <= 22'd0; wb_sel_o <= 4'd0; wb_dat_o <= 32'd0;
         end else begin
-            rx_ack <= take; tx_valid <= 1'b0;
+            rx_ack <= take & !rom; rom_v <= rom & !take; tx_valid <= 1'b0;
             if (wb_ack_i) wb_stb_o <= 1'b0;
             if (cb != 4'd0) begin cb <= cb - 4'd1; cs <= cs >> 1; crc <= {1'b0, crc[31:1]} ^ (fb ? 32'hEDB88320 : 32'd0); end
-            if (take) begin sh <= w; tmo <= {TMO_W{1'b0}}; n <= n1; if (st != HDR) begin cb <= 4'd8; cs <= rx_data; end end
+            if (take) begin sh <= w; tmo <= {TMO_W{1'b0}}; n <= n1; if (st != HDR) begin cb <= 4'd8; cs <= d; end end
             else if (st == HDR | st == CODE | st == DATA) begin
                 tmo <= tmo + 1'b1;
                 if (&tmo) begin bad <= 1'b1; rp <= 2'd0; st <= REPLY; end
@@ -75,7 +88,7 @@ module tjs3p_loader #(parameter CODE_BYTES = 262144, parameter DATA_AW = 16, par
                     if (n[5:2] == 4'd15) begin n <= 20'd0; if (bad) begin rp <= 2'd0; st <= REPLY; end else begin run <= 1'b0; st <= CODE; end end
                 end
                 CODE: if (take) begin
-                    wb_stb_o <= 1'b1; wb_adr_o <= {4'd0, n[19:2]}; wb_sel_o <= 4'd1 << n[1:0]; wb_dat_o <= {4{rx_data}};
+                    wb_stb_o <= 1'b1; wb_adr_o <= {4'd0, n[19:2]}; wb_sel_o <= 4'd1 << n[1:0]; wb_dat_o <= {4{d}};
                     if (n1 == csz) begin n <= 20'd0; sync <= 2'd0; st <= (dsz == 0) ? CLR : DATA; end
                 end
                 DATA: if (take) begin                                           /* sync counts the bytes, n the words */
@@ -94,7 +107,8 @@ module tjs3p_loader #(parameter CODE_BYTES = 262144, parameter DATA_AW = 16, par
                     if (want == 32'd0 | ~crc == want) begin code_limit <= csz; run <= 1'b1; end else bad <= 1'b1;
                     rp <= 2'd0; st <= REPLY;
                 end
-                REPLY: if (tx_ready & !tx_valid & !wb_stb_o) begin
+                REPLY: if (rom) begin rom <= 1'b0; ok <= !bad; active <= 1'b0; sync <= 2'd0; st <= IDLE; end       /* no answer: nobody sent this file */
+                else if (tx_ready & !tx_valid & !wb_stb_o) begin
                     ok <= !bad; err <= bad; tx_valid <= 1'b1; rp <= rp + 2'd1;
                     tx_data <= (rp == 2'd0) ? (bad ? "E" : "O") : (rp == 2'd1) ? (bad ? "R" : "K") : 8'h0A;
                     if (rp == 2'd2) begin sync <= 2'd0; st <= BOOT; end
