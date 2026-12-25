@@ -4,13 +4,15 @@
  *
  *   cache controller -> F (fetch, 32 bit) -> D (decode) -> X (execute) -> stack / store -> cache controller
  *
- *   F  asks for one 32-bit word for each clock and keeps up to two words.
- *   D  takes one instruction for each clock: it reads the alias RAM for the next byte ahead of time, finds the operand and its length,
- *      and starts the read of L-Mem for LOAD.L. BR3, ALIAS.* and operands that do not fit take more clocks.
+ *   F  asks for one 32-bit word for each clock and keeps up to two words; the output of the cache is used as a third one.
+ *   D  takes one instruction for each clock: it reads a copy of the alias table without waiting, finds the operand and its length, turns a near
+ *      target into a binary distance, and starts the read of L-Mem for LOAD.L. ALIAS.* and operands that do not fit take more clocks.
  *   X  has the top three stack words in registers (t0, t1, t2). Every new word is also written to the stack RAM, so a change of bank
  *      only has to read three words back, and a trap needs no repair.
  *   The architecture is that of the C99 VM (tjs_v3/src/tjs3_vm.c), also where the first RTL core differs from it.
- *   One 13-trit adder does ADD, SUB, ADD.C, CMP, MUL*, MADD, DIVMOD, DIVL and the conversion from binary to ternary.
+ *      A near branch and RET give the target to the cache in the same clock. The range of an address is checked one clock later: osp, orsp and opc
+ *      hold the old values for that trap, and d_kill takes the access back.
+ *   One 13-trit adder does ADD, SUB, ADD.C, CMP, MUL*, MADD, DIVMOD, DIVL and the conversion from binary to ternary; MUL* has a second one for two trits a clock.
  */
 module tjs3p_core #(
     parameter MEM_AW  = 16,        /* data memory has 2^MEM_AW words, at most 2^16 */
@@ -34,6 +36,7 @@ module tjs3p_core #(
     input  wire [31:0] i_data,
     /* data cache */
     output reg         d_req,
+    output wire        d_kill,      /* the request of the last clock had a bad address */
     output reg         d_we,
     output reg         d_unc,
     output reg  [16:0] d_adr,
@@ -55,7 +58,7 @@ module tjs3p_core #(
 );
     /* states of X */
     localparam S0 = 5'd0,  S_INIT = 5'd1,  S_WB1 = 5'd2,  S_WB2 = 5'd3,  S_ADC = 5'd4,  S_MUL = 5'd5,  S_DIV = 5'd6,  S_DLP = 5'd7,
-               S_DL = 5'd8, S_RES = 5'd9,  S_B2T = 5'd10, S_B2E = 5'd11, S_MEM = 5'd12, S_MMS = 5'd13, S_RS = 5'd14,  S_ENT = 5'd15,
+               S_DL = 5'd8, S_RES = 5'd9,  S_B2T = 5'd10, S_B2E = 5'd11, S_MEM = 5'd12, S_RS = 5'd14,  S_ENT = 5'd15,
                S_SW1 = 5'd16, S_SW2 = 5'd17, S_PUA = 5'd18, S_PUB = 5'd19, S_PUC = 5'd20, S_POA = 5'd21, S_POB = 5'd22, S_UNM = 5'd23,
                S_SWA = 5'd24, S_SWB = 5'd25, S_SWC = 5'd26, S_CH = 5'd27, S_FMT = 5'd28, S_PS = 5'd29, S_TRAP = 5'd30, S_HALT = 5'd31;
     /* groups, one-hot */
@@ -98,6 +101,10 @@ module tjs3p_core #(
     reg  [23:0] t0, t1, t2r;
     reg         t2f;                      /* the third word is still at the output of the stack RAM */
     reg  [4:0]  sp, rsp, fp, ltop, sbsp;  /* sbsp: sp of the saved bank */
+    reg  [4:0]  osp, orsp;                /* sp, rsp and the address of the last instruction before it did anything: for traps */
+    reg  [19:0] opc;
+    reg         lt;                       /* the last instruction had a bad address: trap now */
+    reg  [2:0]  ltc;
     reg  [2:0]  sbank;
     reg  [19:0] epc;
     reg  [23:0] pack, vecw;
@@ -111,6 +118,8 @@ module tjs3p_core #(
     reg  [4:0]  cnt;
     reg  [19:0] bv;                       /* binary work register */
     reg  [3:0]  dig;
+    reg         x_near;                   /* the target is the next address + x_r0 (BR3: or x_r1, x_r2), not x_w */
+    reg  signed [9:0] x_r0, x_r1, x_r2;
     reg         started, pass;            /* pass: the second pass of ALIAS.POPALL */
     reg         rqv;                      /* the output of the return stack RAM is up to date */
     reg  [16:0] ma;
@@ -121,27 +130,34 @@ module tjs3p_core #(
     /* ================= F: fetch buffer ================= */
     reg  [31:0] w0, w1;
     reg         v0, v1, ip;
+    reg         hv;                       /* the word at the output of the instruction cache is still needed */
     reg  [17:0] fa;
     reg  [19:0] dpc;                      /* address of the first byte that D sees */
-    reg         rd_v;                     /* redirect from X */
+    reg         rd_v;                     /* redirect from X, one clock after the instruction */
     reg  [19:0] rd_pc;
-    wire        rsp_i = i_valid;
+    wire        fj;                       /* redirect from X in the clock of the instruction: near branches and RET */
+    wire [19:0] fj_pc;
+    wire        rdx = rd_v | fj;
+    wire [19:0] rdx_pc = fj ? fj_pc : rd_pc;
+    wire        rsp_i = i_valid | hv;
     wire        ev0 = v0 | rsp_i, ev1 = v0 & (v1 | rsp_i);
     wire [31:0] eff0 = v0 ? w0 : i_data, eff1 = v1 ? w1 : i_data;
-    wire [2:0]  dk;                       /* bytes taken by D in this clock, 0 .. 4 */
+    wire [2:0]  dk;                       /* bytes taken by D in this clock, 0 .. 5 */
     wire        dgo;
     wire [2:0]  k = dgo ? dk : 3'd0;
     wire [2:0]  off = {1'b0, dpc[1:0]} + k;
     wire        adv = off[2];
     wire        nv0 = adv ? ev1 : ev0, nv1 = adv ? (v0 & v1 & rsp_i) : ev1;
-    assign i_req = rd_v | (!nv1 & (!ip | rsp_i) & xs != S_INIT);
-    assign i_adr = rd_v ? rd_pc[19:2] : fa;
+    wire        full = v0 & v1 & rsp_i;
+    assign i_req = rdx | (!full & (!ip | i_valid) & xs != S_INIT);  /* the word at the output can go, whatever D takes in this clock */
+    assign i_adr = rdx ? rdx_pc[19:2] : fa;
     always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin v0 <= 1'b0; v1 <= 1'b0; ip <= 1'b0; fa <= 18'd0; dpc <= 20'd0; w0 <= 32'd0; w1 <= 32'd0; end
+        if (!rst_n) begin v0 <= 1'b0; v1 <= 1'b0; ip <= 1'b0; hv <= 1'b0; fa <= 18'd0; dpc <= 20'd0; w0 <= 32'd0; w1 <= 32'd0; end
         else begin
             if (i_req) fa <= i_adr + 18'd1;
-            ip <= i_req | (ip & !rsp_i);
-            if (rd_v) begin v0 <= 1'b0; v1 <= 1'b0; dpc <= rd_pc; end
+            ip <= i_req | (ip & !i_valid);
+            hv <= full & !adv & !rdx;
+            if (rdx) begin v0 <= 1'b0; v1 <= 1'b0; dpc <= rdx_pc; end
             else begin v0 <= nv0; v1 <= nv1; dpc <= dpc + {17'd0, k}; end
             w0 <= adv ? eff1 : eff0;
             if (adv | !v1) w1 <= i_data;
@@ -168,11 +184,16 @@ module tjs3p_core #(
     wire        xrdy = xidle | xdone;
     wire        p0 = (dph == 3'd0);
     wire        isal = (b0[7:6] == 2'b00);
-    wire [7:0]  o0 = isal ? aq[7:0] : b0, o1 = isal ? aq[15:8] : b1;
+    /* a copy of the alias table without a waiting clock: 16 bits and the bank they belong to. X keeps it up to date; other slots come from the RAM when they are used. */
+    (* ram_style = "distributed", syn_ramstyle = "distributed_ram" *) reg [18:0] sh [0:63];
+    wire [18:0] shq = sh[b0[5:0]];
+    wire        shv = (shq[18:16] == cur_bank);
+    wire [15:0] ae = shv ? shq[15:0] : aq[15:0];
+    wire [7:0]  o0 = isal ? ae[7:0] : b0, o1 = isal ? ae[15:8] : b1;
     wire [7:0]  g0 = grp(o0);
-    wire        bad0 = nan3(b0[5:0]) | b0[7] | (isal ? |aq[15:14] : (rl < 3'd2 | (|b1[7:6]) | nan3(b1[5:0]))) | rl == 3'd0 | !known(g0, o1[5:0]);
+    wire        bad0 = nan3(b0[5:0]) | b0[7] | (isal ? |ae[15:14] : (rl < 3'd2 | (|b1[7:6]) | nan3(b1[5:0]))) | rl == 3'd0 | !known(g0, o1[5:0]);
     wire [2:0]  ol = isal ? 3'd1 : 3'd2;
-    wire        seen0 = (rl == 3'd0) | (na != 3'd0 & (isal ? aqok : (na >= 3'd2 | rl < 3'd2)));
+    wire        seen0 = (rl == 3'd0) | (na != 3'd0 & (isal ? (shv | aqok) : (na >= 3'd2 | rl < 3'd2)));
     reg  [2:0]  fm0;
     always @(*) begin
         fm0 = F_NONE;
@@ -199,6 +220,19 @@ module tjs3p_core #(
     wire        qbad = (qi == 3'd0) ? !p0 : (qt > rl | qnan | (qe[7:6] == 2'b10) | (qerr & !lits));
     wire        qseen = (qi != 3'd0) ? (na >= qt) : (na >= 3'd4);                /* bytes behind the end of the code are read too, but not used */
     wire [23:0] qw = (qerr & lits) ? 24'hFFFFFF : {qi == 3'd4 ? q[29:24] : 6'd0, qi > 3'd2 ? q[21:16] : 6'd0, qi > 3'd1 ? q[13:8] : 6'd0, q[5:0]};
+    /* BR3 with three operands of one byte is taken in one step */
+    wire [23:0] b3 = isal ? win[31:8] : win[39:16];
+    wire        b3cl = !((|b3[7:6]) | (|b3[15:14]) | (|b3[23:22]) | nan3(b3[5:0]) | nan3(b3[13:8]) | nan3(b3[21:16]));
+    wire [2:0]  b3n = ol + 3'd3;
+    wire        b3can = (g0[G_CTL] & o1[5:0] == 6'h16) & !rem[20] & (isal ? (|rem[19:2]) : ((|rem[19:3]) | (rem[2] & (|rem[1:0]))) & dpc[1:0] != 2'd3);
+    wire        b3see = (na >= b3n);
+    wire signed [4:0] b3v1, b3v2, qg0;
+    wire signed [9:0] qg1;
+    tjs3p_t3 u_b31 (.t(b3[13:8]), .v(b3v1)); tjs3p_t3 u_b32 (.t(b3[21:16]), .v(b3v2));
+    /* the low six trits of an operand as a binary number: near branch targets are ready for X */
+    tjs3p_t3 u_qg0 (.t(qw[5:0]), .v(qg0)); tjs3p_t3k u_qg1 (.t(qw[11:6]), .v(qg1));
+    wire signed [9:0] qv = qg0 + qg1;
+    wire        qnear = (qi == 3'd1 | qi == 3'd2) & !qbad;
     /* ALIAS.MAP: slot, then an opcode of two or three bytes */
     wire        m3 = (b1[7:6] == 2'b01);
     wire        mbad = (b0[7:6] != 2'b01) | nan3(b0[5:0]) | b1[7] | nan3(b1[5:0]) | rl < 3'd2 | (m3 & (rl < 3'd3 | (|b2[7:6]) | nan3(b2[5:0])));
@@ -218,27 +252,32 @@ module tjs3p_core #(
     reg         d_go, d_last, d_bad;      /* something is taken / the instruction goes to X / it is illegal */
     reg  [2:0]  d_k;
     reg  [2:0]  d_nph;
-    reg         w_we, sa_we;              /* write the operand / the first slot */
+    reg         w_we, sa_we, b3_we;       /* write the operand / the first slot / all operands of BR3 */
+    reg  [2:0]  r_we;                     /* write one operand of BR3 */
     reg  [1:0]  w_s;
     always @(*) begin
-        d_go = 1'b0; d_last = 1'b0; d_bad = 1'b0; d_k = 3'd0; d_nph = 3'd0; w_we = 1'b0; sa_we = 1'b0; w_s = 2'd0;
+        d_go = 1'b0; d_last = 1'b0; d_bad = 1'b0; d_k = 3'd0; d_nph = 3'd0; w_we = 1'b0; sa_we = 1'b0; b3_we = 1'b0; r_we = 3'd0; w_s = 2'd0;
         if (p0) begin
             if (!dhold && seen0) begin
                 d_k = ol;
                 if (bad0) begin d_go = xrdy; d_last = 1'b1; d_bad = 1'b1; end
                 else if (fm == F_NONE) begin d_go = xrdy; d_last = 1'b1; end
-                else if (fm == F_INT) begin
+                else if (b3can & !(b3see & !b3cl)) begin                      /* wait for the bytes */
+                    if (b3see) begin d_go = xrdy; d_last = 1'b1; b3_we = 1'b1; d_k = b3n; end
+                end else if (fm == F_INT) begin
                     if (qseen) begin
                         if (qi != 3'd0) begin d_go = xrdy & !lhaz; d_last = 1'b1; d_bad = qbad; w_we = 1'b1; d_k = qt; end
                         else begin d_go = 1'b1; d_nph = 3'd1; end
                     end
-                end else begin d_go = 1'b1; d_nph = 3'd1; end
+                end else if (fm == F_REL3 & qseen & qnear) begin d_go = xrdy; d_nph = 3'd2; r_we = 3'd1; d_k = qt; end
+                else begin d_go = 1'b1; d_nph = 3'd1; end
             end
         end else case (dfm)
             F_INT: if (qseen) begin d_go = xrdy & !lhaz; d_last = 1'b1; d_bad = qbad; w_we = 1'b1; d_k = qi; end
-            F_REL3: if (qseen & xidle) begin                                      /* t0 is final here: keep the operand that will be used */
-                d_go = 1'b1; d_k = qi; d_bad = qbad; d_last = qbad | (dph == 3'd3); d_nph = dph + 3'd1;
-                w_we = (dph == 3'd1) ? n0 : (dph == 3'd2) ? z0 : (!n0 & !z0);
+            F_REL3: if (qseen) begin                                              /* a far operand waits until t0 is final: only the one that will be used is kept */
+                d_go = qnear ? xrdy : xidle; d_k = qi; d_bad = qbad; d_last = qbad | (dph == 3'd3); d_nph = dph + 3'd1;
+                r_we = {dph == 3'd3, dph == 3'd2, dph == 3'd1};
+                w_we = !qnear & ((dph == 3'd1) ? n0 : (dph == 3'd2) ? z0 : (!n0 & !z0));
             end
             F_S1, F_S2, F_MAP: if (xidle & (na >= 3'd3 | rl == 3'd0)) begin
                 d_go = 1'b1; d_k = 3'd1; d_bad = slbad; d_nph = 3'd2;
@@ -278,18 +317,28 @@ module tjs3p_core #(
     tjs3p_ram #(.W(24), .A(9)) u_al (.clk(clk), .we(al_we), .wa({xs == S_INIT ? ibk : cur_bank, al_wa}), .wd(al_wd),
         .re(1'b1), .ra({cur_bank, al_x ? al_ra : nh[5:0]}), .rd(aq));
 
+    integer ii;
+    initial for (ii = 0; ii < 64; ii = ii + 1) sh[ii] = 19'd0;
+    wire sh_fill = p0 & isal & (na != 3'd0) & aqok & !shv & !rd_v;
+    always @(posedge clk) if (al_we | sh_fill) sh[al_we ? al_wa : b0[5:0]] <= al_we ? {xs == S_INIT ? ibk : cur_bank, al_wd[15:0]} : {cur_bank, aq[15:0]};
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            x_near <= 1'b0; x_r0 <= 10'sd0; x_r1 <= 10'sd0; x_r2 <= 10'sd0;
             dph <= 3'd0; dhold <= 1'b0; dal <= 1'b0; aqok <= 1'b0; dg <= 8'd0; dop <= 6'd0; dfm <= 3'd0; dipc <= 20'd0;
             x_v <= 1'b0; x_ill <= 1'b0; x_al <= 1'b0; x_lbad <= 1'b0; x_kneg <= 1'b0; x_g <= 8'd0; x_o <= 6'd0; x_sa <= 6'd0; x_w <= 24'd0; x_pc <= 20'd0; x_li <= 6'd0;
         end else begin
-            aqok <= nhv & !al_x & !al_we & !rd_v;
+            aqok <= nhv & !al_x & !al_we & !rdx;
             if (xdone) begin x_v <= 1'b0; dhold <= 1'b0; end
-            if (rd_v) begin dph <= 3'd0; dhold <= 1'b0; x_v <= 1'b0; end
+            if (rdx) begin dph <= 3'd0; dhold <= 1'b0; x_v <= 1'b0; end
             else if (dgo) begin
                 if (p0) begin dg <= g0; dop <= o1[5:0]; dfm <= fm0; dal <= isal; dipc <= dpc; end
                 dph <= d_last ? 3'd0 : d_nph;
                 if (w_we) x_w <= w_s[0] ? {m3 & dfm == F_MAP ? b2 : 8'd0, b1, b0} : qw;
+                if (w_we | b3_we | (|r_we)) x_near <= (|r_we[2:1] ? x_near : 1'b1) & (qnear | b3_we | (dfm == F_REL3 & !p0 & !w_we));
+                if (w_we | b3_we | r_we[0]) x_r0 <= qv;
+                if (b3_we | r_we[1]) x_r1 <= b3_we ? b3v1 : qv;
+                if (b3_we | r_we[2]) x_r2 <= b3_we ? b3v2 : qv;
                 if (sa_we) x_sa <= b0[5:0];
                 if (d_last) begin
                     x_v <= 1'b1; x_ill <= d_bad; x_al <= p0 ? isal : dal; x_g <= g; x_o <= o; x_pc <= p0 ? dpc : dipc;
@@ -350,13 +399,21 @@ module tjs3p_core #(
     wire [25:0] t0nn = neg(t0x);
     always @(*) ay = (xs == S_B2T) ? {2'b00, h} : yz ? 26'd0 : yn ? t0nn : t0x;
     tjs3p_add #(.N(13)) u_add (.a(ax), .b(ay), .cin(ac), .s(as));
+    /* the second trit of the multiplier in the same clock; this adder starts when the second trit of the first sum is ready */
+    wire [25:0] as2;
+    tjs3p_add #(.N(13)) u_add2 (.a({2'b00, as[25:2]}), .b(!(t1[2] | t1[3]) ? 26'd0 : t1[3] ? t0nn : t0x), .cin((x_o == 6'h19) ? t2r[3:2] : 2'b00), .s(as2));
 
     /* one converter from ternary to binary */
     reg  [23:0] cw;
     wire signed [19:0] cv;
-    always @(*) cw = (xs == S_TRAP) ? vecw : (xs == S0 & (x_g[G_CTL] & (x_o == 6'h16 | x_o == 6'h11 | x_o == 6'h05 | x_o == 6'h04 | x_o == 6'h06))) ? x_w : t0;
+    wire ximm = x_g[G_CTL] & (x_o == 6'h16 | x_o == 6'h05 | x_o == 6'h04 | x_o == 6'h06 | x_o == 6'h11);
+    always @(*) cw = (xs == S_TRAP) ? vecw : ximm ? x_w : t0;
     tjs3p_b2s u_b2s (.w(cw), .v(cv));
-    wire signed [20:0] tgt = {cv[19], cv} + ((x_g[G_CTL] & x_o != 6'h01 & x_o != 6'h00) ? {1'b0, dpc} : 21'd0);
+    /* near targets need no conversion: they are early enough for the instruction cache in the same clock */
+    wire xnr  = ximm & x_near;
+    wire signed [9:0]  xr = (x_o != 6'h16 | n0) ? x_r0 : z0 ? x_r1 : x_r2;
+    wire signed [20:0] tn = {1'b0, dpc} + {{11{xr[9]}}, xr};
+    wire signed [20:0] tgt = xnr ? tn : {cv[19], cv} + ((x_g[G_CTL] & x_o != 6'h01 & x_o != 6'h00) ? {1'b0, dpc} : 21'd0);
     wire tneg = tgt[20];
     wire [20:0] tlim = {1'b0, code_limit};
     wire teq = (tgt[19:0] == code_limit);
@@ -381,7 +438,10 @@ module tjs3p_core #(
     reg  [23:0] tla;
     integer j;
     reg [1:0] p, r;
-    wire [3:0] dw = cv[3:0];
+    wire signed [4:0] c0;                                      /* a count: valid if the other trits are zero */
+    tjs3p_t3 u_c0 (.t(t0[5:0]), .v(c0));
+    wire c0h = |t0[23:6];
+    wire [3:0] dw = c0[3:0];
     reg  [11:0] dmask;
     always @(*) begin
         tla = 24'd0; p = 2'b00; r = 2'b00; dmask = 12'd0;
@@ -397,12 +457,15 @@ module tjs3p_core #(
             endcase
         end
     end
+    wire [3:0] czn;
+    wire [3:0] czs = (czn == 4'd12) ? 4'd11 : czn;             /* one step at least */
     /* one shifter: a right shift, and the same with the trits turned round for the left shift */
     wire sh1 = (x_o == 6'h2A) | (x_o == 6'h29);
-    wire shl = x_o[1];
+    wire shd = x_g[G_ALU];                                     /* DIVMOD: remove the leading zeros of the dividend */
+    wire shl = x_o[1] | shd;
     wire shm = !x_o[5];                                        /* SHL.M, SHR.M */
-    wire [4:0] sk = sh1 ? 5'd1 : shm ? ((|cv[19:2]) ? 5'd12 : {2'b00, cv[1:0], 1'b0} + {3'b000, cv[1:0]}) : (|cv[19:4]) ? 5'd12 : {1'b0, cv[3:0]};
-    wire [23:0] si0 = sh1 ? t0 : t1;
+    wire [4:0] sk = shd ? {1'b0, czs} : sh1 ? 5'd1 : shm ? ((c0h | (|c0[3:2])) ? 5'd12 : {2'b00, c0[1:0], 1'b0} + {3'b000, c0[1:0]}) : c0h ? 5'd12 : {1'b0, c0[3:0]};
+    wire [23:0] si0 = (sh1 & !shd) ? t0 : t1;
     function [23:0] rev; input [23:0] w; integer i; for (i = 0; i < 12; i = i + 1) rev[2*i +: 2] = w[22 - 2*i +: 2]; endfunction
     wire [23:0] si = shl ? rev(si0) : si0;
     wire [23:0] sa1 = sk[0] ? {2'd0, si[23:2]} : si;
@@ -416,11 +479,11 @@ module tjs3p_core #(
     reg  [11:0] pe;
     reg  [3:0]  len;
     always @(*) begin
-        for (j = 0; j < 12; j = j + 1) pe[j] = x_g[G_TLA] ? nz1[j] : ctz ? nz0[11 - j] : nz0[j];
+        for (j = 0; j < 12; j = j + 1) pe[j] = (x_g[G_TLA] | x_o == 6'h18) ? nz1[j] : ctz ? nz0[11 - j] : nz0[j];
         len = 4'd0;
         for (j = 0; j < 12; j = j + 1) if (pe[j]) len = j + 1;
     end
-    wire [3:0] czn = 4'd12 - len;
+    assign czn = 4'd12 - len;
     wire [7:0] u5t;
     tjs3p_u5 u_u5 (.u(x_g[G_STK] ? sp : ctz ? {1'b0, czn} : {1'b0, len}), .t(u5t));
 
@@ -442,11 +505,11 @@ module tjs3p_core #(
         endcase
         else if (x_g[G_TLA]) begin
             if (x_o == 6'h15) begin a2 = 1'b0; ar = e0 ? ERRW : t0nn[23:0]; end
-            else begin ar = (e0 | e1) ? ERRW : tla; if (!e0 & !e1 & (x_o == 6'h05 | x_o == 6'h04) & (cv[19] | (|cv[18:4]) | cv[3:0] > 4'd12 | cv[3:0] < len)) at = `TJS3_TRAP_DOMAIN; end
+            else begin ar = (e0 | e1) ? ERRW : tla; if (!e0 & !e1 & (x_o == 6'h05 | x_o == 6'h04) & (n0 | c0h | c0[3:0] > 4'd12 | c0[3:0] < len)) at = `TJS3_TRAP_DOMAIN; end
         end else begin
             a2 = !sh1;
             if (sh1) ar = e0 ? ERRW : shr;
-            else begin ar = e1 ? ERRW : shr; if (e0 | cv[19]) at = `TJS3_TRAP_DOMAIN; end
+            else begin ar = e1 ? ERRW : shr; if (e0 | n0) at = `TJS3_TRAP_DOMAIN; end
         end
     end
     wire amul = x_g[G_ALU] & (x_o == 6'h10 | x_o == 6'h12 | x_o == 6'h19);
@@ -460,7 +523,7 @@ module tjs3p_core #(
     wire [5:0]  mt = d_rdata[{msub, 3'd0} +: 6];
     wire mwok2 = (mw[7:6] == 2'b01) & !nan3(mw[5:0]) & !nan3(mw[13:8]) & ((mw[15:14] == 2'b00 & mw[23:16] == 8'd0) | (mw[15:14] == 2'b01 & mw[23:22] == 2'b00 & !nan3(mw[21:16])));
     wire [23:0] wdw = (xs == S0) ? t1 : aq;
-    assign d_wdata = (xs == S_MMS) ? {{12{cv[19]}}, cv} : (xs == S0 & wt) ? {4{2'b00, t1[5:0]}} : {2'b00, wdw[23:18], 2'b00, wdw[17:12], 2'b00, wdw[11:6], 2'b00, wdw[5:0]};
+    assign d_wdata = (xs == S_MEM) ? {{12{cv[19]}}, cv} : (xs == S0 & wt) ? {4{2'b00, t1[5:0]}} : {2'b00, wdw[23:18], 2'b00, wdw[17:12], 2'b00, wdw[11:6], 2'b00, wdw[5:0]};
 
     /* result bus: also what is written to the stack RAM */
     localparam R_T0 = 4'd0, R_T1 = 4'd1, R_ALU = 4'd2, R_W = 4'd3, R_L = 4'd4, R_R = 4'd5, R_M = 4'd6, R_H = 4'd7, R_S = 4'd8,
@@ -529,7 +592,7 @@ module tjs3p_core #(
         if (x_g[G_MEM]) nr = x_o[0] ? 2'd1 : 2'd2;
     end
     wire brt = (x_o == 6'h05) | (!e0 & (z0 == (x_o == 6'h04)));                 /* JMP, BR.Z, BR.NZ: taken */
-    /* the trap of the instruction in S0; 0 = none */
+    /* the trap of the instruction in S0; 0 = none. Checks of converted addresses come later: see lc. */
     reg  [2:0] ct;
     always @(*) begin
         ct = `TJS3_TRAP_NONE;
@@ -541,16 +604,13 @@ module tjs3p_core #(
             else if ((adiv | adivl) & !e0 & !e1 & z0) ct = `TJS3_TRAP_DIV_ZERO;
         end
         else if (x_g[G_CTL]) case (x_o)
-            6'h16: if (e0) ct = `TJS3_TRAP_DOMAIN; else if (tbad_b) ct = `TJS3_TRAP_ILLEGAL;
-            6'h11: if (rfull) ct = `TJS3_TRAP_STACK; else if (tbad_c) ct = `TJS3_TRAP_ILLEGAL;
+            6'h16: if (e0) ct = `TJS3_TRAP_DOMAIN;
+            6'h11: if (rfull) ct = `TJS3_TRAP_STACK;
             6'h10: if (!rzero & rq[25]) ct = `TJS3_TRAP_STACK;
-            6'h12: if (s_pc & e0) ct = `TJS3_TRAP_DOMAIN; else if (s_ps & !vram) ct = `TJS3_TRAP_MEM; else if (!(s_ex | s_pc | s_gc | s_pi | s_pt | s_ps | s_nl)) ct = `TJS3_TRAP_ILLEGAL;
-            6'h05, 6'h04, 6'h06: if (brt & tbad_b) ct = `TJS3_TRAP_ILLEGAL;
-            6'h01: if (e0 | tbad_c) ct = `TJS3_TRAP_ILLEGAL;
-            6'h00: if (rfull) ct = `TJS3_TRAP_STACK; else if (e0 | tbad_c) ct = `TJS3_TRAP_ILLEGAL;
+            6'h12: if (s_pc & e0) ct = `TJS3_TRAP_DOMAIN; else if (!(s_ex | s_pc | s_gc | s_pi | s_pt | s_ps | s_nl)) ct = `TJS3_TRAP_ILLEGAL;
+            6'h01: if (e0) ct = `TJS3_TRAP_ILLEGAL;
+            6'h00: if (rfull) ct = `TJS3_TRAP_STACK; else if (e0) ct = `TJS3_TRAP_ILLEGAL;
             6'h09: if (x_lbad) ct = `TJS3_TRAP_STACK;
-            6'h25, 6'h24: if (!vram) ct = `TJS3_TRAP_MEM;
-            6'h21, 6'h20: if (!vram | vb27) ct = `TJS3_TRAP_MEM;
             default: ; endcase
         else if (x_g[G_TRP]) case (x_o)
             6'h15: case (x_w) 24'h1: ct = 3'd1; 24'h6: ct = 3'd2; 24'h4: ct = 3'd3; 24'h5: ct = 3'd4; 24'h1A: ct = 3'd5; 24'h18: ct = 3'd6; default: ct = `TJS3_TRAP_USER; endcase
@@ -562,12 +622,66 @@ module tjs3p_core #(
             6'h25: if (rfull) ct = `TJS3_TRAP_STACK;
             6'h24, 6'h26: if (rzero | !rq[25]) ct = `TJS3_TRAP_STACK;
             default: ; endcase
-        else if (x_g[G_MEM]) begin
-            if (e0 | !(vram | vmm)) ct = `TJS3_TRAP_MEM;
-            else if (vmm & !x_o[0] & e1) ct = `TJS3_TRAP_DOMAIN;
+        else if (x_g[G_MEM] & e0) ct = `TJS3_TRAP_MEM;
+    end
+    /* the traps that need a converted address, one clock later: until then only sp, rsp and the program counter have changed (osp, orsp, opc), and the cache forgets the access */
+    reg  [2:0] lc;
+    always @(*) begin
+        lc = `TJS3_TRAP_NONE;
+        if (x_g[G_CTL]) case (x_o)
+            6'h16: if (tbad_b) lc = `TJS3_TRAP_ILLEGAL;
+            6'h05, 6'h04, 6'h06: if (brt & tbad_b) lc = `TJS3_TRAP_ILLEGAL;
+            6'h11, 6'h01, 6'h00: if (tbad_c) lc = `TJS3_TRAP_ILLEGAL;
+            6'h12: if (s_ps & !vram) lc = `TJS3_TRAP_MEM;
+            6'h25, 6'h24: if (!vram) lc = `TJS3_TRAP_MEM;
+            6'h21, 6'h20: if (!vram | vb27) lc = `TJS3_TRAP_MEM;
+            default: ; endcase
+        if (x_g[G_MEM]) begin
+            if (!(vram | vmm)) lc = `TJS3_TRAP_MEM;
+            else if (vmm & !x_o[0] & e1) lc = `TJS3_TRAP_DOMAIN;
         end
     end
-    wire ok = go & !irqt & (ct == 3'd0);
+    assign d_kill = lt;
+    /* the same as ct != 0, but as one flat sum of conditions: everything that an instruction writes waits for this signal */
+    wire sp0 = (sp == 5'd0), sp1 = (sp[4:1] == 4'd0), sp2 = (sp[4:2] == 3'd0) & !(sp[1] & sp[0]);      /* less than 1, 2, 3 words */
+    reg  cbad;
+    always @(*) begin
+        cbad = x_ill | (nr != 2'd0 & sp0) | (nr[1] & sp1) | (nr == 2'd3 & sp2) | (nroom & sfull);
+        if (x_g[G_LIT] & x_lbad & (x_o == 6'h09 | x_o == 6'h08)) cbad = 1'b1;
+        if (x_g[G_ALU]) case (x_o)
+            6'h15, 6'h14: if (!e0 & !e1 & (|as[25:24])) cbad = 1'b1;
+            6'h05: if (e0 | e1) cbad = 1'b1;
+            6'h06: if (e0) cbad = 1'b1;
+            6'h11: if (!e0 & (|t0[23:2])) cbad = 1'b1;
+            6'h18, 6'h1A: if (!e0 & !e1 & z0) cbad = 1'b1;
+            default: ; endcase
+        if (x_g[G_TLA] & (x_o == 6'h05 | x_o == 6'h04) & !e0 & !e1 & (n0 | c0h | c0[3:0] > 4'd12 | c0[3:0] < len)) cbad = 1'b1;
+        if (x_g[G_SHF] & !sh1 & (e0 | n0)) cbad = 1'b1;
+        if (x_g[G_CTL]) case (x_o)
+            6'h16, 6'h01: if (e0) cbad = 1'b1;
+            6'h11: if (rfull) cbad = 1'b1;
+            6'h10: if (!rzero & rq[25]) cbad = 1'b1;
+            6'h12: if ((s_pc & e0) | !(s_ex | s_pc | s_gc | s_pi | s_pt | s_ps | s_nl)) cbad = 1'b1;
+            6'h00: if (rfull | e0) cbad = 1'b1;
+            6'h09: if (x_lbad) cbad = 1'b1;
+            default: ; endcase
+        if (x_g[G_TRP]) case (x_o)
+            6'h15: cbad = 1'b1;
+            6'h16: if (e0) cbad = 1'b1;
+            6'h25: if (e0 | n0) cbad = 1'b1;
+            6'h26: if (sbank != cur_bank & sbsp == 5'd0) cbad = 1'b1;
+            default: ; endcase
+        if (x_g[G_STK]) case (x_o)
+            6'h25: if (rfull) cbad = 1'b1;
+            6'h24, 6'h26: if (rzero | !rq[25]) cbad = 1'b1;
+            default: ; endcase
+        if (x_g[G_MEM] & e0) cbad = 1'b1;
+    end
+    wire ok = go & !irqt & !cbad;
+    /* the early redirect does not wait for the checks: if one of them fails, the trap fetches from another place anyway */
+    wire xret = x_g[G_CTL] & (x_o == 6'h10) & !rzero;
+    assign fj = go & (xret | (xnr & ((x_o != 6'h04 & x_o != 6'h06) | brt)));
+    assign fj_pc = xret ? rq[19:0] : tn[19:0];
 
     /* moves of the three top registers */
     localparam M_NO = 3'd0, M_PUSH = 3'd1, M_REP = 3'd2, M_BIN = 3'd3, M_POP = 3'd4, M_SH = 3'd5, M_POP2 = 3'd6;
@@ -580,6 +694,8 @@ module tjs3p_core #(
     wire        one = (x_o == 6'h25) | (x_o == 6'h24);
     wire        mlast = (cnt == 5'd11);
     reg         tx_go;
+    reg         s0f;                      /* the state machine goes back to S0 */
+    wire        mven = (xs != S0) | ok;   /* mv is valid */
     always @(*) begin
         mv = M_NO; rs = R_T0; xn = xs; xt = 1'b0; xtc = `TJS3_TRAP_MEM; jp = 1'b0; alp = one | (sc == 6'h2A); tx_go = 1'b0;
         ds_we = 1'b0; ds_wo = 3'd1; ds_re = 1'b0; ds_ro = 3'd4; ds_sb = 1'b0; rs_we = 1'b0; lm_we = 1'b0;
@@ -589,8 +705,8 @@ module tjs3p_core #(
             S_INIT: al_we = 1'b1;
             S0: begin
                 d_adr = {fast, va[15:0]}; al_ra = x_sa; al_wa = x_sa; al_wd = x_w;
-                if (ok) begin
-                    xn = S0;
+                /* what this instruction does if it is allowed to: see ok below */
+                begin
                     if (alu1) begin
                         rs = R_ALU;
                         if (!amulti) mv = a2 ? M_BIN : M_REP;
@@ -648,14 +764,14 @@ module tjs3p_core #(
                         d_we = !x_o[0]; d_unc = vmm; d_req = !(vmm & !x_o[0]);
                         if (wt) d_sel = 4'd1 << cv[1:0];
                         if (!x_o[0]) mv = M_SH;                                 /* the data come to t0, the next words to t1 and t2 */
-                        xn = (vmm & !x_o[0]) ? S_MMS : S_MEM;
+                        xn = S_MEM;
                     end
                 end
             end
             S_WB1: begin rs = adiv ? R_Q : R_T1; ds_we = 1'b1; ds_wo = nn[2:0]; xn = S_WB2; end
             S_WB2: begin rs = R_H; ds_we = 1'b1; ds_wo = nn[2:0] - 3'd1; ds_re = 1'b1; ds_ro = nn[2:0] + 3'd1; xn = S0; end
             S_ADC: begin rs = R_S; ds_we = 1'b1; ds_wo = 3'd3; xn = S_WB2; end
-            S_MUL: if (mlast) xn = (x_o == 6'h10) ? S_RES : S_WB1;
+            S_MUL: if (cnt == 5'd5) xn = (x_o == 6'h10) ? S_RES : S_WB1;
             S_DIV: if (mlast) xn = S_WB1;
             S_DLP: if (t0[1:0] != 2'b00) xn = S_DL; else if (t1[1:0] != 2'b00) begin xt = 1'b1; xtc = `TJS3_TRAP_DOMAIN; end
             S_DL:  if (mlast) xn = S_RES;
@@ -665,8 +781,8 @@ module tjs3p_core #(
             end
             S_B2T: if (cnt == 5'd19) xn = S_B2E;
             S_B2E: begin rs = R_H; mv = x_g[G_MEM] ? M_REP : M_PUSH; xn = S0; end
-            S_MMS: begin d_req = 1'b1; d_we = 1'b1; d_unc = 1'b1; xn = S_MEM; end
-            S_MEM: if (d_done) begin
+            S_MEM: if (pass & !x_o[0] & !started) begin d_req = !lt; d_we = 1'b1; d_unc = 1'b1; end     /* a peripheral takes a binary number: t0 is the data now */
+            else if (d_done) begin
                 if (d_err) xt = 1'b1;
                 else if (!x_o[0]) begin mv = M_POP2; ds_ro = 3'd5; xn = S0; end
                 else if (pass) xn = S_B2T;                                      /* a peripheral: convert to ternary */
@@ -703,15 +819,18 @@ module tjs3p_core #(
             default: ;
         endcase
         if (xs == S_POA & s_ps & sys) xn = S_PS;
+        s0f = (xn == S0);
+        if (xs == S0 & !ok) begin xn = S0; ds_we = 1'b0; rs_we = 1'b0; lm_we = 1'b0; al_we = 1'b0; al_x = 1'b0; d_req = 1'b0; jp = 1'b0; end
         case (mv)
-            M_PUSH: begin ds_we = 1'b1; ds_wo = 3'd0; end
-            M_REP:  begin ds_we = 1'b1; ds_wo = 3'd1; end
-            M_BIN:  begin ds_we = 1'b1; ds_wo = 3'd2; ds_re = 1'b1; end
+            M_PUSH: begin ds_we = mven; ds_wo = 3'd0; end
+            M_REP:  begin ds_we = mven; ds_wo = 3'd1; end
+            M_BIN:  begin ds_we = mven; ds_wo = 3'd2; ds_re = 1'b1; end
             M_POP, M_SH, M_POP2: ds_re = 1'b1;
             default: ;
         endcase
+        ds_re = ds_re & mven;
     end
-    assign xdone = (xs == S0) ? (ok & xn == S0) : (xn == S0 & xs != S_INIT & xs != S_TRAP);
+    assign xdone = s0f & mven & xs != S_INIT & xs != S_TRAP;
 
     /* numbers and trits for the console: one character for each visit */
     reg  [19:0] p10;
@@ -724,16 +843,18 @@ module tjs3p_core #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             xs <= S_INIT; t0 <= 24'd0; t1 <= 24'd0; t2r <= 24'd0; t2f <= 1'b0; sp <= 5'd0; rsp <= 5'd0; fp <= 5'd0; ltop <= 5'd0; sbsp <= 5'd0;
-            sbank <= 3'd1; cur_bank <= 3'd1; epc <= 20'd0; pack <= 24'd0; vecw <= 24'd2; vok <= 1'b0; irqen <= 1'b0; cause <= 4'd0; tc <= 3'd0; tirq <= 1'b0;
+            sbank <= 3'd1; cur_bank <= 3'd1; epc <= 20'd0; pack <= 24'd0; vecw <= 24'd2; vok <= 1'b0; irqen <= 1'b0; cause <= 4'd0; tc <= 3'd0; tirq <= 1'b0; osp <= 5'd0; orsp <= 5'd0; opc <= 20'd0; lt <= 1'b0; ltc <= 3'd0;
             h <= 24'd0; cy <= 2'd0; cnt <= 5'd0; bv <= 20'd0; dig <= 4'd0; started <= 1'b0; pass <= 1'b0; rqv <= 1'b0; ma <= 17'd0; sc <= 6'h15; ibk <= 3'd0; ferr <= 1'b0;
             rd_v <= 1'b0; rd_pc <= 20'd0; halted <= 1'b0; exit_code <= 20'sd0; last_trap <= 3'd0; tx_valid <= 1'b0; tx_data <= 8'd0; rx_ack <= 1'b0; insn_cnt <= 32'd0; alias_hit_cnt <= 32'd0;
         end else begin
-            tx_valid <= tx_go; rx_ack <= 1'b0; rd_v <= jp; rqv <= !rs_we & (xs == S0) & !rd_v;
+            tx_valid <= tx_go; rx_ack <= 1'b0; rd_v <= jp & !fj; rqv <= !rs_we & (xs == S0) & !rd_v;
             xs <= xt ? S_TRAP : xn;
             if (xt) tc <= xtc;
+            lt <= ok & (lc != 3'd0); ltc <= lc;
+            if (go) begin osp <= sp; orsp <= rsp; opc <= x_pc; end
             /* the top of the stack */
             t2r <= t2; t2f <= ds_re;
-            case (mv)
+            if (mven) case (mv)
                 M_PUSH: begin t0 <= res; t1 <= t0; t2r <= t1; sp <= sp + 5'd1; end
                 M_REP:  t0 <= res;
                 M_BIN:  begin t0 <= res; t1 <= t2; sp <= sp - 5'd1; end
@@ -760,6 +881,7 @@ module tjs3p_core #(
                         if (alu1 & amulti) begin
                             if (e0 | e1 | ((aadc | amadd) & e2)) begin h <= ERRW; if (mv == M_NO) t1 <= res; end
                             else if (aadc | amadd) begin t0 <= t2; t2r <= t0; end
+                            else if (adiv) begin t1 <= shr; cnt <= {1'b0, czs}; x_q <= 24'd0; end
                         end
                         if (x_g[G_CTL]) case (x_o)
                             6'h14: begin halted <= 1'b1; exit_code <= 20'sd0; end
@@ -798,12 +920,12 @@ module tjs3p_core #(
                 S_WB1: t1 <= res;
                 S_WB2: begin t0 <= res; sp <= sp - nn + 5'd2; end
                 S_ADC: begin t1 <= res; h <= {22'd0, as[25:24]}; end
-                S_MUL: begin h <= as[25:2]; t1 <= {as[1:0], t1[23:2]}; t2r <= amadd ? {2'b00, t2r[23:2]} : t2; cnt <= cnt + 5'd1; end
+                S_MUL: begin h <= as2[25:2]; t1 <= {as2[1:0], as[1:0], t1[23:4]}; t2r <= amadd ? {4'b00, t2r[23:4]} : t2; cnt <= cnt + 5'd1; end
                 S_DIV: begin h <= qnz ? as[23:0] : xd[23:0]; t1 <= {t1[21:0], 2'b00}; x_q <= {x_q[21:0], qnz & qng, qnz & !qng}; cnt <= cnt + 5'd1; end
                 S_DLP: if (t0[1:0] == 2'b00) begin t0 <= {2'b00, t0[23:2]}; t1 <= {2'b00, t1[23:2]}; end
                 S_DL:  begin t1 <= as[25:2]; x_q <= {!yz & !yn, !yz & yn, x_q[23:2]}; cnt <= cnt + 5'd1; end
                 S_B2T: begin h <= as[23:0]; bv <= {bv[18:0], 1'b0}; cnt <= cnt + 5'd1; end
-                S_MEM: bv <= d_udata[19:0];
+                S_MEM: begin bv <= d_udata[19:0]; started <= 1'b1; end
                 S_RS:  begin t0 <= t1; t1 <= t2; cnt <= cnt + 5'd1; end
                 S_ENT: cnt <= cnt + 5'd1;
                 S_PUC: if (d_done) begin ma <= ma + 17'd1; sc <= nxt(sc); end
@@ -833,12 +955,13 @@ module tjs3p_core #(
                 S_TRAP: begin
                     if (!tirq) last_trap <= tc;
                     if (vok & cur_bank != 3'd0) begin
-                        epc <= x_pc; sbank <= cur_bank; sbsp <= sp; pack <= {1'b0, cur_bank, ltop, fp, rsp, sp}; cause <= {1'b1, tirq ? 3'd0 : tc}; irqen <= 1'b0;
+                        epc <= opc; sbank <= cur_bank; sbsp <= osp; pack <= {1'b0, cur_bank, ltop, fp, orsp, osp}; cause <= {1'b1, tirq ? 3'd0 : tc}; irqen <= 1'b0;
                         cur_bank <= 3'd0; sp <= 5'd0; rsp <= 5'd0; fp <= 5'd0; ltop <= 5'd0; rd_pc <= cv; rqv <= 1'b0;
-                    end else begin halted <= 1'b1; exit_code <= -{17'd0, tc}; end
+                    end else begin halted <= 1'b1; exit_code <= -{17'd0, tc}; sp <= osp; rsp <= orsp; end
                 end
                 default: ;
             endcase
+            if (lt) begin xs <= S_TRAP; tc <= ltc; end
         end
     end
 endmodule

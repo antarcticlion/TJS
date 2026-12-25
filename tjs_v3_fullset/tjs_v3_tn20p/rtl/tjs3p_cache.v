@@ -17,6 +17,7 @@ module tjs3p_cache #(parameter ILW = 6, parameter DLW = 6) (
     output wire [31:0] i_data,
     /* data side: one request at a time, answered by d_done */
     input  wire        d_req,
+    input  wire        d_kill,     /* one clock after d_req: forget the request, its address was not valid */
     input  wire        d_we,
     input  wire        d_unc,      /* peripheral */
     input  wire [16:0] d_adr,      /* data word address; bit 16 = fast memory */
@@ -88,7 +89,8 @@ module tjs3p_cache #(parameter ILW = 6, parameter DLW = 6) (
     wire dhit   = dtq == {1'b1, da[16 -: DTW]};
     wire oneend = (bst == B_ONE) && term;
     wire sbok   = !sbv | oneend;
-    wire take   = dlook && (dwe | dunc) && sbok;               /* move the request into the buffer */
+    wire dl     = dlook && !d_kill;
+    wire take   = dl && (dwe | dunc) && sbok;               /* move the request into the buffer */
     wire dstore = take && !dunc && dhit;
     wire [DLW-1:0] dline = da[DLW+1:2];
     tjs3p_ram_be #(.A(DLW + 2)) u_dram (.clk(clk), .we((bst == B_DF && term) ? 4'hF : dstore ? dsel : 4'h0),
@@ -96,7 +98,7 @@ module tjs3p_cache #(parameter ILW = 6, parameter DLW = 6) (
         .re(d_req | drel), .ra(d_req ? d_adr[DLW+1:0] : da[DLW+1:0]), .rd(d_rdata));
     tjs3p_ram #(.W(DTW + 1), .A(DLW)) u_dtag (.clk(clk), .we(flush | dfend), .wa(flush ? fl[DLW-1:0] : dline), .wd(flush ? {(DTW+1){1'b0}} : {1'b1, da[16 -: DTW]}),
         .re(d_req | drel), .ra(d_req ? d_adr[DLW+1:2] : dline), .rd(dtq));
-    assign d_done = (dlook && !dunc && (dwe ? sbok : dhit)) | (duw && oneend);
+    assign d_done = (dl && !dunc && (dwe ? sbok : dhit)) | (duw && oneend);
     assign d_err  = duw && wb_err_i;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -106,9 +108,9 @@ module tjs3p_cache #(parameter ILW = 6, parameter DLW = 6) (
             drel <= dfend;
             if (d_req) begin da <= d_adr; dwe <= d_we; dunc <= d_unc; dsel <= d_sel; dwd <= d_wdata; end
             if (d_req | drel) dlook <= 1'b1;
-            else if (d_done | take | (!dwe & !dunc)) dlook <= 1'b0;
+            else if (d_done | take | d_kill | (!dwe & !dunc)) dlook <= 1'b0;
             if (dfend) dfreq <= 1'b0;
-            else if (dlook && !dwe && !dunc && !dhit) dfreq <= 1'b1;
+            else if (dl && !dwe && !dunc && !dhit) dfreq <= 1'b1;
             if (take) begin
                 sbv <= 1'b1; sbw <= dwe; sbs <= dsel; sbd <= dwd; duw <= dunc;
                 sba <= dunc ? {4'hF, 10'd0, da[7:0]} : {da[16], !da[16], 4'd0, da[15:0]};

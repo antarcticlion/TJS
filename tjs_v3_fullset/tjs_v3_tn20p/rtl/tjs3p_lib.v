@@ -81,17 +81,33 @@ module tjs3p_t3 (input wire [5:0] t, output wire signed [4:0] v);
     assign v = d0 + d1 + d2;
 endmodule
 
-/* Twelve trits to a signed binary number, -265720 .. +265720 */
+/* The same times the constant K, as a table: faster than a multiplier block, and its delay is known */
+module tjs3p_t3k #(parameter K = 27, parameter W = 10) (input wire [5:0] t, output wire signed [W-1:0] v);
+    function integer val; input integer i; val = (i[1] ? -1 : i[0] ? 1 : 0) + (i[3] ? -3 : i[2] ? 3 : 0) + (i[5] ? -9 : i[4] ? 9 : 0); endfunction
+    genvar b, i;
+    generate for (b = 0; b < W; b = b + 1) begin : g_b
+        wire [63:0] tab;
+        for (i = 0; i < 64; i = i + 1) begin : g_i
+            localparam integer X = K * val(i);
+            assign tab[i] = X[b];
+        end
+        assign v[b] = tab[t];
+    end endgenerate
+endmodule
+
+/* Twelve trits to a signed binary number, -265720 .. +265720: four tables and two levels of adders */
 module tjs3p_b2s (input wire [23:0] w, output wire signed [19:0] v);
-    wire signed [4:0] g0, g1, g2, g3;
-    tjs3p_t3 u0 (.t(w[5:0]),   .v(g0));
-    tjs3p_t3 u1 (.t(w[11:6]),  .v(g1));
-    tjs3p_t3 u2 (.t(w[17:12]), .v(g2));
-    tjs3p_t3 u3 (.t(w[23:18]), .v(g3));
-    wire signed [9:0]  lo = g0 + (g1 * 10'sd27);
-    wire signed [9:0]  hi = g2 + (g3 * 10'sd27);
-    wire signed [19:0] m  = hi * 11'sd729;
-    assign v = m + lo;
+    wire signed [4:0]  g0;
+    wire signed [9:0]  g1;
+    wire signed [14:0] g2;
+    wire signed [18:0] g3;
+    tjs3p_t3 u0 (.t(w[5:0]), .v(g0));
+    tjs3p_t3k #(.K(27),    .W(10)) u1 (.t(w[11:6]),  .v(g1));
+    tjs3p_t3k #(.K(729),   .W(15)) u2 (.t(w[17:12]), .v(g2));
+    tjs3p_t3k #(.K(19683), .W(19)) u3 (.t(w[23:18]), .v(g3));
+    wire signed [9:0]  lo = g0 + g1;
+    wire signed [19:0] hi = g2 + g3;
+    assign v = hi + lo;
 endmodule
 
 /* 0 .. 31 to ternary (four trits are enough) */
